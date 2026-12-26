@@ -20,6 +20,9 @@ import {
   executeMarketTrade,
   activateCommanderPower,
   describeUnitActivity,
+  getUnitMatchupModifier,
+  serializeGameState,
+  deserializeGameState,
   endTurn
 } from '../src/engine.js';
 import { runAiTurn } from '../src/ai.js';
@@ -341,5 +344,76 @@ test('DEC-017: Low, Medium & High Map Density non-prairie tile caps scale cleanl
     assert.ok(cHigh <= Math.round(n * n * 0.36), `${sizeKey}: High exceeds 36% cap`);
   }
 });
+
+test('DEC-018 & CRIT-016: Option B Counter Wheel (COMBAT_MATCHUPS) & Save/Load state serialization round-trip', () => {
+  const s = createGameState({ playerFaction: 'egyptians', aiFaction: 'vikings', fogOfWar: false, seed: 88 });
+  for (let y = 5; y <= 9; y++) {
+    for (let x = 5; x <= 10; x++) s.grid[y][x] = 'prairie';
+  }
+
+  // Verify declarative matchup modifiers
+  assert.deepEqual(getUnitMatchupModifier('spearman', 'cavalry'), { mult: 1.5, ignoreArmorRatio: 0 });
+  assert.deepEqual(getUnitMatchupModifier('cavalry', 'archer'), { mult: 1.4, ignoreArmorRatio: 0 });
+  assert.deepEqual(getUnitMatchupModifier('cavalry', 'catapult'), { mult: 1.4, ignoreArmorRatio: 0 });
+  assert.deepEqual(getUnitMatchupModifier('archer', 'spearman'), { mult: 1.4, ignoreArmorRatio: 0 });
+  assert.deepEqual(getUnitMatchupModifier('archer', 'knight'), { mult: 1.25, ignoreArmorRatio: 0.5 });
+
+  const spearman = { id: 951, x: 5, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const eCavalry = { id: 952, x: 6, y: 5, team: 2, faction: 'vikings', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const cavalry  = { id: 953, x: 5, y: 6, team: 1, faction: 'egyptians', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const eArcher  = { id: 954, x: 6, y: 6, team: 2, faction: 'vikings', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const archer   = { id: 955, x: 5, y: 7, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const eSpear   = { id: 956, x: 7, y: 7, team: 2, faction: 'vikings', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const eKnight  = { id: 957, x: 8, y: 7, team: 2, faction: 'vikings', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(spearman, eCavalry, cavalry, eArcher, archer, eSpear, eKnight);
+
+  // 1. Spearman 1.5x vs Cavalry deals >= 6 HP (more than against unbonused armor-3 target)
+  const spVsCav = previewCombat(s, 951, 6, 5, false);
+  assert.ok(spVsCav.damage >= 6, `Spearman vs Cavalry expected >= 6 dmg, got ${spVsCav.damage}`);
+
+  // 2. Cavalry 1.4x vs Archer deals >= 9 HP with 0 counterattack
+  const cavVsArch = previewCombat(s, 953, 6, 6, false);
+  assert.ok(cavVsArch.damage >= 9, `Cavalry vs Archer expected >= 9 dmg, got ${cavVsArch.damage}`);
+  assert.equal(cavVsArch.counterDamage, 0);
+
+  // 3. Archer 1.4x vs Spearman deals >= 8 HP; Archer 1.25x + 50% armor-pierce vs Knight deals >= 6 HP
+  const archVsSpear = previewCombat(s, 955, 7, 7, false);
+  const archVsKnight = previewCombat(s, 955, 8, 7, false);
+  assert.ok(archVsSpear.damage >= 8, `Archer vs Spearman expected >= 8 dmg, got ${archVsSpear.damage}`);
+  assert.ok(archVsKnight.damage >= 6, `Archer vs Knight expected >= 6 dmg, got ${archVsKnight.damage}`);
+
+  // 4. Serialize & Deserialize round-trip preserves full campaign state independently
+  s.day = 5;
+  s.players[1].resources = { meat: 9, wood: 7, coin: 11 };
+  const wagon = {
+    id: 958,
+    x: 5,
+    y: 8,
+    team: 1,
+    faction: 'egyptians',
+    type: 'wagon',
+    hp: 8,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: [{ id: 959, type: 'knight', hp: 9, maxHp: 10, team: 1, faction: 'egyptians' }]
+  };
+  s.units.push(wagon);
+
+  const jsonStr = JSON.stringify(serializeGameState(s));
+  const restored = deserializeGameState(JSON.parse(jsonStr));
+  assert.ok(restored);
+  assert.equal(restored.day, 5);
+  assert.deepEqual(restored.players[1].resources, { meat: 9, wood: 7, coin: 11 });
+  const restoredWagon = restored.units.find(u => u.id === 958);
+  assert.equal(restoredWagon.cargo.length, 1);
+  assert.equal(restoredWagon.cargo[0].type, 'knight');
+
+  // Mutating live state does not mutate serialized snapshot
+  s.day = 99;
+  assert.equal(restored.day, 5);
+  assert.equal(deserializeGameState(null), null);
+});
+
 
 

@@ -8,7 +8,8 @@ import {
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
-  WALL_SHAPES
+  WALL_SHAPES,
+  COMBAT_MATCHUPS
 } from './constants.js';
 import { generateBalancedMap } from './map.js';
 
@@ -448,10 +449,35 @@ export function getAttackTargets(state, attackerId, isTower = false) {
   return targets;
 }
 
+/**
+ * Looks up declarative unit-vs-unit & unit-vs-class modifiers from COMBAT_MATCHUPS (DEC-018).
+ */
+export function getUnitMatchupModifier(attackerType, defenderType) {
+  const entry = COMBAT_MATCHUPS[attackerType];
+  if (!entry) return { mult: 1.0, ignoreArmorRatio: 0 };
+
+  let mult = 1.0;
+  let ignoreArmorRatio = 0;
+  const defClass = UNIT_TYPES[defenderType]?.unitClass;
+
+  if (defClass && entry.vsClass && entry.vsClass[defClass]) {
+    const cMod = entry.vsClass[defClass];
+    if (cMod.mult) mult *= cMod.mult;
+    if (cMod.ignoreArmorRatio) ignoreArmorRatio = Math.max(ignoreArmorRatio, cMod.ignoreArmorRatio);
+  }
+  if (entry.vsUnit && entry.vsUnit[defenderType]) {
+    const uMod = entry.vsUnit[defenderType];
+    if (uMod.mult) mult *= uMod.mult;
+    if (uMod.ignoreArmorRatio) ignoreArmorRatio = Math.max(ignoreArmorRatio, uMod.ignoreArmorRatio);
+  }
+  return { mult, ignoreArmorRatio };
+}
+
 function calculateSingleStrike({ attacker, isTower, attackerPlayer, defender, isBuilding, state }) {
   let basePower;
   let hpScale = 1.0;
   let mult = 1.0;
+  let ignoreArmorRatio = 0;
 
   if (isTower) {
     basePower = BUILDING_TYPES.tower.power;
@@ -479,10 +505,10 @@ function calculateSingleStrike({ attacker, isTower, attackerPlayer, defender, is
         mult *= 0.5;
       }
     } else {
-      // Spearman anti-cavalry bonus (Section 9.2)
-      if (attacker.type === 'spearman' && (defender.type === 'cavalry' || defender.type === 'scout')) {
-        mult *= 1.4;
-      }
+      // Declarative Option B Rock-Paper-Scissors Counter Wheel (DEC-018)
+      const mod = getUnitMatchupModifier(attacker.type, defender.type);
+      mult *= mod.mult;
+      ignoreArmorRatio = mod.ignoreArmorRatio;
     }
   }
 
@@ -492,7 +518,7 @@ function calculateSingleStrike({ attacker, isTower, attackerPlayer, defender, is
     targetArmor = BUILDING_TYPES[defender.type].armor;
     terrainStars = 0;
   } else {
-    targetArmor = UNIT_TYPES[defender.type].armor;
+    targetArmor = UNIT_TYPES[defender.type].armor * (1 - ignoreArmorRatio);
     const bUnder = getBuildingAt(state, defender.x, defender.y);
     terrainStars =
       bUnder && !bUnder.underConstruction
@@ -1131,3 +1157,109 @@ export function describeUnitActivity(state, unit) {
     mapBadge: null
   };
 }
+
+/**
+ * Produces a deep-cloned, versioned JSON-safe snapshot of game state for localStorage slots.
+ */
+export function serializeGameState(state) {
+  if (!state) return null;
+  return {
+    schemaVersion: 1,
+    size: state.size,
+    mapDensity: state.mapDensity || 'medium',
+    grid: state.grid.map(row => [...row]),
+    day: state.day,
+    activeTeam: state.activeTeam,
+    fogOfWar: Boolean(state.fogOfWar),
+    winner: state.winner ?? null,
+    winReason: state.winReason ?? null,
+    nextId: state.nextId,
+    players: {
+      1: {
+        ...state.players[1],
+        resources: { ...state.players[1].resources },
+        marketPressure: { ...state.players[1].marketPressure }
+      },
+      2: {
+        ...state.players[2],
+        resources: { ...state.players[2].resources },
+        marketPressure: { ...state.players[2].marketPressure }
+      }
+    },
+    buildings: state.buildings.map(b => ({ ...b })),
+    units: state.units.map(u => ({
+      ...u,
+      cargo: Array.isArray(u.cargo) ? u.cargo.map(c => ({ ...c })) : []
+    }))
+  };
+}
+
+/**
+ * Validates and hydrates a saved game snapshot back into an independent playable state object.
+ */
+export function deserializeGameState(snapshot) {
+  if (
+    !snapshot ||
+    typeof snapshot.size !== 'number' ||
+    !Array.isArray(snapshot.grid) ||
+    snapshot.grid.length !== snapshot.size ||
+    !snapshot.players ||
+    !snapshot.players[1] ||
+    !snapshot.players[2] ||
+    !Array.isArray(snapshot.buildings) ||
+    !Array.isArray(snapshot.units)
+  ) {
+    return null;
+  }
+
+  return {
+    size: snapshot.size,
+    mapDensity: snapshot.mapDensity || 'medium',
+    grid: snapshot.grid.map(row => [...row]),
+    day: Math.max(1, Number(snapshot.day) || 1),
+    activeTeam: snapshot.activeTeam === 2 ? 2 : 1,
+    fogOfWar: Boolean(snapshot.fogOfWar),
+    winner: snapshot.winner ?? null,
+    winReason: snapshot.winReason ?? null,
+    nextId: Math.max(1, Number(snapshot.nextId) || 100),
+    players: {
+      1: {
+        team: 1,
+        faction: FACTIONS[snapshot.players[1].faction] ? snapshot.players[1].faction : 'egyptians',
+        resources: { ...STARTING_RESOURCES, ...(snapshot.players[1].resources || {}) },
+        powerCooldown: Number(snapshot.players[1].powerCooldown) || 0,
+        meleeBoostActive: Boolean(snapshot.players[1].meleeBoostActive),
+        costDiscountActive: Boolean(snapshot.players[1].costDiscountActive),
+        marketPressure: {
+          sellMeat: 0,
+          sellWood: 0,
+          buyMeat: 0,
+          buyWood: 0,
+          ...(snapshot.players[1].marketPressure || {})
+        }
+      },
+      2: {
+        team: 2,
+        faction: FACTIONS[snapshot.players[2].faction] ? snapshot.players[2].faction : 'greeks',
+        resources: { ...STARTING_RESOURCES, ...(snapshot.players[2].resources || {}) },
+        powerCooldown: Number(snapshot.players[2].powerCooldown) || 0,
+        meleeBoostActive: Boolean(snapshot.players[2].meleeBoostActive),
+        costDiscountActive: Boolean(snapshot.players[2].costDiscountActive),
+        marketPressure: {
+          sellMeat: 0,
+          sellWood: 0,
+          buyMeat: 0,
+          buyWood: 0,
+          ...(snapshot.players[2].marketPressure || {})
+        }
+      }
+    },
+    buildings: snapshot.buildings.map(b => ({ ...b })),
+    units: snapshot.units.map(u => ({
+      ...u,
+      cargo: Array.isArray(u.cargo) ? u.cargo.map(c => ({ ...c })) : []
+    })),
+    turnEvents: []
+  };
+}
+

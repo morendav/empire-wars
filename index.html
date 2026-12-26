@@ -52,6 +52,9 @@
         <button id="marketBtn" class="btn" title="Open Dynamic Supply &amp; Demand Market">
           Market
         </button>
+        <button id="saveLoadBtn" class="btn" title="Open 3-Slot Manual Save &amp; Load Menu">
+          Save / Load
+        </button>
         <button id="endTurnBtn" class="btn btn-emerald" title="Finish your turn and let the AI opponent act">
           End Turn
         </button>
@@ -193,6 +196,25 @@
         <button id="startMatchBtn" class="btn btn-gold" style="padding:9px 18px;font-size:0.86rem;">
           Start Campaign
         </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 3-Slot Manual Save / Load Modal -->
+  <div id="saveModal" class="modal-backdrop">
+    <div class="modal-box setup-modal-box" style="max-width:540px;">
+      <div class="modal-header-bar">
+        <h2 class="panel-title" style="font-size:1.1rem;">Save / Load Campaign</h2>
+        <button id="closeSaveModalBtn" class="btn" style="padding:4px 10px;font-size:0.75rem;">Close</button>
+      </div>
+      <div class="modal-scroll-body">
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
+          <span style="font-size:0.78rem;color:var(--text-sand);">
+            Saves are stored in this browser on your device so you can jump back in anytime.
+          </span>
+          <span id="saveModalStatus" class="save-status-pill" aria-live="polite"></span>
+        </div>
+        <div id="saveSlotsContainer" class="save-slots-list"></div>
       </div>
     </div>
   </div>

@@ -7,7 +7,9 @@ import {
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
-  WALL_SHAPES
+  WALL_SHAPES,
+  SAVE_SLOT_COUNT,
+  COMBAT_MATCHUPS
 } from './constants.js';
 import {
   createGameState,
@@ -39,6 +41,8 @@ import {
   activateCommanderPower,
   getProjectedIncome,
   describeUnitActivity,
+  serializeGameState,
+  deserializeGameState,
   endTurn
 } from './engine.js';
 import { runAiTurn } from './ai.js';
@@ -910,6 +914,12 @@ function renderSelectionInspector(myTurn) {
         </div>`;
     }
 
+    const matchupInfo = COMBAT_MATCHUPS[visUnit.type];
+    const strongAgainstHtml =
+      matchupInfo && matchupInfo.strongAgainst
+        ? `<div><span class="counter-pill">⚔️ Strong vs: ${escapeHtml(matchupInfo.strongAgainst)}</span></div>`
+        : '';
+
     sections.push(`
       <div>
         ${activityBannerHtml}
@@ -928,6 +938,7 @@ function renderSelectionInspector(myTurn) {
           <span class="stat-pill">Range: ${uDef.maxRange > 0 ? (uDef.minRange === uDef.maxRange ? uDef.maxRange : `${uDef.minRange}–${uDef.maxRange}`) : '—'}</span>
           <span class="stat-pill">Sight: ${uDef.vision}</span>
         </div>
+        ${strongAgainstHtml}
         ${unitActionsHtml}
       </div>
     `);
@@ -1156,6 +1167,235 @@ document.getElementById('marketBtn').addEventListener('click', () => {
 });
 document.getElementById('closeMarketBtn').addEventListener('click', () => {
   document.getElementById('marketDrawer').classList.remove('open');
+});
+
+// 3-Slot Manual Save / Load System (Browser localStorage on Same Device)
+const SAVE_KEY_PREFIX = 'empire_wars_save_slot_';
+
+function readSaveSlot(slotNum) {
+  try {
+    const raw = window.localStorage.getItem(`${SAVE_KEY_PREFIX}${slotNum}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || !parsed.gameState) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function formatSaveTimestamp(isoStr) {
+  try {
+    const d = new Date(isoStr);
+    return d.toLocaleString(undefined, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  } catch {
+    return '';
+  }
+}
+
+function setSaveModalStatus(msg, isError = false) {
+  const pill = document.getElementById('saveModalStatus');
+  if (!pill) return;
+  pill.textContent = msg;
+  pill.style.color = isError ? '#f87171' : '#86efac';
+}
+
+function saveToSlot(slotNum) {
+  if (!state || aiPlaybackRunning) return;
+  try {
+    const p1 = state.players[1];
+    const p2 = state.players[2];
+    const payload = {
+      slot: slotNum,
+      savedAt: new Date().toISOString(),
+      summary: {
+        playerFaction: p1.faction,
+        aiFaction: p2.faction,
+        day: state.day,
+        size: state.size,
+        mapDensity: state.mapDensity || 'medium',
+        unitCount: state.units.filter(u => u.team === 1).length,
+        resources: { ...p1.resources }
+      },
+      camera: {
+        zoom: renderer.camera.zoom,
+        panX: renderer.camera.panX,
+        panY: renderer.camera.panY
+      },
+      selectedTile: { ...uiState.selectedTile },
+      logs: logs.slice(0, 16),
+      gameState: serializeGameState(state)
+    };
+    window.localStorage.setItem(`${SAVE_KEY_PREFIX}${slotNum}`, JSON.stringify(payload));
+    setSaveModalStatus(`✓ Saved to Slot ${slotNum}`);
+    addLog(`Saved campaign to Slot ${slotNum} (Turn ${state.day}).`);
+    renderSaveSlotsModal();
+  } catch (err) {
+    console.error('Save failed:', err);
+    setSaveModalStatus('Storage full or unavailable', true);
+  }
+}
+
+function loadFromSlot(slotNum) {
+  if (aiPlaybackRunning) return;
+  const saved = readSaveSlot(slotNum);
+  if (!saved) {
+    setSaveModalStatus(`Slot ${slotNum} is empty`, true);
+    return;
+  }
+  const hydrated = deserializeGameState(saved.gameState);
+  if (!hydrated) {
+    setSaveModalStatus(`Slot ${slotNum} save data invalid`, true);
+    return;
+  }
+
+  state = hydrated;
+  uiState.wallBuildMode = false;
+  uiState.wallValidTiles = null;
+  clearSelectionModes();
+
+  logs.length = 0;
+  if (Array.isArray(saved.logs)) {
+    for (let i = saved.logs.length - 1; i >= 0; i--) {
+      addLog(saved.logs[i]);
+    }
+  }
+
+  renderer.syncWorldSize(state.size);
+  if (saved.camera && typeof saved.camera.zoom === 'number') {
+    renderer.cameraTween = null;
+    renderer.camera.zoom = saved.camera.zoom;
+    renderer.camera.panX = Number(saved.camera.panX) || 0;
+    renderer.camera.panY = Number(saved.camera.panY) || 0;
+    renderer.clampCamera();
+  } else {
+    const p1Hq = state.buildings.find(b => b.team === 1 && b.type === 'hq') || { x: 2, y: state.size - 3 };
+    renderer.resetCamera(state.size, p1Hq, state.size >= 32 ? 1.8 : state.size >= 24 ? 1.35 : 1.0);
+  }
+  updateZoomReadout();
+
+  document.getElementById('toggleFogBtn').textContent = `Fog: ${state.fogOfWar ? 'ON' : 'OFF'}`;
+  document.getElementById('victoryModal').classList.remove('open');
+  document.getElementById('saveModal').classList.remove('open');
+
+  const focusTile =
+    saved.selectedTile &&
+    saved.selectedTile.x >= 0 &&
+    saved.selectedTile.x < state.size &&
+    saved.selectedTile.y >= 0 &&
+    saved.selectedTile.y < state.size
+      ? saved.selectedTile
+      : (state.units.find(u => u.team === 1) || { x: 2, y: state.size - 3 });
+
+  addLog(`Loaded campaign from Slot ${slotNum} (Turn ${state.day}).`);
+  showTurnBanner(state.day);
+  selectTile(focusTile.x, focusTile.y, { activateEntity: false });
+}
+
+function clearSaveSlot(slotNum) {
+  try {
+    window.localStorage.removeItem(`${SAVE_KEY_PREFIX}${slotNum}`);
+    setSaveModalStatus(`Cleared Slot ${slotNum}`);
+    renderSaveSlotsModal();
+  } catch {
+    setSaveModalStatus('Unable to clear slot', true);
+  }
+}
+
+function renderSaveSlotsModal() {
+  const container = document.getElementById('saveSlotsContainer');
+  if (!container) return;
+  const canSaveNow = Boolean(state && !aiPlaybackRunning && state.activeTeam === 1 && !state.winner);
+
+  const cards = [];
+  for (let slot = 1; slot <= SAVE_SLOT_COUNT; slot++) {
+    const saved = readSaveSlot(slot);
+    if (!saved || !saved.summary) {
+      cards.push(`
+        <div class="save-slot-card" data-slot-card="${slot}">
+          <div class="save-slot-meta">
+            <div class="save-slot-portrait" style="display:flex;align-items:center;justify-content:center;font-weight:900;color:var(--text-muted);font-size:0.9rem;">
+              #${slot}
+            </div>
+            <div>
+              <div style="font-weight:800;font-size:0.88rem;color:var(--text-ivory);">Slot ${slot} · Empty</div>
+              <div style="font-size:0.73rem;color:var(--text-muted);margin-top:2px;">No campaign saved in this slot yet.</div>
+            </div>
+          </div>
+          <div class="save-slot-actions">
+            <button type="button" class="btn btn-emerald" data-save-slot="${slot}" style="padding:6px 12px;font-size:0.77rem;" ${!canSaveNow ? 'disabled' : ''}>
+              Save
+            </button>
+            <button type="button" class="btn" disabled style="padding:6px 12px;font-size:0.77rem;">
+              Load
+            </button>
+          </div>
+        </div>
+      `);
+    } else {
+      const sum = saved.summary;
+      const pFac = FACTIONS[sum.playerFaction] || FACTIONS.egyptians;
+      const aFac = FACTIONS[sum.aiFaction] || FACTIONS.greeks;
+      const res = sum.resources || { meat: 0, wood: 0, coin: 0 };
+      const timeStr = formatSaveTimestamp(saved.savedAt);
+      cards.push(`
+        <div class="save-slot-card occupied" data-slot-card="${slot}">
+          <div class="save-slot-meta">
+            <img class="save-slot-portrait" src="./assets/sprites/${pFac.portrait}" alt="${pFac.name}" />
+            <div style="min-width:0;">
+              <div style="font-weight:800;font-size:0.88rem;color:var(--text-ivory);">
+                Slot ${slot} · ${pFac.name} vs. ${aFac.name}
+              </div>
+              <div style="font-size:0.74rem;color:var(--accent-gold-bright);font-weight:700;margin-top:1px;">
+                Turn ${sum.day} · ${sum.size}×${sum.size} · ${sum.unitCount} Units (${res.meat}🥩 ${res.wood}🪵 ${res.coin}🪙)
+              </div>
+              <div style="font-size:0.69rem;color:var(--text-muted);margin-top:1px;">
+                Saved ${escapeHtml(timeStr)}
+              </div>
+            </div>
+          </div>
+          <div class="save-slot-actions">
+            <button type="button" class="btn btn-gold" data-load-slot="${slot}" style="padding:6px 12px;font-size:0.77rem;" ${aiPlaybackRunning ? 'disabled' : ''}>
+              Load
+            </button>
+            <button type="button" class="btn btn-emerald" data-save-slot="${slot}" style="padding:6px 11px;font-size:0.77rem;" ${!canSaveNow ? 'disabled' : ''}>
+              Overwrite
+            </button>
+            <button type="button" class="btn btn-danger" data-clear-slot="${slot}" style="padding:6px 9px;font-size:0.74rem;" title="Delete Slot ${slot}">
+              ✕
+            </button>
+          </div>
+        </div>
+      `);
+    }
+  }
+
+  container.innerHTML = cards.join('');
+  container.querySelectorAll('[data-save-slot]').forEach(btn => {
+    btn.addEventListener('click', () => saveToSlot(Number(btn.dataset.saveSlot)));
+  });
+  container.querySelectorAll('[data-load-slot]').forEach(btn => {
+    btn.addEventListener('click', () => loadFromSlot(Number(btn.dataset.loadSlot)));
+  });
+  container.querySelectorAll('[data-clear-slot]').forEach(btn => {
+    btn.addEventListener('click', () => clearSaveSlot(Number(btn.dataset.clearSlot)));
+  });
+}
+
+document.getElementById('saveLoadBtn').addEventListener('click', () => {
+  if (aiPlaybackRunning) return;
+  setSaveModalStatus('');
+  renderSaveSlotsModal();
+  document.getElementById('saveModal').classList.add('open');
+});
+
+document.getElementById('closeSaveModalBtn').addEventListener('click', () => {
+  document.getElementById('saveModal').classList.remove('open');
 });
 
 document.getElementById('endTurnBtn').addEventListener('click', async () => {

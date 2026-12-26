@@ -159,7 +159,7 @@ export const UNIT_TYPES = {
     maxRange: 1,
     ranged: false,
     vision: 3,
-    desc: 'Standard infantry; 1.4x bonus damage vs. Cavalry & Scouts.'
+    desc: 'Anti-cavalry pike infantry; 1.5x bonus damage vs. Cavalry & Scouts.'
   },
   archer: {
     id: 'archer',
@@ -174,7 +174,7 @@ export const UNIT_TYPES = {
     maxRange: 3,
     ranged: true,
     vision: 3,
-    desc: 'Indirect ranged (Move OR Fire; Range 2-3; no counterattack).'
+    desc: 'Indirect ranged (Move OR Fire; 1.4x vs. Spearmen, 1.25x armor-piercing vs. Knights).'
   },
   knight: {
     id: 'knight',
@@ -189,7 +189,7 @@ export const UNIT_TYPES = {
     maxRange: 1,
     ranged: false,
     vision: 3,
-    desc: 'Heavy armored melee juggernaut.'
+    desc: 'Heavy frontline breaker; dominates Spearmen & Cavalry in melee.'
   },
   scout: {
     id: 'scout',
@@ -219,7 +219,7 @@ export const UNIT_TYPES = {
     maxRange: 1,
     ranged: false,
     vision: 3,
-    desc: 'Fast mounted striker; excels at flanking Archers & Siege.'
+    desc: 'Fast mounted flanker; 1.4x bonus damage vs. Archers & Siege.'
   },
   wagon: {
     id: 'wagon',
@@ -380,3 +380,50 @@ export const WALL_SHAPES = [
   { mask: 7,    label: 'T-Junction East' },
   { mask: 15,   label: '4-Way Cross' }
 ];
+
+export const SAVE_SLOT_COUNT = 3;
+
+/**
+ * Centralized Combat Matchup Matrix (DEC-018 — Option B Counter Wheel).
+ *
+ * ARCHITECTURE & FUTURE REBALANCING NOTE:
+ * As new units or new unit classes are added in future iterations, keep all unit-vs-unit
+ * and unit-vs-class counter modifiers (`mult` damage multiplier and `ignoreArmorRatio` [0..1])
+ * inside this single declarative table so the entire counter ecosystem can be inspected,
+ * tuned, and rebalanced in one place without altering combat engine control flow.
+ */
+export const COMBAT_MATCHUPS = {
+  spearman: {
+    strongAgainst: 'Cavalry & Scouts (1.5×)',
+    vsUnit: {
+      cavalry: { mult: 1.5 },
+      scout:   { mult: 1.5 }
+    }
+  },
+  cavalry: {
+    strongAgainst: 'Archers & Siege (1.4×)',
+    vsUnit: {
+      archer: { mult: 1.4 }
+    },
+    vsClass: {
+      siege: { mult: 1.4 }
+    }
+  },
+  archer: {
+    strongAgainst: 'Spearmen (1.4×), Knights (1.25× + Armor Pierce)',
+    vsUnit: {
+      spearman: { mult: 1.4 },
+      knight:   { mult: 1.25, ignoreArmorRatio: 0.5 }
+    }
+  },
+  knight: {
+    strongAgainst: 'Spearmen & Cavalry in Melee (Heavy Armor)'
+  },
+  catapult: {
+    strongAgainst: 'Walls & Towers (3×), Buildings (2×)'
+  },
+  ram: {
+    strongAgainst: 'Walls & Towers (3×), Buildings (2×)'
+  }
+};
+
