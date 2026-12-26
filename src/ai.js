@@ -356,8 +356,9 @@ function spawnAiUnits(state, team) {
   for (const b of prodBuildings) {
     if (getUnitAt(state, b.x, b.y)) continue;
 
+    const maxVillagers = state.size >= 32 ? 9 : state.size >= 24 ? 7 : 5;
     if (b.type === 'hq' || b.type === 'town') {
-      if (villagerCount < 5) {
+      if (villagerCount < maxVillagers) {
         spawnUnit(state, team, b.x, b.y, 'villager');
       }
     } else if (b.type === 'barracks') {

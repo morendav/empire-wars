@@ -1,6 +1,7 @@
 // Main Interactive Controller & UI Binder for Empire Wars
 import {
   FACTIONS,
+  MAP_SIZES,
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
@@ -16,6 +17,7 @@ import {
   canAfford,
   computeVisibility,
   getReachableTiles,
+  buildPath,
   moveUnit,
   waitUnit,
   getWagonDropTiles,
@@ -34,6 +36,7 @@ import {
   executeMarketTrade,
   activateCommanderPower,
   getProjectedIncome,
+  describeUnitActivity,
   endTurn
 } from './engine.js';
 import { runAiTurn } from './ai.js';
@@ -41,11 +44,17 @@ import { VfxManager } from './vfx.js';
 import { BattlefieldRenderer } from './renderer.js';
 
 const canvas = document.getElementById('battleCanvas');
+const movePopupEl = document.getElementById('moveConfirmPopup');
+const confirmMoveBtn = document.getElementById('confirmMoveBtn');
+const cancelMoveBtn = document.getElementById('cancelMoveBtn');
+const zoomReadoutEl = document.getElementById('zoomReadout');
+
 const vfx = new VfxManager();
 const renderer = new BattlefieldRenderer(canvas, vfx);
 
 let state = null;
 let chosenPlayerFaction = 'egyptians';
+let chosenMapSize = 'large'; // Default to Large (32×32 — 2× linear dimensions); configurable in Setup Modal
 let aiPlaybackRunning = false;
 
 const uiState = {
@@ -53,6 +62,7 @@ const uiState = {
   selectedUnitId: null,
   selectedTowerId: null,
   reachable: null,
+  pendingMove: null,
   attackTargets: [],
   hoverTile: null,
   hoverForecast: null,
@@ -75,14 +85,47 @@ function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 }
 
+function updateZoomReadout() {
+  if (zoomReadoutEl) {
+    zoomReadoutEl.textContent = `${renderer.camera.zoom.toFixed(1)}×`;
+  }
+}
+
+function syncMovePopupPosition() {
+  if (!movePopupEl) return;
+  if (!state || !uiState.pendingMove) {
+    movePopupEl.classList.remove('open');
+    return;
+  }
+  const pm = uiState.pendingMove;
+  const pos = renderer.gridToCanvasCss(pm.toX, pm.toY);
+  if (pos.canvasWidth <= 0 || pos.canvasHeight <= 0) return;
+
+  const halfPopupW = 84;
+  const clampedX = Math.min(
+    Math.max(halfPopupW, pos.x),
+    Math.max(halfPopupW, pos.canvasWidth - halfPopupW)
+  );
+  let anchorY = pos.y - pos.tileCss * 0.55;
+  if (anchorY < 48) {
+    // Flip below target square if near the top edge of the viewport
+    anchorY = Math.min(pos.canvasHeight - 6, pos.y + pos.tileCss * 0.55 + 42);
+  }
+  movePopupEl.style.left = `${Math.round(clampedX)}px`;
+  movePopupEl.style.top = `${Math.round(anchorY)}px`;
+  movePopupEl.classList.add('open');
+}
+
 function clearSelectionModes() {
   uiState.selectedUnitId = null;
   uiState.selectedTowerId = null;
   uiState.reachable = null;
+  uiState.pendingMove = null;
   uiState.attackTargets = [];
   uiState.hoverForecast = null;
   uiState.pendingUnloadIdx = null;
   uiState.wagonDropTiles = [];
+  syncMovePopupPosition();
 }
 
 function computeAllValidWallTiles() {
@@ -95,7 +138,7 @@ function computeAllValidWallTiles() {
   return valid;
 }
 
-function selectTile(x, y) {
+function selectTile(x, y, { activateEntity = true } = {}) {
   uiState.selectedTile = { x, y };
   clearSelectionModes();
 
@@ -110,74 +153,130 @@ function selectTile(x, y) {
     return;
   }
 
-  const unit = getUnitAt(state, x, y);
-  const bldg = getBuildingAt(state, x, y);
+  if (activateEntity) {
+    const unit = getUnitAt(state, x, y);
+    const bldg = getBuildingAt(state, x, y);
 
-  if (unit && unit.team === 1 && !unit.acted) {
-    uiState.selectedUnitId = unit.id;
-    if (!unit.moved) {
-      uiState.reachable = getReachableTiles(state, unit.id);
+    if (unit && unit.team === 1 && !unit.acted) {
+      uiState.selectedUnitId = unit.id;
+      if (!unit.moved) {
+        uiState.reachable = getReachableTiles(state, unit.id);
+      }
+      uiState.attackTargets = getAttackTargets(state, unit.id, false);
+    } else if (bldg && bldg.team === 1 && bldg.type === 'tower' && !bldg.underConstruction && !bldg.acted) {
+      uiState.selectedTowerId = bldg.id;
+      uiState.attackTargets = getAttackTargets(state, bldg.id, true);
     }
-    uiState.attackTargets = getAttackTargets(state, unit.id, false);
-  } else if (bldg && bldg.team === 1 && bldg.type === 'tower' && !bldg.underConstruction && !bldg.acted) {
-    uiState.selectedTowerId = bldg.id;
-    uiState.attackTargets = getAttackTargets(state, bldg.id, true);
   }
 
   refreshHud();
 }
 
-function startNewMatch({ playerFaction = 'egyptians', aiFaction = 'greeks', fogOfWar = true } = {}) {
-  state = createGameState({ playerFaction, aiFaction, fogOfWar });
+function startNewMatch({
+  playerFaction = 'egyptians',
+  aiFaction = 'greeks',
+  fogOfWar = true,
+  mapSize = chosenMapSize
+} = {}) {
+  chosenMapSize = MAP_SIZES[mapSize] ? mapSize : 'large';
+  state = createGameState({ playerFaction, aiFaction, fogOfWar, mapSize: chosenMapSize });
   uiState.wallBuildMode = false;
   uiState.wallValidTiles = null;
+  clearSelectionModes();
   logs.length = 0;
 
   document.getElementById('victoryModal').classList.remove('open');
   document.getElementById('setupModal').classList.remove('open');
 
-  addLog(`Campaign started: ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`);
-  selectTile(2, 12);
+  const p1Hq = state.buildings.find(b => b.team === 1 && b.type === 'hq') || { x: 2, y: state.size - 3 };
+  const p1FirstVillager = state.units.find(u => u.team === 1 && u.type === 'villager') || p1Hq;
+
+  // Set a comfortable default zoom on larger maps centered near Player 1's starting base
+  const defaultZoom = state.size >= 32 ? 1.8 : state.size >= 24 ? 1.35 : 1.0;
+  const focusX = Math.min(state.size - 1, p1Hq.x + 3);
+  const focusY = Math.max(0, p1Hq.y - 3);
+  renderer.resetCamera(state.size, { x: focusX, y: focusY }, defaultZoom);
+  updateZoomReadout();
+
+  addLog(
+    `Campaign started (${state.size}×${state.size}): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}. Pinch or scroll to zoom!`
+  );
+  // Inspect starting Villager tile without pre-arming movement so first click never mis-moves
+  selectTile(p1FirstVillager.x, p1FirstVillager.y, { activateEntity: false });
 }
 
-function getGridFromEvent(e) {
-  const rect = canvas.getBoundingClientRect();
-  const x = Math.min(state.size - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * state.size)));
-  const y = Math.min(state.size - 1, Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * state.size)));
-  return { x, y };
-}
-
-canvas.addEventListener('mousemove', e => {
-  if (!state) return;
-  const pt = getGridFromEvent(e);
-  uiState.hoverTile = pt;
-  uiState.hoverForecast = null;
-
-  if (uiState.attackTargets.some(t => t.x === pt.x && t.y === pt.y)) {
-    if (uiState.selectedUnitId) {
-      uiState.hoverForecast = previewCombat(state, uiState.selectedUnitId, pt.x, pt.y, false);
-    } else if (uiState.selectedTowerId) {
-      uiState.hoverForecast = previewCombat(state, uiState.selectedTowerId, pt.x, pt.y, true);
-    }
+async function executeConfirmedMove(movingId, toX, toY) {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const mv = moveUnit(state, movingId, toX, toY);
+  if (!mv.ok) {
+    clearSelectionModes();
+    refreshHud();
+    return;
   }
+
+  clearSelectionModes();
+  uiState.selectedTile = { x: toX, y: toY };
+  refreshHud();
+  await vfx.playMove(movingId, mv.path);
+
+  if (mv.loadedIntoWagon) {
+    addLog(`Loaded soldier into Wagon at [${toX}, ${toY}].`);
+    selectTile(toX, toY);
+    return;
+  }
+  if (mv.ambushed) {
+    addLog('Ambush! Movement halted by hidden enemy in Forest!');
+    refreshHud();
+    return;
+  }
+
+  const movedUnit = getUnitById(state, movingId);
+  if (movedUnit && !movedUnit.acted) {
+    const postTargets = getAttackTargets(state, movedUnit.id, false);
+    const canBuild = getBuildableByVillager(state, movedUnit.id).length > 0;
+    const canUnload =
+      movedUnit.type === 'wagon' &&
+      movedUnit.cargo.length > 0 &&
+      getWagonDropTiles(state, movedUnit.id).length > 0;
+
+    if (postTargets.length > 0 || canBuild || canUnload) {
+      selectTile(movedUnit.x, movedUnit.y);
+      return;
+    }
+    // Auto-wait standard units when no enemies/actions remain adjacent after moving
+    waitUnit(state, movedUnit.id);
+  }
+  selectTile(toX, toY);
+}
+
+// Move / Cancel Confirmation Pop-Up Handlers
+confirmMoveBtn.addEventListener('click', async e => {
+  e.stopPropagation();
+  if (!uiState.pendingMove) return;
+  const { unitId, toX, toY } = uiState.pendingMove;
+  uiState.pendingMove = null;
+  syncMovePopupPosition();
+  await executeConfirmedMove(unitId, toX, toY);
 });
 
-canvas.addEventListener('mouseleave', () => {
-  uiState.hoverTile = null;
-  uiState.hoverForecast = null;
+cancelMoveBtn.addEventListener('click', e => {
+  e.stopPropagation();
+  // Cancelling a pending move unselects the unit completely per user request
+  clearSelectionModes();
+  refreshHud();
 });
 
-canvas.addEventListener('click', async e => {
+async function handleBoardTap(clientX, clientY) {
   if (!state) return;
 
-  // Click-to-Fast-Forward active animation
+  // Tap-to-Fast-Forward active animation
   if (vfx.isBusy) {
     vfx.skipActive();
     return;
   }
   if (aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
 
-  const { x, y } = getGridFromEvent(e);
+  const { x, y } = renderer.clientToGrid(clientX, clientY, state.size);
 
   // 1. Instant Wall Placement Mode
   if (uiState.wallBuildMode) {
@@ -193,7 +292,6 @@ canvas.addEventListener('click', async e => {
         addLog(res.reason);
       }
     } else {
-      // Exit wall build mode and inspect clicked square
       uiState.wallBuildMode = false;
       uiState.wallValidTiles = null;
       selectTile(x, y);
@@ -216,7 +314,27 @@ canvas.addEventListener('click', async e => {
     uiState.wagonDropTiles = [];
   }
 
-  // 3. Execute Attack if clicking a highlighted Red Target
+  // 3. Toggle-Unselect: clicking an already-selected unit (or tower) unselects it!
+  if (uiState.selectedUnitId) {
+    const selUnit = getUnitById(state, uiState.selectedUnitId);
+    if (selUnit && selUnit.x === x && selUnit.y === y) {
+      uiState.selectedTile = { x, y };
+      clearSelectionModes();
+      refreshHud();
+      return;
+    }
+  }
+  if (uiState.selectedTowerId) {
+    const selTower = getBuildingById(state, uiState.selectedTowerId);
+    if (selTower && selTower.x === x && selTower.y === y) {
+      uiState.selectedTile = { x, y };
+      clearSelectionModes();
+      refreshHud();
+      return;
+    }
+  }
+
+  // 4. Execute Attack if tapping a highlighted Red Target
   if (uiState.attackTargets.some(t => t.x === x && t.y === y)) {
     const isTower = Boolean(uiState.selectedTowerId);
     const attackerId = isTower ? uiState.selectedTowerId : uiState.selectedUnitId;
@@ -238,51 +356,28 @@ canvas.addEventListener('click', async e => {
     return;
   }
 
-  // 4. Execute Unit Movement if clicking a Reachable Square
+  // 5. Stage Move Confirmation (Red Path Arrow + Move / Cancel Pop-Up) when tapping a Reachable Square
   if (
     uiState.selectedUnitId &&
     uiState.reachable &&
-    uiState.reachable.stoppable.has(`${x},${y}`) &&
-    !(uiState.selectedTile.x === x && uiState.selectedTile.y === y)
+    uiState.reachable.stoppable.has(`${x},${y}`)
   ) {
-    const movingId = uiState.selectedUnitId;
-    const mv = moveUnit(state, movingId, x, y);
-    if (mv.ok) {
-      clearSelectionModes();
-      uiState.selectedTile = { x, y };
+    const selUnit = getUnitById(state, uiState.selectedUnitId);
+    if (selUnit && !(selUnit.x === x && selUnit.y === y)) {
+      const path = buildPath(uiState.reachable.parent, x, y);
+      uiState.pendingMove = {
+        unitId: uiState.selectedUnitId,
+        toX: x,
+        toY: y,
+        path
+      };
+      syncMovePopupPosition();
       refreshHud();
-      await vfx.playMove(movingId, mv.path);
-
-      if (mv.loadedIntoWagon) {
-        addLog(`Loaded soldier into Wagon at [${x}, ${y}].`);
-        selectTile(x, y);
-        return;
-      }
-      if (mv.ambushed) {
-        addLog('Ambush! Movement halted by hidden enemy in Forest!');
-        refreshHud();
-        return;
-      }
-
-      const movedUnit = getUnitById(state, movingId);
-      if (movedUnit && !movedUnit.acted) {
-        const postTargets = getAttackTargets(state, movedUnit.id, false);
-        const canBuild = getBuildableByVillager(state, movedUnit.id).length > 0;
-        const canUnload = movedUnit.type === 'wagon' && movedUnit.cargo.length > 0 && getWagonDropTiles(state, movedUnit.id).length > 0;
-
-        if (postTargets.length > 0 || canBuild || canUnload) {
-          selectTile(movedUnit.x, movedUnit.y);
-          return;
-        }
-        // Auto-wait standard combat units when no enemies are adjacent after moving
-        waitUnit(state, movedUnit.id);
-      }
-      selectTile(x, y);
+      return;
     }
-    return;
   }
 
-  // 5. Clicking an already-selected Owned Wall flips its visual orientation freely!
+  // 6. Tapping an already-selected Owned Wall flips its visual orientation freely!
   const bldgHere = getBuildingAt(state, x, y);
   const unitHere = getUnitAt(state, x, y);
   if (
@@ -302,6 +397,193 @@ canvas.addEventListener('click', async e => {
   }
 
   selectTile(x, y);
+}
+
+// Multi-Touch Pinch-to-Zoom, 1-Finger Drag-to-Pan & Desktop Wheel / Drag Camera Controls
+let lastTouchTs = 0;
+let gestureMultitouch = false;
+let touchDragDist = 0;
+let lastTouchX = 0;
+let lastTouchY = 0;
+let prevPinchDist = 0;
+let prevPinchMidX = 0;
+let prevPinchMidY = 0;
+
+canvas.addEventListener(
+  'touchstart',
+  e => {
+    lastTouchTs = performance.now();
+    if (e.touches.length >= 2) {
+      e.preventDefault();
+      gestureMultitouch = true;
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      prevPinchDist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      prevPinchMidX = (t0.clientX + t1.clientX) / 2;
+      prevPinchMidY = (t0.clientY + t1.clientY) / 2;
+    } else if (e.touches.length === 1) {
+      gestureMultitouch = false;
+      touchDragDist = 0;
+      lastTouchX = e.touches[0].clientX;
+      lastTouchY = e.touches[0].clientY;
+    }
+  },
+  { passive: false }
+);
+
+canvas.addEventListener(
+  'touchmove',
+  e => {
+    lastTouchTs = performance.now();
+    e.preventDefault();
+    if (!state) return;
+
+    if (e.touches.length >= 2) {
+      gestureMultitouch = true;
+      const t0 = e.touches[0];
+      const t1 = e.touches[1];
+      const dist = Math.hypot(t1.clientX - t0.clientX, t1.clientY - t0.clientY);
+      const midX = (t0.clientX + t1.clientX) / 2;
+      const midY = (t0.clientY + t1.clientY) / 2;
+
+      if (prevPinchDist > 8) {
+        renderer.panByCssPixels(midX - prevPinchMidX, midY - prevPinchMidY);
+        const rect = canvas.getBoundingClientRect();
+        const nx = rect.width > 0 ? Math.min(1, Math.max(0, (midX - rect.left) / rect.width)) : 0.5;
+        const ny = rect.height > 0 ? Math.min(1, Math.max(0, (midY - rect.top) / rect.height)) : 0.5;
+        const stepScale = dist / prevPinchDist;
+        renderer.zoomAtNormalized(renderer.camera.zoom * stepScale, nx, ny);
+        updateZoomReadout();
+        syncMovePopupPosition();
+      }
+      prevPinchDist = dist;
+      prevPinchMidX = midX;
+      prevPinchMidY = midY;
+    } else if (e.touches.length === 1 && !gestureMultitouch) {
+      const t0 = e.touches[0];
+      const dx = t0.clientX - lastTouchX;
+      const dy = t0.clientY - lastTouchY;
+      touchDragDist += Math.hypot(dx, dy);
+      lastTouchX = t0.clientX;
+      lastTouchY = t0.clientY;
+      if (touchDragDist > 6) {
+        renderer.panByCssPixels(dx, dy);
+        syncMovePopupPosition();
+      }
+    }
+  },
+  { passive: false }
+);
+
+canvas.addEventListener(
+  'touchend',
+  e => {
+    lastTouchTs = performance.now();
+    if (e.touches.length === 0) {
+      if (!gestureMultitouch && touchDragDist < 10) {
+        handleBoardTap(lastTouchX, lastTouchY);
+      }
+      gestureMultitouch = false;
+      prevPinchDist = 0;
+    } else if (e.touches.length === 1) {
+      lastTouchX = e.touches[0].clientX;
+      lastTouchY = e.touches[0].clientY;
+    }
+  },
+  { passive: false }
+);
+
+let mouseDown = false;
+let mouseDragDist = 0;
+let lastMouseX = 0;
+let lastMouseY = 0;
+
+canvas.addEventListener('mousedown', e => {
+  if (performance.now() - lastTouchTs < 500 || e.button !== 0) return;
+  mouseDown = true;
+  mouseDragDist = 0;
+  lastMouseX = e.clientX;
+  lastMouseY = e.clientY;
+});
+
+window.addEventListener('mousemove', e => {
+  if (performance.now() - lastTouchTs < 500 || !state) return;
+  if (mouseDown) {
+    const dx = e.clientX - lastMouseX;
+    const dy = e.clientY - lastMouseY;
+    mouseDragDist += Math.hypot(dx, dy);
+    lastMouseX = e.clientX;
+    lastMouseY = e.clientY;
+    if (mouseDragDist > 5) {
+      renderer.panByCssPixels(dx, dy);
+      syncMovePopupPosition();
+    }
+    return;
+  }
+
+  if (e.target !== canvas) return;
+  const pt = renderer.clientToGrid(e.clientX, e.clientY, state.size);
+  uiState.hoverTile = pt;
+  uiState.hoverForecast = null;
+
+  if (uiState.attackTargets.some(t => t.x === pt.x && t.y === pt.y)) {
+    if (uiState.selectedUnitId) {
+      uiState.hoverForecast = previewCombat(state, uiState.selectedUnitId, pt.x, pt.y, false);
+    } else if (uiState.selectedTowerId) {
+      uiState.hoverForecast = previewCombat(state, uiState.selectedTowerId, pt.x, pt.y, true);
+    }
+  }
+});
+
+window.addEventListener('mouseup', e => {
+  if (!mouseDown) return;
+  mouseDown = false;
+  if (performance.now() - lastTouchTs < 500) return;
+  if (mouseDragDist < 8 && e.target === canvas) {
+    handleBoardTap(e.clientX, e.clientY);
+  }
+});
+
+canvas.addEventListener('mouseleave', () => {
+  uiState.hoverTile = null;
+  uiState.hoverForecast = null;
+});
+
+canvas.addEventListener(
+  'wheel',
+  e => {
+    if (!state) return;
+    e.preventDefault();
+    const rect = canvas.getBoundingClientRect();
+    const nx = rect.width > 0 ? Math.min(1, Math.max(0, (e.clientX - rect.left) / rect.width)) : 0.5;
+    const ny = rect.height > 0 ? Math.min(1, Math.max(0, (e.clientY - rect.top) / rect.height)) : 0.5;
+    const factor = e.deltaY < 0 ? 1.18 : 1 / 1.18;
+    renderer.zoomAtNormalized(renderer.camera.zoom * factor, nx, ny);
+    updateZoomReadout();
+    syncMovePopupPosition();
+  },
+  { passive: false }
+);
+
+document.getElementById('zoomInBtn').addEventListener('click', () => {
+  if (!state) return;
+  renderer.zoomAtNormalized(renderer.camera.zoom * 1.3, 0.5, 0.5);
+  updateZoomReadout();
+  syncMovePopupPosition();
+});
+
+document.getElementById('zoomOutBtn').addEventListener('click', () => {
+  if (!state) return;
+  renderer.zoomAtNormalized(renderer.camera.zoom / 1.3, 0.5, 0.5);
+  updateZoomReadout();
+  syncMovePopupPosition();
+});
+
+document.getElementById('zoomFitBtn').addEventListener('click', () => {
+  if (!state) return;
+  renderer.resetCamera(state.size, null, 1.0);
+  updateZoomReadout();
+  syncMovePopupPosition();
 });
 
 // HUD & Sidebar Rendering
@@ -400,7 +682,7 @@ function renderTerrainInspector() {
   const { visibleTiles } = computeVisibility(state, 1);
   const vis = visibleTiles.has(`${x},${y}`);
 
-  document.getElementById('tileCoordsLabel').textContent = `[${x}, ${y}] ${vis ? '· In Sight' : '· Fogged'}`;
+  document.getElementById('tileCoordsLabel').textContent = `[${x}, ${y}] · ${state.size}×${state.size} · ${vis ? 'In Sight' : 'Fogged'}`;
   const resTag = tDef.resource
     ? `<span class="stat-pill" style="color:#86efac;">Yields +1 ${tDef.resource.toUpperCase()}/turn</span>`
     : '';
@@ -466,8 +748,40 @@ function renderSelectionInspector(myTurn) {
   if (visUnit) {
     const uDef = UNIT_TYPES[visUnit.type];
     const fObj = FACTIONS[visUnit.faction];
+    const act = describeUnitActivity(state, visUnit);
     titleEl.textContent = uDef.name;
     ownerEl.textContent = `${fObj.name} (${visUnit.team === 1 ? 'You' : 'AI'})`;
+
+    const activityBannerHtml = act
+      ? `
+        <div class="activity-banner tone-${act.tone}">
+          <span class="activity-icon">${act.icon}</span>
+          <div>
+            <div style="font-size:0.67rem;font-weight:800;text-transform:uppercase;letter-spacing:0.06em;color:var(--accent-gold-bright);">
+              Current Activity
+            </div>
+            <div style="font-weight:800;font-size:0.88rem;color:var(--text-ivory);margin-top:1px;">
+              ${escapeHtml(act.title)}
+            </div>
+            <div style="font-size:0.74rem;color:var(--text-sand);margin-top:2px;line-height:1.35;">
+              ${escapeHtml(act.detail)}
+            </div>
+          </div>
+        </div>`
+      : '';
+
+    let turnStateBadgeHtml = '';
+    if (visUnit.team === 1) {
+      if (visUnit.acted) {
+        turnStateBadgeHtml = `<span class="turn-state-badge exhausted">✓ Action Exhausted This Turn</span>`;
+      } else if (visUnit.moved) {
+        turnStateBadgeHtml = `<span class="turn-state-badge ready">● Moved — Can Still Act or Wait</span>`;
+      } else if (uiState.selectedUnitId === visUnit.id) {
+        turnStateBadgeHtml = `<span class="turn-state-badge ready">● Selected — Tap Destination (or Tap Unit to Unselect)</span>`;
+      } else {
+        turnStateBadgeHtml = `<span class="turn-state-badge ready">● Ready to Act (Tap Unit to Move)</span>`;
+      }
+    }
 
     let unitActionsHtml = '';
     if (myTurn && visUnit.team === 1 && !visUnit.acted) {
@@ -522,11 +836,13 @@ function renderSelectionInspector(myTurn) {
 
     sections.push(`
       <div>
+        ${activityBannerHtml}
         <div class="entity-summary">
-          <img class="entity-thumb" src="./assets/sprites/unit_${fObj.spritePrefix}_${visUnit.type}.png" alt="${uDef.name}" />
+          <img class="entity-thumb" src="./assets/sprites/unit_${fObj.spritePrefix}_${visUnit.type}.png" alt="${uDef.name}" style="${visUnit.team === 1 && visUnit.acted ? 'filter:grayscale(1) brightness(0.65);' : ''}" />
           <div>
             <div style="font-weight:800;color:var(--text-ivory);">${uDef.name} · ${visUnit.hp}/10 HP</div>
             <div style="font-size:0.73rem;color:var(--text-sand);">${uDef.desc}</div>
+            ${turnStateBadgeHtml}
           </div>
         </div>
         <div class="stat-pills">
@@ -828,7 +1144,31 @@ function populateSetupModal() {
       populateSetupModal();
     });
   });
+
+  const sizeContainer = document.getElementById('mapSizeCards');
+  if (sizeContainer) {
+    sizeContainer.innerHTML = Object.values(MAP_SIZES)
+      .map(
+        ms => `
+        <button type="button" class="faction-card ${ms.id === chosenMapSize ? 'selected' : ''}" data-pick-size="${ms.id}" style="padding:9px 11px;">
+          <div style="font-weight:800;font-size:0.88rem;color:var(--text-ivory);">${ms.label}</div>
+          <div style="font-size:0.72rem;color:var(--text-sand);margin-top:2px;">${ms.desc}</div>
+        </button>`
+      )
+      .join('');
+
+    sizeContainer.querySelectorAll('[data-pick-size]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        chosenMapSize = btn.dataset.pickSize;
+        populateSetupModal();
+      });
+    });
+  }
 }
+
+window.addEventListener('resize', () => {
+  syncMovePopupPosition();
+});
 
 document.getElementById('newMatchBtn').addEventListener('click', () => {
   populateSetupModal();
@@ -846,21 +1186,36 @@ document.getElementById('startMatchBtn').addEventListener('click', () => {
   const aiFaction = document.getElementById('aiFactionSelect').value;
   const fogOfWar = document.getElementById('setupFogCheckbox').checked;
   document.getElementById('toggleFogBtn').textContent = `Fog: ${fogOfWar ? 'ON' : 'OFF'}`;
-  startNewMatch({ playerFaction: chosenPlayerFaction, aiFaction, fogOfWar });
+  startNewMatch({
+    playerFaction: chosenPlayerFaction,
+    aiFaction,
+    fogOfWar,
+    mapSize: chosenMapSize
+  });
 });
 
-// Animation Loop & Bootstrap
+// Animation Loop & Non-Blocking Bootstrap
 let lastTs = performance.now();
 function loop(now) {
-  const dt = Math.min(60, now - lastTs);
-  lastTs = now;
-  vfx.update(dt);
-  if (state) renderer.render(state, uiState);
   requestAnimationFrame(loop);
+  const dt = Math.min(60, Math.max(0, now - lastTs));
+  lastTs = now;
+  try {
+    vfx.update(dt);
+    if (state) renderer.render(state, uiState);
+  } catch (err) {
+    console.error('Render frame error:', err);
+  }
 }
 
-renderer.loadAllAssets('./assets/sprites').then(() => {
-  populateSetupModal();
-  startNewMatch({ playerFaction: 'egyptians', aiFaction: 'greeks', fogOfWar: true });
-  requestAnimationFrame(loop);
+// Start the playable map & render loop immediately (0ms wait on cellular/5G!),
+// while all 62 optimized sprites stream in progressively with automatic retries.
+populateSetupModal();
+startNewMatch({
+  playerFaction: 'egyptians',
+  aiFaction: 'greeks',
+  fogOfWar: true,
+  mapSize: 'large'
 });
+requestAnimationFrame(loop);
+renderer.loadAllAssets('./assets/sprites');

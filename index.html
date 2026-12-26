@@ -55,10 +55,26 @@
       </div>
     </header>
 
-    <!-- Main 16x16 Tactical Grid + Right Command Inspector -->
+    <!-- Main Tactical Grid + Right Command Inspector -->
     <main class="battle-workspace">
       <section class="board-frame" aria-label="Tactical Battlefield">
-        <canvas id="battleCanvas" width="1024" height="1024"></canvas>
+        <div id="canvasStage" class="canvas-stage">
+          <canvas id="battleCanvas" width="1024" height="1024"></canvas>
+
+          <!-- Floating On-Map Zoom Controls (Pinch, Wheel, or Tap) -->
+          <div class="zoom-controls-overlay" aria-label="Map Zoom Controls">
+            <button id="zoomOutBtn" type="button" class="zoom-btn" title="Zoom Out">−</button>
+            <span id="zoomReadout" style="font-size:0.74rem;font-weight:800;color:var(--text-sand);min-width:38px;text-align:center;">1.0×</span>
+            <button id="zoomInBtn" type="button" class="zoom-btn" title="Zoom In">+</button>
+            <button id="zoomFitBtn" type="button" class="zoom-btn" title="Fit Entire Map">Fit</button>
+          </div>
+
+          <!-- Floating Move / Cancel Confirmation Pop-Up -->
+          <div id="moveConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Unit Move">
+            <button id="confirmMoveBtn" type="button" class="btn btn-emerald" style="padding:5px 11px;font-size:0.78rem;">✓ Move</button>
+            <button id="cancelMoveBtn" type="button" class="btn btn-danger" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
+          </div>
+        </div>
       </section>
 
       <aside class="command-sidebar" aria-label="Tactical Inspector and Actions">
@@ -74,16 +90,7 @@
           <div id="marketButtonsGrid" class="market-grid"></div>
         </div>
 
-        <!-- Selected Tile / Terrain Card -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <h2 id="tilePanelTitle" class="panel-title">Terrain Inspector</h2>
-            <span id="tileCoordsLabel" style="font-size:0.74rem;color:var(--text-muted);">[2, 13]</span>
-          </div>
-          <div id="terrainSummary"></div>
-        </div>
-
-        <!-- Selected Unit or Building Action Card -->
+        <!-- Selected Unit or Building Action Card (placed top on mobile for immediate visibility) -->
         <div class="panel-card">
           <div class="panel-header">
             <h2 id="selectionPanelTitle" class="panel-title">Unit / Structure</h2>
@@ -94,14 +101,23 @@
           </div>
         </div>
 
+        <!-- Selected Tile / Terrain Card -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2 id="tilePanelTitle" class="panel-title">Terrain Inspector</h2>
+            <span id="tileCoordsLabel" style="font-size:0.74rem;color:var(--text-muted);">[2, 13]</span>
+          </div>
+          <div id="terrainSummary"></div>
+        </div>
+
         <!-- Battle Log & Match Settings -->
         <div class="panel-card">
           <div class="panel-header">
             <h2 class="panel-title">Battle Chronicle</h2>
-            <div style="display:flex;gap:5px;">
+            <div style="display:flex;gap:5px;flex-wrap:wrap;">
               <button id="toggleFogBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">Fog: ON</button>
               <button id="toggleGridBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">Grid: ON</button>
-              <button id="newMatchBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">New Match</button>
+              <button id="newMatchBtn" class="btn btn-gold" style="padding:3px 9px;font-size:0.71rem;">New Campaign</button>
             </div>
           </div>
           <div id="battleLog" class="battle-log"></div>
@@ -110,11 +126,11 @@
     </main>
   </div>
 
-  <!-- Faction Selection / New Campaign Modal -->
+  <!-- Faction & Map Size Selection / New Campaign Modal -->
   <div id="setupModal" class="modal-backdrop">
     <div class="modal-box">
       <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-        <h2 class="panel-title" style="font-size:1.15rem;">Choose Your Faction</h2>
+        <h2 class="panel-title" style="font-size:1.15rem;">Configure Campaign</h2>
         <button id="closeSetupBtn" class="btn" style="padding:4px 10px;font-size:0.75rem;">Resume Current</button>
       </div>
       <p style="font-size:0.82rem;color:var(--text-sand);margin:6px 0 12px;">
@@ -122,9 +138,14 @@
       </p>
 
       <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">
-        Your Faction
+        1. Choose Your Faction
       </div>
       <div id="playerFactionCards" class="faction-cards"></div>
+
+      <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:14px;">
+        2. Battlefield Map Size (Pinch or Scroll to Zoom &amp; Pan)
+      </div>
+      <div id="mapSizeCards" class="size-cards"></div>
 
       <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
         <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">

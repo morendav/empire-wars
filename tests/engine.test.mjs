@@ -19,6 +19,7 @@ import {
   getMarketRates,
   executeMarketTrade,
   activateCommanderPower,
+  describeUnitActivity,
   endTurn
 } from '../src/engine.js';
 import { runAiTurn } from '../src/ai.js';
@@ -267,3 +268,45 @@ test('CRIT-001 & CRIT-013: AI multi-turn simulation & win conditions (unit elimi
   endTurn(s);
   assert.equal(s.winner, 1);
 });
+
+test('DEC-016: Configurable Map Sizes (16x16, 24x24, 32x32) & describeUnitActivity live work descriptions', () => {
+  const sSmall = createGameState({ mapSize: 'small', seed: 101 });
+  const sMed = createGameState({ mapSize: 'medium', seed: 101 });
+  const sLarge = createGameState({ mapSize: 'large', seed: 101 });
+
+  assert.equal(sSmall.size, 16);
+  assert.equal(sMed.size, 24);
+  assert.equal(sLarge.size, 32);
+  assert.equal(sLarge.grid.length, 32);
+  assert.equal(sLarge.grid[0].length, 32);
+
+  // Rotational symmetry holds on 32x32 Large map
+  for (let y = 0; y < 32; y++) {
+    for (let x = 0; x < 32; x++) {
+      assert.equal(sLarge.grid[y][x], sLarge.grid[31 - y][31 - x]);
+    }
+  }
+
+  const villager = sLarge.units.find(u => u.team === 1 && u.type === 'villager');
+  sLarge.grid[villager.y][villager.x] = 'mountain';
+  let act = describeUnitActivity(sLarge, villager);
+  assert.equal(act.title, 'Mining Gold Mountain');
+  assert.equal(act.mapBadge, '🪙');
+
+  sLarge.grid[villager.y][villager.x] = 'forest';
+  act = describeUnitActivity(sLarge, villager);
+  assert.equal(act.title, 'Chopping Forest');
+  assert.equal(act.mapBadge, '🪵');
+
+  sLarge.grid[villager.y][villager.x] = 'food';
+  act = describeUnitActivity(sLarge, villager);
+  assert.equal(act.title, 'Harvesting Orchard & Grain');
+  assert.equal(act.mapBadge, '🥩');
+
+  sLarge.grid[villager.y][villager.x] = 'prairie';
+  startVillagerBuild(sLarge, villager.id, 'barracks');
+  act = describeUnitActivity(sLarge, villager);
+  assert.equal(act.title, 'Constructing Barracks');
+  assert.equal(act.mapBadge, '🔨');
+});
+

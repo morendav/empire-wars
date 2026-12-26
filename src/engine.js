@@ -1,6 +1,7 @@
 // Pure deterministic game rules engine for Empire Wars (CRIT-001 through CRIT-015)
 import {
   GRID_SIZE,
+  MAP_SIZES,
   POWER_COOLDOWN,
   STARTING_RESOURCES,
   FACTIONS,
@@ -15,14 +16,19 @@ export function createGameState({
   playerFaction = 'egyptians',
   aiFaction = 'greeks',
   fogOfWar = true,
+  mapSize = 'small',
   seed = Date.now(),
   customMap = null
 } = {}) {
-  const mapData = customMap || generateBalancedMap(seed);
+  const resolvedSize =
+    typeof mapSize === 'number'
+      ? mapSize
+      : (MAP_SIZES[mapSize] ? MAP_SIZES[mapSize].size : GRID_SIZE);
+  const mapData = customMap || generateBalancedMap(seed, resolvedSize);
   let nextId = 1;
 
   const state = {
-    size: mapData.size || GRID_SIZE,
+    size: mapData.size || resolvedSize,
     grid: mapData.grid.map(row => [...row]),
     day: 1,
     activeTeam: 1, // 1 = Human Player, 2 = AI Opponent
@@ -982,4 +988,135 @@ export function checkWinCondition(state) {
     }
   }
   return null;
+}
+
+/**
+ * Returns a human-readable current activity & work status object for any unit on the map.
+ */
+export function describeUnitActivity(state, unit) {
+  if (!unit) return null;
+  const terrainKey = state.grid[unit.y][unit.x];
+  const tDef = TERRAIN_TYPES[terrainKey];
+  const bHere = getBuildingAt(state, unit.x, unit.y);
+
+  if (unit.type === 'villager') {
+    if (bHere && bHere.underConstruction) {
+      const bName = BUILDING_TYPES[bHere.type].name;
+      return {
+        icon: '🔨',
+        title: `Constructing ${bName}`,
+        detail: 'Completes at the start of your next turn',
+        tone: 'sky',
+        mapBadge: '🔨'
+      };
+    }
+    if (!bHere && terrainKey === 'mountain') {
+      return {
+        icon: '⛏️',
+        title: 'Mining Gold Mountain',
+        detail: 'Actively collecting +1 Coin (Gold) every turn',
+        tone: 'gold',
+        mapBadge: '🪙'
+      };
+    }
+    if (!bHere && terrainKey === 'forest') {
+      return {
+        icon: '🪓',
+        title: 'Chopping Forest',
+        detail: 'Actively collecting +1 Wood every turn',
+        tone: 'emerald',
+        mapBadge: '🪵'
+      };
+    }
+    if (!bHere && terrainKey === 'food') {
+      return {
+        icon: '🌾',
+        title: 'Harvesting Orchard & Grain',
+        detail: 'Actively collecting +1 Meat (Food) every turn',
+        tone: 'amber',
+        mapBadge: '🥩'
+      };
+    }
+    if (!bHere && terrainKey === 'town_site') {
+      return {
+        icon: '🏘️',
+        title: 'Positioned on Town Site',
+        detail: 'Ready to construct a Town (spawns Villagers & heals)',
+        tone: 'sky',
+        mapBadge: null
+      };
+    }
+    if (bHere && bHere.team === unit.team && !bHere.underConstruction && BUILDING_TYPES[bHere.type].heals && unit.hp < unit.maxHp) {
+      return {
+        icon: '⛺',
+        title: `Resting at ${BUILDING_TYPES[bHere.type].name}`,
+        detail: 'Recovering +2 HP at the start of your turn',
+        tone: 'emerald',
+        mapBadge: null
+      };
+    }
+    return {
+      icon: '💤',
+      title: 'Idle Civilian',
+      detail: 'Move onto Forest, Gold Mountain, or Orchard to gather, or build on Prairie',
+      tone: 'neutral',
+      mapBadge: null
+    };
+  }
+
+  if (unit.type === 'wagon') {
+    if (unit.cargo && unit.cargo.length > 0) {
+      const names = unit.cargo.map(c => UNIT_TYPES[c.type].name).join(', ');
+      return {
+        icon: '🛞',
+        title: `Transporting Soldiers (${unit.cargo.length}/2)`,
+        detail: `Aboard: ${names}`,
+        tone: 'sky',
+        mapBadge: null
+      };
+    }
+    return {
+      icon: '🛞',
+      title: 'Empty Transport Wagon',
+      detail: 'Move a Spearman, Archer, or Knight onto this Wagon to load',
+      tone: 'neutral',
+      mapBadge: null
+    };
+  }
+
+  if (bHere && bHere.team === unit.team && !bHere.underConstruction && BUILDING_TYPES[bHere.type].heals && unit.hp < unit.maxHp) {
+    return {
+      icon: '➕',
+      title: `Garrisoned & Healing (${BUILDING_TYPES[bHere.type].name})`,
+      detail: 'Recovering +2 HP at the start of your turn',
+      tone: 'emerald',
+      mapBadge: null
+    };
+  }
+  if (!bHere && terrainKey === 'forest') {
+    return {
+      icon: '🌲',
+      title: 'Concealed in Forest',
+      detail: 'Hidden from distant enemies (+2★ Defense Cover)',
+      tone: 'emerald',
+      mapBadge: null
+    };
+  }
+  if (!bHere && terrainKey === 'mountain') {
+    return {
+      icon: '⛰️',
+      title: 'High-Ground Lookout',
+      detail: '+4★ Defense Cover & +1 bonus Sight range',
+      tone: 'gold',
+      mapBadge: null
+    };
+  }
+
+  return {
+    icon: '⚔️',
+    title: `Stationed on ${bHere ? BUILDING_TYPES[bHere.type].name : tDef.name}`,
+    detail: `Receiving ${bHere ? BUILDING_TYPES[bHere.type].stars : tDef.stars}★ Defense Cover`,
+    tone: 'neutral',
+    mapBadge: null
+  };
 }

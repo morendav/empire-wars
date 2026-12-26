@@ -1,6 +1,11 @@
-// Core constants, faction definitions, and approved balance tables (DEC-012, DEC-015)
+// Core constants, faction definitions, and approved balance tables (DEC-012, DEC-015, DEC-016)
 
 export const GRID_SIZE = 16;
+export const MAP_SIZES = {
+  small:  { id: 'small',  size: 16, label: 'Small (16×16)',  desc: 'Fast tactical skirmish' },
+  medium: { id: 'medium', size: 24, label: 'Medium (24×24)', desc: 'Balanced theater of war' },
+  large:  { id: 'large',  size: 32, label: 'Large (32×32)',  desc: 'Epic campaign (2× dimensions)' }
+};
 export const POWER_COOLDOWN = 7;
 export const STARTING_RESOURCES = { meat: 4, wood: 4, coin: 4 };
 

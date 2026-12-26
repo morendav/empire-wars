@@ -1,6 +1,30 @@
-// High-DPI HTML5 Canvas Renderer loading all 62 Empire Wars assets
-import { FACTIONS, TERRAIN_TYPES, BUILDING_TYPES, WALL_SHAPES } from './constants.js';
-import { getBuildingAt, computeVisibility, buildPath } from './engine.js';
+// High-DPI Viewport Camera Renderer with Pinch-Zoom, Pan, Desaturated Exhausted Cache & Activity Badges
+import { FACTIONS, TERRAIN_TYPES, UNIT_TYPES, BUILDING_TYPES, WALL_SHAPES } from './constants.js';
+import { getBuildingAt, computeVisibility, buildPath, describeUnitActivity } from './engine.js';
+
+const FALLBACK_TERRAIN_COLORS = {
+  prairie: '#84cc16',
+  food: '#a3e635',
+  forest: '#15803d',
+  water: '#0284c7',
+  mountain: '#a16207',
+  town_site: '#78716c'
+};
+
+function drawRoundedBox(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
 
 export class BattlefieldRenderer {
   constructor(canvas, vfx) {
@@ -8,26 +32,37 @@ export class BattlefieldRenderer {
     this.ctx = canvas.getContext('2d');
     this.vfx = vfx;
     this.images = {};
-    this.tileSize = 64; // 16 * 64 = 1024x1024 internal crisp resolution
+    this.grayCache = {};
+    this.tileSize = 64; // World coordinate units per tile
     this.showGrid = true;
+    this.totalAssets = 0;
+    this.loadedAssets = 0;
+    this.failedAssets = 0;
+
+    // 2D Viewport Camera (zoom = 1.0 fits the entire N*T world into the square canvas)
+    this.camera = {
+      zoom: 1.0,
+      minZoom: 1.0,
+      maxZoom: 4.5,
+      panX: 0, // World-space top-left X visible at viewport (0, 0)
+      panY: 0  // World-space top-left Y visible at viewport (0, 0)
+    };
+    this.worldSize = 16 * 64;
+    this.cssSize = 640;
   }
 
-  async loadAllAssets(basePath = './assets/sprites') {
+  buildManifest() {
     const manifest = {};
-
-    // 6 Terrains
     for (const t of Object.values(TERRAIN_TYPES)) {
       manifest[`terrain_${t.id}`] = t.sprite;
     }
 
-    // Shared Buildings & Walls
     manifest.under_construction = 'building_under_construction.png';
     manifest.wall_straight = 'building_wall_straight.png';
     manifest.wall_corner = 'building_wall_corner.png';
     manifest.wall_t = 'building_wall_t.png';
     manifest.wall_cross = 'building_wall_cross.png';
 
-    // 3 Factions x (6 Buildings + 9 Units + 1 Portrait)
     const bTypes = ['hq', 'town', 'barracks', 'stables', 'workshop', 'tower'];
     const uTypes = ['villager', 'spearman', 'archer', 'knight', 'scout', 'cavalry', 'wagon', 'catapult', 'ram'];
 
@@ -42,25 +77,188 @@ export class BattlefieldRenderer {
       }
     }
 
-    // 3 Resource Icons
     manifest.icon_meat = 'icon_resource_meat.png';
     manifest.icon_wood = 'icon_resource_wood.png';
     manifest.icon_coin = 'icon_resource_coin.png';
+    return manifest;
+  }
 
-    await Promise.all(
-      Object.entries(manifest).map(
-        ([key, file]) =>
-          new Promise((resolve, reject) => {
-            const img = new Image();
-            img.onload = () => {
-              this.images[key] = img;
-              resolve();
-            };
-            img.onerror = () => reject(new Error(`Failed to load ${file}`));
-            img.src = `${basePath}/${file}`;
-          })
-      )
-    );
+  async loadAllAssets(basePath = './assets/sprites') {
+    const entries = Object.entries(this.buildManifest());
+    entries.sort(([ka], [kb]) => {
+      const pa = ka.startsWith('terrain_') ? 0 : ka.startsWith('wall_') ? 1 : 2;
+      const pb = kb.startsWith('terrain_') ? 0 : kb.startsWith('wall_') ? 1 : 2;
+      return pa - pb;
+    });
+
+    this.totalAssets = entries.length;
+    this.loadedAssets = 0;
+    this.failedAssets = 0;
+
+    let cursor = 0;
+    const loadOne = ([key, file]) =>
+      new Promise(resolve => {
+        let attempt = 0;
+        const tryLoad = () => {
+          const img = new Image();
+          img.decoding = 'async';
+          img.onload = () => {
+            this.images[key] = img;
+            this.loadedAssets++;
+            resolve(true);
+          };
+          img.onerror = () => {
+            attempt++;
+            if (attempt <= 3) {
+              setTimeout(tryLoad, 350 * attempt);
+            } else {
+              this.failedAssets++;
+              resolve(false);
+            }
+          };
+          const bust = attempt > 0 ? `?retry=${attempt}` : '';
+          img.src = `${basePath}/${file}${bust}`;
+        };
+        tryLoad();
+      });
+
+    const workers = Array.from({ length: 8 }, async () => {
+      while (cursor < entries.length) {
+        const item = entries[cursor++];
+        await loadOne(item);
+      }
+    });
+
+    await Promise.all(workers);
+  }
+
+  /**
+   * Builds and caches a genuinely desaturated charcoal-grayscale copy of a sprite
+   * so exhausted (already-moved / already-attacked) units are unmistakable on every device.
+   */
+  getGrayscaleSprite(key, img) {
+    if (this.grayCache[key]) return this.grayCache[key];
+    if (!img || !img.complete || img.naturalWidth === 0) return null;
+    try {
+      const w = img.naturalWidth;
+      const h = img.naturalHeight;
+      const off = document.createElement('canvas');
+      off.width = w;
+      off.height = h;
+      const octx = off.getContext('2d');
+      octx.drawImage(img, 0, 0);
+      const idata = octx.getImageData(0, 0, w, h);
+      const d = idata.data;
+      for (let i = 0; i < d.length; i += 4) {
+        if (d[i + 3] === 0) continue;
+        const lum = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+        const darkGray = Math.round(lum * 0.48);
+        d[i] = darkGray;
+        d[i + 1] = darkGray;
+        d[i + 2] = Math.min(255, darkGray + 10); // Slight cool slate tint
+      }
+      octx.putImageData(idata, 0, 0);
+      this.grayCache[key] = off;
+      return off;
+    } catch {
+      return img;
+    }
+  }
+
+  // Camera Math
+  syncWorldSize(gridCells) {
+    this.worldSize = gridCells * this.tileSize;
+    this.clampCamera();
+  }
+
+  get visibleWorldSpan() {
+    return this.worldSize / this.camera.zoom;
+  }
+
+  clampCamera() {
+    this.camera.zoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, this.camera.zoom));
+    const span = this.visibleWorldSpan;
+    const maxPan = Math.max(0, this.worldSize - span);
+    this.camera.panX = Math.min(maxPan, Math.max(0, this.camera.panX));
+    this.camera.panY = Math.min(maxPan, Math.max(0, this.camera.panY));
+  }
+
+  resetCamera(gridCells, focusTile = null, initialZoom = 1.0) {
+    this.worldSize = gridCells * this.tileSize;
+    this.camera.zoom = Math.min(this.camera.maxZoom, Math.max(1.0, initialZoom));
+    if (focusTile && this.camera.zoom > 1.01) {
+      this.centerOnTile(focusTile.x, focusTile.y);
+    } else {
+      this.camera.panX = 0;
+      this.camera.panY = 0;
+      this.clampCamera();
+    }
+  }
+
+  centerOnTile(gx, gy) {
+    const span = this.visibleWorldSpan;
+    const targetWorldX = (gx + 0.5) * this.tileSize;
+    const targetWorldY = (gy + 0.5) * this.tileSize;
+    this.camera.panX = targetWorldX - span / 2;
+    this.camera.panY = targetWorldY - span / 2;
+    this.clampCamera();
+  }
+
+  /**
+   * Zooms smoothly around a normalized viewport anchor [0..1, 0..1] (e.g. pinch midpoint or cursor).
+   */
+  zoomAtNormalized(newZoom, normX = 0.5, normY = 0.5) {
+    const clampedZoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, newZoom));
+    const oldSpan = this.visibleWorldSpan;
+    const worldAnchorX = this.camera.panX + normX * oldSpan;
+    const worldAnchorY = this.camera.panY + normY * oldSpan;
+
+    this.camera.zoom = clampedZoom;
+    const newSpan = this.visibleWorldSpan;
+    this.camera.panX = worldAnchorX - normX * newSpan;
+    this.camera.panY = worldAnchorY - normY * newSpan;
+    this.clampCamera();
+  }
+
+  panByCssPixels(deltaCssX, deltaCssY) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const worldPerCssX = this.visibleWorldSpan / rect.width;
+    const worldPerCssY = this.visibleWorldSpan / rect.height;
+    this.camera.panX -= deltaCssX * worldPerCssX;
+    this.camera.panY -= deltaCssY * worldPerCssY;
+    this.clampCamera();
+  }
+
+  clientToGrid(clientX, clientY, gridCells) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
+    const nx = (clientX - rect.left) / rect.width;
+    const ny = (clientY - rect.top) / rect.height;
+    const span = this.visibleWorldSpan;
+    const wx = this.camera.panX + nx * span;
+    const wy = this.camera.panY + ny * span;
+    return {
+      x: Math.min(gridCells - 1, Math.max(0, Math.floor(wx / this.tileSize))),
+      y: Math.min(gridCells - 1, Math.max(0, Math.floor(wy / this.tileSize)))
+    };
+  }
+
+  /**
+   * Converts a grid square center (gx + 0.5, gy + 0.5) to CSS pixel coordinates relative to #battleCanvas.
+   */
+  gridToCanvasCss(gx, gy) {
+    const rect = this.canvas.getBoundingClientRect();
+    const span = this.visibleWorldSpan;
+    const wx = (gx + 0.5) * this.tileSize;
+    const wy = (gy + 0.5) * this.tileSize;
+    return {
+      x: ((wx - this.camera.panX) / span) * rect.width,
+      y: ((wy - this.camera.panY) / span) * rect.height,
+      tileCss: (this.tileSize / span) * rect.width,
+      canvasWidth: rect.width,
+      canvasHeight: rect.height
+    };
   }
 
   getWallSpriteAndRotation(state, b) {
@@ -97,17 +295,37 @@ export class BattlefieldRenderer {
 
   render(state, uiState) {
     const ctx = this.ctx;
+    if (!ctx) return;
     const T = this.tileSize;
     const N = state.size;
-    if (this.canvas.width !== N * T || this.canvas.height !== N * T) {
-      this.canvas.width = N * T;
-      this.canvas.height = N * T;
+    this.syncWorldSize(N);
+
+    // Match physical Retina device pixels cleanly (capped at 1280px so mobile GPUs stay fast & sharp)
+    const rect = this.canvas.getBoundingClientRect();
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetPx = Math.min(1280, Math.max(512, Math.round((rect.width || 640) * dpr)));
+    if (this.canvas.width !== targetPx || this.canvas.height !== targetPx) {
+      this.canvas.width = targetPx;
+      this.canvas.height = targetPx;
     }
 
-    ctx.save();
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    const span = this.visibleWorldSpan;
+    const scale = this.canvas.width / span;
 
-    // Camera micro-shake on heavy impacts
+    // Frustum culling bounds in tile indices
+    const minTileX = Math.max(0, Math.floor(this.camera.panX / T) - 1);
+    const maxTileX = Math.min(N - 1, Math.ceil((this.camera.panX + span) / T) + 1);
+    const minTileY = Math.max(0, Math.floor(this.camera.panY / T) - 1);
+    const maxTileY = Math.min(N - 1, Math.ceil((this.camera.panY + span) / T) + 1);
+
+    ctx.save();
+    ctx.fillStyle = '#78b833';
+    ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
+
+    // Apply Camera Viewport Transform (world -> physical canvas pixels)
+    ctx.scale(scale, scale);
+    ctx.translate(-this.camera.panX, -this.camera.panY);
+
     if (this.vfx.screenShake > 0) {
       const sx = (Math.random() - 0.5) * this.vfx.screenShake * 1.4;
       const sy = (Math.random() - 0.5) * this.vfx.screenShake * 1.4;
@@ -116,13 +334,18 @@ export class BattlefieldRenderer {
 
     const { visibleTiles, visibleUnits } = computeVisibility(state, 1);
 
-    // LAYER 1: Tiled Terrain Squares
-    for (let y = 0; y < N; y++) {
-      for (let x = 0; x < N; x++) {
+    // LAYER 1: Tiled Terrain Squares (frustum-culled for 60fps on 32x32 Large maps!)
+    for (let y = minTileY; y <= maxTileY; y++) {
+      for (let x = minTileX; x <= maxTileX; x++) {
         const bx = x * T, by = y * T;
         const tId = state.grid[y][x];
         const img = this.images[`terrain_${tId}`];
-        if (img) ctx.drawImage(img, bx, by, T, T);
+        if (img && img.complete && img.naturalWidth > 0) {
+          ctx.drawImage(img, bx, by, T, T);
+        } else {
+          ctx.fillStyle = FALLBACK_TERRAIN_COLORS[tId] || '#84cc16';
+          ctx.fillRect(bx, by, T, T);
+        }
 
         if (tId === 'water') {
           ctx.fillStyle = 'rgba(232, 206, 130, 0.85)';
@@ -133,17 +356,18 @@ export class BattlefieldRenderer {
         }
 
         if (this.showGrid) {
-          ctx.strokeStyle = 'rgba(15, 23, 42, 0.14)';
+          ctx.strokeStyle = 'rgba(15, 23, 42, 0.16)';
           ctx.lineWidth = 1;
           ctx.strokeRect(bx, by, T, T);
         }
       }
     }
 
-    // LAYER 2: Ground Tactical Overlays (Move Range, Wall Build Mode, Wagon Drop Squares)
+    // LAYER 2: Ground Tactical Overlays
     if (uiState.wallBuildMode && uiState.wallValidTiles) {
       for (const key of uiState.wallValidTiles) {
         const [wx, wy] = key.split(',').map(Number);
+        if (wx < minTileX || wx > maxTileX || wy < minTileY || wy > maxTileY) continue;
         ctx.fillStyle = 'rgba(34, 197, 94, 0.25)';
         ctx.fillRect(wx * T + 2, wy * T + 2, T - 4, T - 4);
         ctx.strokeStyle = 'rgba(187, 247, 208, 0.85)';
@@ -161,23 +385,23 @@ export class BattlefieldRenderer {
     } else if (uiState.reachable && uiState.reachable.stoppable) {
       for (const key of uiState.reachable.stoppable) {
         const [rx, ry] = key.split(',').map(Number);
+        if (rx < minTileX || rx > maxTileX || ry < minTileY || ry > maxTileY) continue;
         if (uiState.selectedTile && rx === uiState.selectedTile.x && ry === uiState.selectedTile.y) continue;
-        ctx.fillStyle = 'rgba(56, 189, 248, 0.24)';
+        const isPendingDest = uiState.pendingMove && uiState.pendingMove.toX === rx && uiState.pendingMove.toY === ry;
+        ctx.fillStyle = isPendingDest ? 'rgba(250, 204, 21, 0.36)' : 'rgba(56, 189, 248, 0.25)';
         ctx.fillRect(rx * T + 2, ry * T + 2, T - 4, T - 4);
-        ctx.strokeStyle = 'rgba(186, 230, 253, 0.88)';
-        ctx.lineWidth = 2;
+        ctx.strokeStyle = isPendingDest ? '#fde047' : 'rgba(186, 230, 253, 0.9)';
+        ctx.lineWidth = isPendingDest ? 3 : 2;
         ctx.strokeRect(rx * T + 3, ry * T + 3, T - 6, T - 6);
       }
     }
 
-    // LAYER 3: Buildings & Connected Rotated Walls (including mid-death building ghosts)
+    // LAYER 3: Buildings & Connected Rotated Walls
     const dyingGhosts = this.vfx.getDyingGhosts();
-    const buildingsToDraw = [
-      ...state.buildings,
-      ...dyingGhosts.filter(g => g.isBuilding)
-    ];
+    const buildingsToDraw = [...state.buildings, ...dyingGhosts.filter(g => g.isBuilding)];
 
     for (const b of buildingsToDraw) {
+      if (b.x < minTileX - 1 || b.x > maxTileX + 1 || b.y < minTileY - 1 || b.y > maxTileY + 1) continue;
       const tf = this.vfx.getEntityTransform(b.id, true);
       const gx = tf ? tf.overrideX : b.x;
       const gy = tf ? tf.overrideY : b.y;
@@ -190,39 +414,48 @@ export class BattlefieldRenderer {
       if (b.type === 'wall') {
         const [wKey, rot] = this.getWallSpriteAndRotation(state, b);
         const wImg = this.images[wKey];
-        if (wImg) {
+        if (wImg && wImg.complete && wImg.naturalWidth > 0) {
           ctx.save();
           ctx.translate(bx + T / 2, by + T / 2);
           ctx.rotate(rot);
           if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
           ctx.drawImage(wImg, -T / 2, -T / 2, T, T);
           ctx.restore();
-
-          // Team crest pip at hub
-          ctx.fillStyle = b.team === 1 ? fac.color : '#ef4444';
-          ctx.strokeStyle = '#0f172a';
-          ctx.lineWidth = 1.6;
-          ctx.beginPath();
-          ctx.arc(bx + T / 2, by + T / 2, 4.2, 0, Math.PI * 2);
-          ctx.fill();
-          ctx.stroke();
+        } else {
+          ctx.fillStyle = '#94a3b8';
+          ctx.fillRect(bx + 8, by + 8, T - 16, T - 16);
         }
+
+        ctx.fillStyle = b.team === 1 ? fac.color : '#ef4444';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.6;
+        ctx.beginPath();
+        ctx.arc(bx + T / 2, by + T / 2, 4.2, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
       } else {
         const bKey = b.underConstruction ? 'under_construction' : `bldg_${b.faction}_${b.type}`;
-        const bImg = this.images[bKey];
-        if (bImg) {
+        const rawImg = this.images[bKey];
+        const bExhausted = b.team === 1 && state.activeTeam === 1 && b.acted && !b.underConstruction && !tf;
+        const bImg = bExhausted ? this.getGrayscaleSprite(bKey, rawImg) : rawImg;
+
+        if (bImg && (bImg instanceof HTMLCanvasElement || (bImg.complete && bImg.naturalWidth > 0))) {
           ctx.save();
           ctx.translate(bx + T / 2, by + T / 2 - 4);
           if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
+          if (bExhausted) ctx.globalAlpha = 0.82;
           ctx.drawImage(bImg, -T * 0.54, -T * 0.54, T * 1.08, T * 1.08);
           ctx.restore();
+        } else {
+          ctx.fillStyle = b.team === 1 ? fac.color : '#dc2626';
+          drawRoundedBox(ctx, bx + 8, by + 8, T - 16, T - 16, 6);
+          ctx.fill();
         }
-        // Team banner badge top-left of building
-        ctx.fillStyle = b.team === 1 ? fac.color : '#ef4444';
+
+        ctx.fillStyle = bExhausted ? '#64748b' : (b.team === 1 ? fac.color : '#ef4444');
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.8;
-        ctx.beginPath();
-        ctx.roundRect(bx + 4, by + 4, 10, 10, 2);
+        drawRoundedBox(ctx, bx + 4, by + 4, 10, 10, 2);
         ctx.fill();
         ctx.stroke();
       }
@@ -232,7 +465,6 @@ export class BattlefieldRenderer {
         ctx.fillRect(bx + 4, by + 4, T - 8, T - 8);
       }
 
-      // Building HP bar when damaged or under construction
       const curHp = tf && tf.overrideHp !== undefined ? tf.overrideHp : b.hp;
       const maxHp = BUILDING_TYPES[b.type].hp;
       if ((curHp < maxHp || b.underConstruction) && curHp > 0) {
@@ -250,7 +482,7 @@ export class BattlefieldRenderer {
     if (uiState.attackTargets && uiState.attackTargets.length > 0) {
       for (const t of uiState.attackTargets) {
         const bx = t.x * T, by = t.y * T;
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.26)';
+        ctx.fillStyle = 'rgba(239, 68, 68, 0.28)';
         ctx.fillRect(bx + 2, by + 2, T - 4, T - 4);
         ctx.strokeStyle = '#ef4444';
         ctx.lineWidth = 2.5;
@@ -258,8 +490,10 @@ export class BattlefieldRenderer {
       }
     }
 
-    // LAYER 5: Advance Wars Orthogonal Red Movement Path Arrow
-    if (
+    // LAYER 5: Orthogonal Red Movement Path Arrow (locked Pending Move OR hover preview)
+    if (uiState.pendingMove && uiState.pendingMove.path && uiState.pendingMove.path.length >= 2) {
+      this.drawPathArrow(ctx, uiState.pendingMove.path);
+    } else if (
       uiState.reachable &&
       uiState.reachable.stoppable &&
       uiState.hoverTile &&
@@ -275,42 +509,59 @@ export class BattlefieldRenderer {
       }
     }
 
-    // LAYER 6: Units (including mid-death ghosts)
+    // LAYER 6: Units (with high-contrast desaturated grayscale exhausted state + work activity badge!)
     const unitsToDraw = [
       ...state.units.filter(u => u.team === 1 || visibleUnits.has(u.id)),
       ...dyingGhosts.filter(g => !g.isBuilding && (g.team === 1 || visibleTiles.has(`${g.x},${g.y}`)))
     ];
 
     for (const u of unitsToDraw) {
+      if (u.x < minTileX - 1 || u.x > maxTileX + 1 || u.y < minTileY - 1 || u.y > maxTileY + 1) continue;
       const tf = this.vfx.getEntityTransform(u.id, false);
       const gx = tf ? tf.overrideX : u.x;
       const gy = (tf ? tf.overrideY : u.y) + (tf ? tf.hopY : 0);
       const bx = gx * T, by = gy * T;
-      const uImg = this.images[`unit_${u.faction}_${u.type}`];
-      if (!uImg) continue;
+      const uKey = `unit_${u.faction}_${u.type}`;
+      const rawImg = this.images[uKey];
+      const fac = FACTIONS[u.faction];
+      const isExhausted = u.team === 1 && state.activeTeam === 1 && u.acted && !tf;
+      const drawImg = isExhausted ? this.getGrayscaleSprite(uKey, rawImg) : rawImg;
 
       ctx.save();
       if (tf) ctx.globalAlpha = tf.alpha;
 
       // Ground shadow
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
+      ctx.fillStyle = isExhausted ? 'rgba(15, 23, 42, 0.16)' : 'rgba(15, 23, 42, 0.3)';
       ctx.beginPath();
       ctx.ellipse(bx + T / 2, by + T - 7, T * 0.28, T * 0.08, 0, 0, Math.PI * 2);
       ctx.fill();
 
-      // Unit sprite (dimmed slightly if already acted on active player's turn)
       ctx.save();
       ctx.translate(bx + T / 2, by + T / 2 - 3);
       if (tf && tf.rot) ctx.rotate(tf.rot);
-      const scale = tf ? tf.scale : 1;
-      ctx.scale((u.facing === -1 ? -1 : 1) * scale, scale);
-      if (u.team === 1 && state.activeTeam === 1 && u.acted && !tf) {
-        ctx.filter = 'brightness(0.68) saturate(0.75)';
+      const uScale = tf ? tf.scale : 1;
+      ctx.scale((u.facing === -1 ? -1 : 1) * uScale, uScale);
+      if (isExhausted) {
+        ctx.globalAlpha = 0.72;
       }
-      ctx.drawImage(uImg, -T * 0.48, -T * 0.48, T * 0.96, T * 0.96);
+      if (drawImg && (drawImg instanceof HTMLCanvasElement || (drawImg.complete && drawImg.naturalWidth > 0))) {
+        ctx.drawImage(drawImg, -T * 0.48, -T * 0.48, T * 0.96, T * 0.96);
+      } else {
+        ctx.fillStyle = isExhausted ? '#475569' : (u.team === 1 ? fac.color : '#dc2626');
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(0, 0, T * 0.28, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = '#ffffff';
+        ctx.font = 'bold 13px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(UNIT_TYPES[u.type].name[0], 0, 1);
+      }
       ctx.restore();
 
-      // Hit flash overlay
       if (tf && tf.flash > 0) {
         ctx.fillStyle = `rgba(255, 240, 240, ${tf.flash * 0.6})`;
         ctx.beginPath();
@@ -318,21 +569,52 @@ export class BattlefieldRenderer {
         ctx.fill();
       }
 
-      // Team pip (top-left)
-      const fac = FACTIONS[u.faction];
-      ctx.fillStyle = u.team === 1 ? fac.color : '#ef4444';
-      ctx.strokeStyle = '#0f172a';
-      ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.arc(bx + 10, by + 10, 4.5, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.stroke();
+      // Top-left Action Readiness / Team Badge:
+      // - Ready Player Unit: Vivid glowing green ring + bright faction dot
+      // - Exhausted Player Unit: Dark charcoal "ZZZ / ✓" spent pill so you NEVER confuse ready vs spent!
+      if (isExhausted) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+        drawRoundedBox(ctx, bx + 3, by + 3, 16, 15, 4);
+        ctx.fill();
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 1.4;
+        ctx.stroke();
+        ctx.fillStyle = '#94a3b8';
+        ctx.font = '900 10px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('✓', bx + 11, by + 11);
+      } else {
+        ctx.fillStyle = u.team === 1 ? '#22c55e' : '#ef4444';
+        ctx.strokeStyle = u.team === 1 ? '#ffffff' : '#0f172a';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.arc(bx + 10, by + 10, 5, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+      }
+
+      // Bottom-left Live Activity Mini-Badge for working Villagers (🪙 / 🪵 / 🥩 / 🔨)
+      if (!tf && u.type === 'villager' && !u.isBuilding) {
+        const act = describeUnitActivity(state, u);
+        if (act && act.mapBadge) {
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+          drawRoundedBox(ctx, bx + 3, by + T - 19, 17, 16, 4);
+          ctx.fill();
+          ctx.strokeStyle = '#e5a93b';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+          ctx.font = '10px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(act.mapBadge, bx + 11.5, by + T - 10.5);
+        }
+      }
 
       // Wagon passenger count badge (top-right)
       if (u.type === 'wagon' && u.cargo && u.cargo.length > 0) {
         ctx.fillStyle = '#0f172a';
-        ctx.beginPath();
-        ctx.roundRect(bx + T - 22, by + 3, 19, 14, 3);
+        drawRoundedBox(ctx, bx + T - 22, by + 3, 19, 14, 3);
         ctx.fill();
         ctx.strokeStyle = '#38bdf8';
         ctx.lineWidth = 1.5;
@@ -344,12 +626,11 @@ export class BattlefieldRenderer {
         ctx.fillText(`${u.cargo.length}/2`, bx + T - 12.5, by + 10.5);
       }
 
-      // Classic Advance Wars Corner HP Number Badge (1-9)
+      // Corner HP Number Badge (1-9)
       const dispHp = tf && tf.overrideHp !== undefined ? tf.overrideHp : u.hp;
       if (dispHp > 0 && dispHp < 10) {
         ctx.fillStyle = '#0f172a';
-        ctx.beginPath();
-        ctx.roundRect(bx + T - 19, by + T - 18, 16, 15, 3);
+        drawRoundedBox(ctx, bx + T - 19, by + T - 18, 16, 15, 3);
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 1.6;
@@ -364,10 +645,29 @@ export class BattlefieldRenderer {
       ctx.restore();
     }
 
+    // Ghost destination silhouette while awaiting Move / Cancel confirmation
+    if (uiState.pendingMove) {
+      const pm = uiState.pendingMove;
+      const movingUnit = state.units.find(u => u.id === pm.unitId);
+      if (movingUnit) {
+        const uImg = this.images[`unit_${movingUnit.faction}_${movingUnit.type}`];
+        if (uImg && uImg.complete && uImg.naturalWidth > 0) {
+          ctx.save();
+          ctx.globalAlpha = 0.55;
+          ctx.translate((pm.toX + 0.5) * T, (pm.toY + 0.5) * T - 3);
+          if (pm.toX < movingUnit.x || (pm.toX === movingUnit.x && movingUnit.facing === -1)) {
+            ctx.scale(-1, 1);
+          }
+          ctx.drawImage(uImg, -T * 0.48, -T * 0.48, T * 0.96, T * 0.96);
+          ctx.restore();
+        }
+      }
+    }
+
     // LAYER 7: Fog of War Veil
     if (state.fogOfWar) {
-      for (let y = 0; y < N; y++) {
-        for (let x = 0; x < N; x++) {
+      for (let y = minTileY; y <= maxTileY; y++) {
+        for (let x = minTileX; x <= maxTileX; x++) {
           if (!visibleTiles.has(`${x},${y}`)) {
             ctx.fillStyle = 'rgba(15, 23, 42, 0.58)';
             ctx.fillRect(x * T, y * T, T, T);
@@ -397,7 +697,7 @@ export class BattlefieldRenderer {
     // LAYER 9: Procedural Projectiles, Slash Arcs, Particles & Floating Numbers
     this.vfx.drawOverlays(ctx, T);
 
-    // LAYER 10: Pre-Attack Hover Forecast Tooltip ("Hit -6 · Counter -1")
+    // LAYER 10: Pre-Attack Hover Forecast Tooltip
     if (uiState.hoverForecast) {
       const hf = uiState.hoverForecast;
       const label =
@@ -412,8 +712,7 @@ export class BattlefieldRenderer {
       ctx.fillStyle = 'rgba(15, 23, 42, 0.94)';
       ctx.strokeStyle = '#f87171';
       ctx.lineWidth = 1.8;
-      ctx.beginPath();
-      ctx.roundRect(tx, ty, tw, 19, 5);
+      drawRoundedBox(ctx, tx, ty, tw, 19, 5);
       ctx.fill();
       ctx.stroke();
       ctx.fillStyle = '#fef2f2';
@@ -423,6 +722,25 @@ export class BattlefieldRenderer {
     }
 
     ctx.restore();
+
+    // LAYER 11 (Screen-space HUD pill): Non-blocking streaming sprite progress
+    if (this.totalAssets > 0 && this.loadedAssets + this.failedAssets < this.totalAssets) {
+      ctx.save();
+      const txt = `Loading art ${this.loadedAssets}/${this.totalAssets}...`;
+      ctx.font = 'bold 14px system-ui, sans-serif';
+      const w = ctx.measureText(txt).width + 24;
+      ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+      drawRoundedBox(ctx, 14, 14, w, 30, 8);
+      ctx.fill();
+      ctx.strokeStyle = '#e5a93b';
+      ctx.lineWidth = 1.6;
+      ctx.stroke();
+      ctx.fillStyle = '#fde68a';
+      ctx.textAlign = 'left';
+      ctx.textBaseline = 'middle';
+      ctx.fillText(txt, 26, 29);
+      ctx.restore();
+    }
   }
 
   drawPathArrow(ctx, path) {
@@ -430,7 +748,7 @@ export class BattlefieldRenderer {
     ctx.save();
     ctx.lineCap = 'round';
     ctx.lineJoin = 'round';
-    for (const [lw, col] of [[11, '#0f172a'], [7, '#ef4444']]) {
+    for (const [lw, col] of [[12, '#0f172a'], [7.5, '#ef4444']]) {
       ctx.strokeStyle = col;
       ctx.lineWidth = lw;
       ctx.beginPath();
@@ -446,13 +764,13 @@ export class BattlefieldRenderer {
     ctx.translate(ex * T + T / 2, ey * T + T / 2);
     ctx.rotate(Math.atan2(ey - py, ex - px));
     ctx.beginPath();
-    ctx.moveTo(11, 0);
-    ctx.lineTo(-4, -10);
-    ctx.lineTo(-4, 10);
+    ctx.moveTo(12, 0);
+    ctx.lineTo(-4, -11);
+    ctx.lineTo(-4, 11);
     ctx.closePath();
     ctx.fillStyle = '#ef4444';
     ctx.fill();
-    ctx.lineWidth = 2.2;
+    ctx.lineWidth = 2.4;
     ctx.strokeStyle = '#0f172a';
     ctx.stroke();
     ctx.restore();
