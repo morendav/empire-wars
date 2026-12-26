@@ -2,9 +2,33 @@
 
 export const GRID_SIZE = 16;
 export const MAP_SIZES = {
-  small:  { id: 'small',  size: 16, label: 'Small (16×16)',  desc: 'Fast tactical skirmish' },
-  medium: { id: 'medium', size: 24, label: 'Medium (24×24)', desc: 'Balanced theater of war' },
-  large:  { id: 'large',  size: 32, label: 'Large (32×32)',  desc: 'Epic campaign (2× dimensions)' }
+  small:  { id: 'small',  size: 16, label: 'Small (16×16)',  desc: 'Fast skirmish' },
+  medium: { id: 'medium', size: 24, label: 'Medium (24×24)', desc: 'Balanced theater' },
+  large:  { id: 'large',  size: 32, label: 'Large (32×32)',  desc: 'Epic 2× map' }
+};
+export const MAP_DENSITY_ORDER = ['low', 'medium', 'high'];
+export const MAP_DENSITIES = {
+  low: {
+    id: 'low',
+    index: 0,
+    label: 'Low',
+    capRatio: 0.14,
+    desc: 'Open plains — fewer forests, hills & water obstacles'
+  },
+  medium: {
+    id: 'medium',
+    index: 1,
+    label: 'Medium',
+    capRatio: 0.24,
+    desc: 'Balanced mix of resources, cover & open lanes'
+  },
+  high: {
+    id: 'high',
+    index: 2,
+    label: 'High',
+    capRatio: 0.36,
+    desc: 'Dense forests, gold mountains, orchards & lakes'
+  }
 };
 export const POWER_COOLDOWN = 7;
 export const STARTING_RESOURCES = { meat: 4, wood: 4, coin: 4 };

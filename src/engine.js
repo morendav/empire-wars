@@ -17,6 +17,7 @@ export function createGameState({
   aiFaction = 'greeks',
   fogOfWar = true,
   mapSize = 'small',
+  mapDensity = 'medium',
   seed = Date.now(),
   customMap = null
 } = {}) {
@@ -24,11 +25,12 @@ export function createGameState({
     typeof mapSize === 'number'
       ? mapSize
       : (MAP_SIZES[mapSize] ? MAP_SIZES[mapSize].size : GRID_SIZE);
-  const mapData = customMap || generateBalancedMap(seed, resolvedSize);
+  const mapData = customMap || generateBalancedMap(seed, resolvedSize, mapDensity);
   let nextId = 1;
 
   const state = {
     size: mapData.size || resolvedSize,
+    mapDensity: mapData.density || mapDensity,
     grid: mapData.grid.map(row => [...row]),
     day: 1,
     activeTeam: 1, // 1 = Human Player, 2 = AI Opponent
@@ -686,10 +688,12 @@ export function canPlaceWallAt(state, team, x, y) {
   if (!visibleTiles.has(`${x},${y}`)) return false;
 
   const terrain = state.grid[y][x];
-  if (terrain === 'town_site') return false;
-  if (terrain === 'prairie') return true;
+  // Walls cannot be built over Water, Mountain, or Town Sites
+  if (terrain === 'water' || terrain === 'mountain' || terrain === 'town_site') return false;
+  // Walls can be built directly on Prairie (Plains) or Forest anywhere in Line of Sight
+  if (terrain === 'prairie' || terrain === 'forest') return true;
 
-  // Non-Prairie terrain (Forest, Mountain, Water, Food): allowed ONLY when orthogonally adjacent to an existing Wall!
+  // Remaining terrain (Food/Orchard): allowed when orthogonally adjacent to an existing Wall
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
     const nb = getBuildingAt(state, x + dx, y + dy);
     if (nb && nb.type === 'wall') return true;
@@ -700,7 +704,7 @@ export function canPlaceWallAt(state, team, x, y) {
 export function placeWall(state, team, x, y) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
   if (!canPlaceWallAt(state, team, x, y)) {
-    return { ok: false, reason: 'Invalid wall square (special terrain requires an adjacent wall).' };
+    return { ok: false, reason: 'Walls cannot be built on Water, Mountains, or Town sites.' };
   }
   const cost = getEffectiveCost(state, team, BUILDING_TYPES.wall.cost);
   if (!canAfford(state, team, cost)) {
@@ -708,6 +712,13 @@ export function placeWall(state, team, x, y) {
   }
 
   spendResources(state, team, cost);
+
+  // Building a Wall over a Forest permanently clears the Forest into Prairie (Plains)
+  const clearedForest = state.grid[y][x] === 'forest';
+  if (clearedForest) {
+    state.grid[y][x] = 'prairie';
+  }
+
   const wall = {
     id: state.nextId++,
     x,
@@ -724,7 +735,7 @@ export function placeWall(state, team, x, y) {
     shapeIndex: 0
   };
   state.buildings.push(wall);
-  return { ok: true, building: wall, cost };
+  return { ok: true, building: wall, cost, clearedForest };
 }
 
 export function flipWallOrientation(state, team, x, y) {

@@ -89,21 +89,30 @@ test('CRIT-002 & CRIT-003: Non-exhaustible +1 harvesting & 1-turn building const
   assert.equal(s.players[1].resources.meat, prevMeat + 1);
 });
 
-test('CRIT-005 & CRIT-014: Non-traversable Walls, terrain adjacency rule, orientation flip & Self-Demolition', () => {
+test('CRIT-005, CRIT-014 & DEC-017: Non-traversable Walls, Forest-to-Prairie clearing, Water/Mountain block, orientation flip & Self-Demolition', () => {
   const s = createGameState({ fogOfWar: false, seed: 11 });
   s.players[1].resources = { meat: 10, wood: 10, coin: 10 };
   s.grid[6][6] = 'prairie';
-  s.grid[6][7] = 'water';
+  s.grid[6][7] = 'forest';
+  s.grid[6][8] = 'water';
+  s.grid[5][6] = 'mountain';
 
-  // Cannot start a standalone Wall directly on Water without an adjacent Wall
-  assert.equal(canPlaceWallAt(s, 1, 7, 6), false);
-  // Can place standalone Wall on Prairie
+  // Walls CANNOT be placed on Water or Mountain, even when adjacent to an existing Wall
+  assert.equal(canPlaceWallAt(s, 1, 8, 6), false);
+  assert.equal(canPlaceWallAt(s, 1, 6, 5), false);
+
+  // Can place standalone Wall on Prairie AND directly on Forest
   const w1 = placeWall(s, 1, 6, 6);
   assert.equal(w1.ok, true);
-  // Now Water at (7,6) IS orthogonally adjacent to Wall (6,6), so Wall can extend over Water!
+  assert.equal(canPlaceWallAt(s, 1, 8, 6), false); // Still blocked on Water
+  assert.equal(canPlaceWallAt(s, 1, 6, 5), false); // Still blocked on Mountain
+
+  // Building a Wall over Forest (7,6) permanently converts Forest into Prairie!
   assert.equal(canPlaceWallAt(s, 1, 7, 6), true);
   const w2 = placeWall(s, 1, 7, 6);
   assert.equal(w2.ok, true);
+  assert.equal(w2.clearedForest, true);
+  assert.equal(s.grid[6][7], 'prairie');
 
   // Friendly AND enemy units are completely blocked from traversing Walls (DEC-015)
   const sp = { id: 910, x: 6, y: 7, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
@@ -117,11 +126,13 @@ test('CRIT-005 & CRIT-014: Non-traversable Walls, terrain adjacency rule, orient
   assert.equal(flip.ok, true);
   assert.equal(flip.shapeIndex, 1);
 
-  // Demolish own Wall restores traversal; HQ cannot be demolished
+  // Demolish own Wall restores traversal (and cleared Forest stays Prairie); HQ cannot be demolished
   const hq = s.buildings.find(b => b.team === 1 && b.type === 'hq');
   assert.equal(demolishBuilding(s, 1, hq.x, hq.y).ok, false);
+  assert.equal(demolishBuilding(s, 1, 7, 6).ok, true);
+  assert.equal(getBuildingAt(s, 7, 6), null);
+  assert.equal(s.grid[6][7], 'prairie');
   assert.equal(demolishBuilding(s, 1, 6, 6).ok, true);
-  assert.equal(getBuildingAt(s, 6, 6), null);
   assert.equal(getReachableTiles(s, 910).stoppable.has('6,6'), true);
 });
 
@@ -309,4 +320,26 @@ test('DEC-016: Configurable Map Sizes (16x16, 24x24, 32x32) & describeUnitActivi
   assert.equal(act.title, 'Constructing Barracks');
   assert.equal(act.mapBadge, '🔨');
 });
+
+test('DEC-017: Low, Medium & High Map Density non-prairie tile caps scale cleanly with map size', () => {
+  const countFeatures = grid =>
+    grid.reduce((acc, row) => acc + row.filter(cell => cell !== 'prairie').length, 0);
+
+  for (const [sizeKey, n] of [['small', 16], ['medium', 24], ['large', 32]]) {
+    const low = createGameState({ mapSize: sizeKey, mapDensity: 'low', seed: 77 });
+    const med = createGameState({ mapSize: sizeKey, mapDensity: 'medium', seed: 77 });
+    const high = createGameState({ mapSize: sizeKey, mapDensity: 'high', seed: 77 });
+
+    const cLow = countFeatures(low.grid);
+    const cMed = countFeatures(med.grid);
+    const cHigh = countFeatures(high.grid);
+
+    assert.ok(cLow < cMed, `${sizeKey}: expected Low (${cLow}) < Medium (${cMed})`);
+    assert.ok(cMed < cHigh, `${sizeKey}: expected Medium (${cMed}) < High (${cHigh})`);
+    assert.ok(cLow <= Math.round(n * n * 0.14), `${sizeKey}: Low exceeds 14% cap`);
+    assert.ok(cMed <= Math.round(n * n * 0.24), `${sizeKey}: Medium exceeds 24% cap`);
+    assert.ok(cHigh <= Math.round(n * n * 0.36), `${sizeKey}: High exceeds 36% cap`);
+  }
+});
+
 

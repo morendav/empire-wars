@@ -2,6 +2,8 @@
 import {
   FACTIONS,
   MAP_SIZES,
+  MAP_DENSITIES,
+  MAP_DENSITY_ORDER,
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
@@ -54,8 +56,10 @@ const renderer = new BattlefieldRenderer(canvas, vfx);
 
 let state = null;
 let chosenPlayerFaction = 'egyptians';
-let chosenMapSize = 'large'; // Default to Large (32×32 — 2× linear dimensions); configurable in Setup Modal
+let chosenMapSize = 'large';     // Default Large (32×32); configurable in Setup Modal
+let chosenMapDensity = 'medium'; // Default Medium density; configurable via Low/Medium/High slider
 let aiPlaybackRunning = false;
+let turnBannerTimer = null;
 
 const uiState = {
   selectedTile: { x: 2, y: 12 },
@@ -83,6 +87,50 @@ function addLog(msg) {
 
 function escapeHtml(str) {
   return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function showTurnBanner(turnNum) {
+  const banner = document.getElementById('turnBanner');
+  const title = document.getElementById('turnBannerTitle');
+  const sub = document.getElementById('turnBannerSub');
+  if (!banner || !title) return;
+  title.textContent = `Turn ${turnNum}`;
+  if (sub && state) {
+    sub.textContent = `${FACTIONS[state.players[1].faction].name} · Your Turn`;
+  }
+  banner.classList.remove('show');
+  void banner.offsetWidth;
+  banner.classList.add('show');
+  if (turnBannerTimer) clearTimeout(turnBannerTimer);
+  turnBannerTimer = setTimeout(() => {
+    banner.classList.remove('show');
+  }, 1500);
+}
+
+function getAvailablePlayerUnits() {
+  if (!state) return [];
+  const untouched = state.units.filter(u => u.team === 1 && !u.acted && !u.moved);
+  if (untouched.length > 0) return untouched;
+  return state.units.filter(u => u.team === 1 && !u.acted);
+}
+
+function spawnMarketGainFloater(anchorRect, resourceKey) {
+  const spriteMap = {
+    meat: 'icon_resource_meat.png',
+    wood: 'icon_resource_wood.png',
+    coin: 'icon_resource_coin.png'
+  };
+  const sprite = spriteMap[resourceKey] || 'icon_resource_coin.png';
+  const el = document.createElement('div');
+  el.className = 'market-gain-floater';
+  el.style.left = `${Math.round(anchorRect.left + anchorRect.width * 0.68)}px`;
+  el.style.top = `${Math.round(anchorRect.top + 4)}px`;
+  el.innerHTML = `<span>+</span><img src="./assets/sprites/${sprite}" alt="${escapeHtml(resourceKey)}" />`;
+  document.body.appendChild(el);
+  el.addEventListener('animationend', () => el.remove(), { once: true });
+  setTimeout(() => {
+    if (el.parentNode) el.remove();
+  }, 1000);
 }
 
 function updateZoomReadout() {
@@ -176,10 +224,18 @@ function startNewMatch({
   playerFaction = 'egyptians',
   aiFaction = 'greeks',
   fogOfWar = true,
-  mapSize = chosenMapSize
+  mapSize = chosenMapSize,
+  mapDensity = chosenMapDensity
 } = {}) {
   chosenMapSize = MAP_SIZES[mapSize] ? mapSize : 'large';
-  state = createGameState({ playerFaction, aiFaction, fogOfWar, mapSize: chosenMapSize });
+  chosenMapDensity = MAP_DENSITIES[mapDensity] ? mapDensity : 'medium';
+  state = createGameState({
+    playerFaction,
+    aiFaction,
+    fogOfWar,
+    mapSize: chosenMapSize,
+    mapDensity: chosenMapDensity
+  });
   uiState.wallBuildMode = false;
   uiState.wallValidTiles = null;
   clearSelectionModes();
@@ -199,8 +255,9 @@ function startNewMatch({
   updateZoomReadout();
 
   addLog(
-    `Campaign started (${state.size}×${state.size}): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}. Pinch or scroll to zoom!`
+    `Campaign started (${state.size}×${state.size}, ${MAP_DENSITIES[chosenMapDensity].label} density): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`
   );
+  showTurnBanner(state.day);
   // Inspect starting Villager tile without pre-arming movement so first click never mis-moves
   selectTile(p1FirstVillager.x, p1FirstVillager.y, { activateEntity: false });
 }
@@ -284,7 +341,11 @@ async function handleBoardTap(clientX, clientY) {
       const res = placeWall(state, 1, x, y);
       if (res.ok) {
         vfx.spawnBurst(x, y, 'dust');
-        addLog(`Built Stone Wall at [${x}, ${y}].`);
+        addLog(
+          res.clearedForest
+            ? `Cleared Forest to Plains & built Stone Wall at [${x}, ${y}].`
+            : `Built Stone Wall at [${x}, ${y}].`
+        );
         uiState.selectedTile = { x, y };
         uiState.wallValidTiles = computeAllValidWallTiles();
         refreshHud();
@@ -612,9 +673,17 @@ function refreshHud() {
   document.getElementById('incWood').textContent = `(+${income.wood}/t)`;
   document.getElementById('incCoin').textContent = `(+${income.coin}/t)`;
 
+  // Next Idle Unit Button
+  const myTurn = state.activeTeam === 1 && !aiPlaybackRunning && !state.winner;
+  const availUnits = getAvailablePlayerUnits();
+  const nextUnitBtn = document.getElementById('nextUnitBtn');
+  if (nextUnitBtn) {
+    nextUnitBtn.textContent = `Next Unit (${availUnits.length})`;
+    nextUnitBtn.disabled = !myTurn || availUnits.length === 0;
+  }
+
   // Commander Power Button
   const powerBtn = document.getElementById('powerBtn');
-  const myTurn = state.activeTeam === 1 && !aiPlaybackRunning && !state.winner;
   if (p1.meleeBoostActive || p1.costDiscountActive) {
     powerBtn.textContent = `${fac.powerName}: ACTIVE!`;
     powerBtn.disabled = true;
@@ -667,8 +736,10 @@ function renderMarketButtons(myTurn) {
 
   grid.querySelectorAll('[data-trade]').forEach(btn => {
     btn.addEventListener('click', () => {
+      const btnRect = btn.getBoundingClientRect();
       const res = executeMarketTrade(state, 1, btn.dataset.trade);
       if (res.ok) {
+        spawnMarketGainFloater(btnRect, res.offer.get);
         addLog(`Market trade: exchanged ${res.offer.giveAmt} ${res.offer.give} for +1 ${res.offer.get}.`);
         refreshHud();
       }
@@ -722,8 +793,9 @@ function renderSelectionInspector(myTurn) {
     if (myTurn && canPlaceWallAt(state, 1, x, y)) {
       const wc = getEffectiveCost(state, 1, BUILDING_TYPES.wall.cost);
       const ok = canAfford(state, 1, wc);
+      const isForest = state.grid[y][x] === 'forest';
       box.innerHTML = `
-        <div style="margin-bottom:8px;">Open square within Line of Sight.</div>
+        <div style="margin-bottom:8px;">${isForest ? 'Forest square in Line of Sight (building Wall clears Forest to Plains).' : 'Open square within Line of Sight.'}</div>
         <button id="quickWallBtn" class="btn" style="width:100%;" ${!ok ? 'disabled' : ''}>
           Construct Stone Wall (${wc.wood}🪵 ${wc.coin}🪙)
         </button>
@@ -732,7 +804,11 @@ function renderSelectionInspector(myTurn) {
         const res = placeWall(state, 1, x, y);
         if (res.ok) {
           vfx.spawnBurst(x, y, 'dust');
-          addLog(`Built Stone Wall at [${x}, ${y}].`);
+          addLog(
+            res.clearedForest
+              ? `Cleared Forest to Plains & built Stone Wall at [${x}, ${y}].`
+              : `Built Stone Wall at [${x}, ${y}].`
+          );
           selectTile(x, y);
         }
       });
@@ -830,7 +906,7 @@ function renderSelectionInspector(myTurn) {
 
       unitActionsHtml += `
         <div style="margin-top:8px;">
-          <button id="waitUnitBtn" class="btn" style="width:100%;">End Unit Action (Wait)</button>
+          <button id="waitUnitBtn" class="btn" style="width:100%;">Wait</button>
         </div>`;
     }
 
@@ -1023,6 +1099,35 @@ function showTurnStartPopups(team) {
 }
 
 // Top Bar & Modal Controls
+let nextUnitCursor = 0;
+document.getElementById('nextUnitBtn').addEventListener('click', () => {
+  if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
+  const avail = getAvailablePlayerUnits();
+  if (avail.length === 0) return;
+
+  uiState.wallBuildMode = false;
+  uiState.wallValidTiles = null;
+
+  let pickIdx = 0;
+  const curIdx = avail.findIndex(u => u.id === uiState.selectedUnitId);
+  if (curIdx >= 0) {
+    pickIdx = (curIdx + 1) % avail.length;
+  } else {
+    pickIdx = nextUnitCursor % avail.length;
+  }
+  nextUnitCursor = pickIdx + 1;
+
+  const target = avail[pickIdx];
+  if (state.size >= 32 && renderer.camera.zoom < 1.5) {
+    renderer.camera.zoom = 1.8;
+  } else if (state.size >= 24 && renderer.camera.zoom < 1.25) {
+    renderer.camera.zoom = 1.35;
+  }
+  renderer.centerOnTile(target.x, target.y);
+  updateZoomReadout();
+  selectTile(target.x, target.y, { activateEntity: true });
+});
+
 document.getElementById('powerBtn').addEventListener('click', () => {
   if (!state || state.activeTeam !== 1 || aiPlaybackRunning) return;
   const res = activateCommanderPower(state, 1);
@@ -1095,8 +1200,10 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   // Return to Player Turn (Team 1)
   endTurn(state);
   showTurnStartPopups(1);
-  checkAndShowVictory();
-  selectTile(uiState.selectedTile.x, uiState.selectedTile.y);
+  if (!checkAndShowVictory()) {
+    showTurnBanner(state.day);
+  }
+  selectTile(uiState.selectedTile.x, uiState.selectedTile.y, { activateEntity: false });
 });
 
 document.getElementById('toggleFogBtn').addEventListener('click', e => {
@@ -1111,23 +1218,42 @@ document.getElementById('toggleGridBtn').addEventListener('click', e => {
   e.target.textContent = `Grid: ${renderer.showGrid ? 'ON' : 'OFF'}`;
 });
 
+function updateDensityReadoutUI() {
+  const slider = document.getElementById('mapDensitySlider');
+  const labelEl = document.getElementById('densityLabelText');
+  const capEl = document.getElementById('densityCapReadout');
+  const dCfg = MAP_DENSITIES[chosenMapDensity] || MAP_DENSITIES.medium;
+  const sCfg = MAP_SIZES[chosenMapSize] || MAP_SIZES.large;
+  const capTiles = Math.round(sCfg.size * sCfg.size * dCfg.capRatio);
+
+  if (slider) slider.value = String(dCfg.index);
+  if (labelEl) labelEl.textContent = `${dCfg.label} Density`;
+  if (capEl) capEl.textContent = `Cap: ${capTiles} non-plains tiles (${sCfg.size}×${sCfg.size})`;
+}
+
+document.getElementById('mapDensitySlider')?.addEventListener('input', e => {
+  const idx = Math.min(2, Math.max(0, Number(e.target.value) || 0));
+  chosenMapDensity = MAP_DENSITY_ORDER[idx] || 'medium';
+  updateDensityReadoutUI();
+});
+
 function populateSetupModal() {
   const container = document.getElementById('playerFactionCards');
   container.innerHTML = Object.values(FACTIONS)
     .map(
       f => `
       <button type="button" class="faction-card ${f.id === chosenPlayerFaction ? 'selected' : ''}" data-pick-faction="${f.id}">
-        <div style="display:flex;align-items:center;gap:9px;margin-bottom:7px;">
+        <div style="display:flex;align-items:center;gap:9px;margin-bottom:5px;">
           <img src="./assets/sprites/${f.portrait}" alt="${f.name}" />
           <div>
-            <div style="font-weight:800;font-size:0.92rem;">${f.name}</div>
-            <div style="font-size:0.72rem;color:var(--text-muted);">${f.commander}</div>
+            <div style="font-weight:800;font-size:0.9rem;">${f.name}</div>
+            <div style="font-size:0.71rem;color:var(--text-muted);">${f.commander}</div>
           </div>
         </div>
-        <div style="font-size:0.74rem;font-weight:700;color:var(--accent-gold-bright);margin-bottom:3px;">
+        <div style="font-size:0.73rem;font-weight:700;color:var(--accent-gold-bright);margin-bottom:2px;">
           ⚡ ${f.powerName} (7t)
         </div>
-        <div style="font-size:0.72rem;color:var(--text-sand);line-height:1.38;">
+        <div style="font-size:0.71rem;color:var(--text-sand);line-height:1.34;">
           ${f.powerDesc}
         </div>
       </button>`
@@ -1150,9 +1276,9 @@ function populateSetupModal() {
     sizeContainer.innerHTML = Object.values(MAP_SIZES)
       .map(
         ms => `
-        <button type="button" class="faction-card ${ms.id === chosenMapSize ? 'selected' : ''}" data-pick-size="${ms.id}" style="padding:9px 11px;">
-          <div style="font-weight:800;font-size:0.88rem;color:var(--text-ivory);">${ms.label}</div>
-          <div style="font-size:0.72rem;color:var(--text-sand);margin-top:2px;">${ms.desc}</div>
+        <button type="button" class="faction-card ${ms.id === chosenMapSize ? 'selected' : ''}" data-pick-size="${ms.id}" style="padding:8px 9px;">
+          <div style="font-weight:800;font-size:0.8rem;color:var(--text-ivory);">${ms.label}</div>
+          <div style="font-size:0.68rem;color:var(--text-sand);margin-top:2px;">${ms.desc}</div>
         </button>`
       )
       .join('');
@@ -1164,6 +1290,8 @@ function populateSetupModal() {
       });
     });
   }
+
+  updateDensityReadoutUI();
 }
 
 window.addEventListener('resize', () => {
@@ -1190,7 +1318,8 @@ document.getElementById('startMatchBtn').addEventListener('click', () => {
     playerFaction: chosenPlayerFaction,
     aiFaction,
     fogOfWar,
-    mapSize: chosenMapSize
+    mapSize: chosenMapSize,
+    mapDensity: chosenMapDensity
   });
 });
 
@@ -1215,7 +1344,8 @@ startNewMatch({
   playerFaction: 'egyptians',
   aiFaction: 'greeks',
   fogOfWar: true,
-  mapSize: 'large'
+  mapSize: 'large',
+  mapDensity: 'medium'
 });
 requestAnimationFrame(loop);
 renderer.loadAllAssets('./assets/sprites');

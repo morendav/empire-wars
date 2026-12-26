@@ -1,5 +1,5 @@
-// Symmetric balanced procedural map generator supporting Small (16x16), Medium (24x24), and Large (32x32)
-import { GRID_SIZE } from './constants.js';
+// Symmetric balanced procedural map generator supporting Small/Medium/Large sizes & Low/Medium/High density caps
+import { GRID_SIZE, MAP_DENSITIES } from './constants.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -13,13 +13,15 @@ function mulberry32(seed) {
 }
 
 /**
- * Generates a rotationally symmetric N x N map (N = 16, 24, or 32) so Player 1
- * (bottom-left HQ at [2, N-3]) and Player 2 / AI (top-right HQ at [N-3, 2])
- * share identical economic & tactical fairness.
+ * Generates a rotationally symmetric N x N map (N = 16, 24, or 32) with a strict
+ * non-prairie terrain cap scaled by map area (N * N) and density ('low' | 'medium' | 'high').
  */
-export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE) {
+export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density = 'medium') {
   const rng = mulberry32(seed);
   const N = Math.max(12, Number(size) || GRID_SIZE);
+  const densityCfg = MAP_DENSITIES[density] || MAP_DENSITIES.medium;
+  const maxNonPrairieTiles = Math.round(N * N * densityCfg.capRatio);
+
   const grid = Array.from({ length: N }, () => Array(N).fill('prairie'));
 
   const setSym = (x, y, terrain) => {
@@ -28,64 +30,95 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE) {
     grid[N - 1 - y][N - 1 - x] = terrain;
   };
 
+  const countNonPrairie = () => {
+    let count = 0;
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        if (grid[y][x] !== 'prairie') count++;
+      }
+    }
+    return count;
+  };
+
   const p1Hq = { x: 2, y: N - 3 };
   const p2Hq = { x: N - 3, y: 2 };
+  const hy = p1Hq.y;
 
-  // 1. Diagonal winding central river with broad dry Prairie fords every ~5 tiles
-  for (let i = 0; i < N; i++) {
-    const wave = Math.round(Math.sin((i / (N - 1)) * Math.PI * (N >= 24 ? 3 : 2)) * 1.3);
-    const rx = i;
-    const ry = Math.min(N - 1, Math.max(0, N - 1 - i + wave));
-    const mod = i % 5;
-    const isFord = mod === 3 || mod === 4 || Math.abs(i - Math.floor(N / 2)) <= 1;
-    if (!isFord) {
-      setSym(rx, ry, 'water');
-      if (ry + 1 < N && i % 2 === 1) setSym(rx, ry + 1, 'water');
-    }
+  // 1. Guaranteed close starter resource triad next to each HQ (6 non-prairie tiles total)
+  setSym(1, hy - 2, 'forest');   // Starter Wood
+  setSym(0, hy,     'mountain'); // Starter Gold Ore
+  setSym(4, hy + 1, 'food');     // Starter Orchard/Grain
+
+  if (densityCfg.id !== 'low') {
+    setSym(4, hy - 2, 'forest');
+    setSym(1, hy + 2, 'food');
+    setSym(5, hy,     'mountain');
   }
 
-  // 2. Guaranteed home-base starter resource triad within 2-3 tiles of each HQ
-  const hy = p1Hq.y;
-  setSym(1, hy - 2, 'forest');    // Close Wood
-  setSym(0, hy,     'mountain');  // Close Gold Ore
-  setSym(4, hy + 1, 'food');      // Close Orchard/Grain
-  setSym(4, hy - 2, 'forest');    // Secondary Wood
-  setSym(1, hy + 2, 'food');      // Secondary Food
-  setSym(5, hy,     'mountain');  // Secondary Gold Ore
-
-  // 3. Symmetric neutral Town sites scaled by map size (6 on 16x16, 10 on 24x24, 16 on 32x32)
+  // 2. Symmetric neutral Town sites scaled by map size
   const baseTowns = [
     [5, hy - 2],
-    [2, Math.max(4, hy - 6)],
-    [Math.min(N - 4, 9), Math.max(4, hy - 3)]
+    [2, Math.max(4, hy - 6)]
   ];
+  if (densityCfg.id !== 'low' || N >= 24) {
+    baseTowns.push([Math.min(N - 4, 9), Math.max(4, hy - 3)]);
+  }
   if (N >= 24) {
-    baseTowns.push(
-      [8, hy - 6],
-      [3, Math.floor(N * 0.42)]
-    );
+    baseTowns.push([8, hy - 6]);
+    if (densityCfg.id !== 'low') baseTowns.push([3, Math.floor(N * 0.42)]);
   }
   if (N >= 32) {
-    baseTowns.push(
-      [12, hy - 4],
-      [11, hy - 9],
-      [6, Math.floor(N * 0.45)]
-    );
+    baseTowns.push([12, hy - 4], [11, hy - 9]);
+    if (densityCfg.id !== 'low') baseTowns.push([6, Math.floor(N * 0.45)]);
   }
   for (const [tx, ty] of baseTowns) {
     setSym(tx, ty, 'town_site');
   }
 
-  // 4. Contested mid-map & flank resource clusters scaled proportionally to map area
-  const areaScale = (N * N) / 256;
-  const targetForest = Math.round(6 * areaScale);
-  const targetMtn = Math.round(3 * areaScale);
-  const targetFood = Math.round(4 * areaScale);
+  // 3. Diagonal winding central river with wider dry fords on Low density
+  for (let i = 0; i < N; i++) {
+    const wave = Math.round(Math.sin((i / (N - 1)) * Math.PI * (N >= 24 ? 3 : 2)) * 1.3);
+    const rx = i;
+    const ry = Math.min(N - 1, Math.max(0, N - 1 - i + wave));
+    const mod = i % 5;
+    const isFord =
+      densityCfg.id === 'low'
+        ? mod !== 1 || Math.abs(i - Math.floor(N / 2)) <= 1
+        : mod === 3 || mod === 4 || Math.abs(i - Math.floor(N / 2)) <= 1;
+    if (!isFord && countNonPrairie() + 2 <= maxNonPrairieTiles) {
+      setSym(rx, ry, 'water');
+      if (densityCfg.id === 'high' && ry + 1 < N && i % 2 === 1 && countNonPrairie() + 2 <= maxNonPrairieTiles) {
+        setSym(rx, ry + 1, 'water');
+      }
+    }
+  }
 
+  // Keep HQ & starting Villager apron clear before counting & filling remaining random cap
+  const apron = [
+    [p1Hq.x, p1Hq.y],
+    [p1Hq.x, p1Hq.y - 1],
+    [p1Hq.x + 1, p1Hq.y],
+    [p1Hq.x - 1, p1Hq.y],
+    [p1Hq.x, p1Hq.y + 1],
+    [p1Hq.x + 1, p1Hq.y - 1]
+  ];
+  for (const [px, py] of apron) {
+    setSym(px, py, 'prairie');
+  }
+
+  const apronKeys = new Set();
+  for (const [px, py] of apron) {
+    apronKeys.add(`${px},${py}`);
+    apronKeys.add(`${N - 1 - px},${N - 1 - py}`);
+  }
+
+  // 4. Fill randomly generated non-prairie tiles up to maxNonPrairieTiles cap
   const candidates = [];
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
-      if (y < N - 1 - y) continue;
+      // Only sample lower-half + diagonal midpoint once so symmetric pairs stay unique
+      if (y < N - 1 - y || (y === N - 1 - y && x > N - 1 - x)) continue;
+      if (apronKeys.has(`${x},${y}`)) continue;
       const distP1 = Math.abs(x - p1Hq.x) + Math.abs(y - p1Hq.y);
       const distP2 = Math.abs(x - p2Hq.x) + Math.abs(y - p2Hq.y);
       if (distP1 <= 3 || distP2 <= 3) continue;
@@ -99,38 +132,26 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE) {
     [candidates[i], candidates[j]] = [candidates[j], candidates[i]];
   }
 
-  let placedForest = 0, placedMtn = 0, placedFood = 0;
-  // Step through shuffled candidates with spacing check so resources spread evenly
+  let curNonPrairie = countNonPrairie();
+  const weightedTypes = ['forest', 'forest', 'forest', 'food', 'food', 'mountain', 'mountain', 'water'];
+  let typeCursor = 0;
+
   for (const [cx, cy] of candidates) {
     if (grid[cy][cx] !== 'prairie') continue;
-    if (placedForest < targetForest) {
-      setSym(cx, cy, 'forest');
-      placedForest++;
-    } else if (placedMtn < targetMtn) {
-      setSym(cx, cy, 'mountain');
-      placedMtn++;
-    } else if (placedFood < targetFood) {
-      setSym(cx, cy, 'food');
-      placedFood++;
-    } else {
-      break;
-    }
-  }
+    const added = cx === N - 1 - cx && cy === N - 1 - cy ? 1 : 2;
+    if (curNonPrairie + added > maxNonPrairieTiles) break;
 
-  // 5. Enforce clean buildable Prairie apron around both HQs & starting Villagers
-  for (const [px, py] of [
-    [p1Hq.x, p1Hq.y],
-    [p1Hq.x, p1Hq.y - 1],
-    [p1Hq.x + 1, p1Hq.y],
-    [p1Hq.x - 1, p1Hq.y],
-    [p1Hq.x, p1Hq.y + 1],
-    [p1Hq.x + 1, p1Hq.y - 1]
-  ]) {
-    setSym(px, py, 'prairie');
+    const chosenTerrain = weightedTypes[typeCursor % weightedTypes.length];
+    typeCursor++;
+    setSym(cx, cy, chosenTerrain);
+    curNonPrairie += added;
   }
 
   return {
     size: N,
+    density: densityCfg.id,
+    maxNonPrairieTiles,
+    nonPrairieTiles: curNonPrairie,
     grid,
     p1Hq,
     p2Hq,

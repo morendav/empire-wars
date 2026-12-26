@@ -40,10 +40,13 @@
       </div>
 
       <div class="hud-actions">
+        <button id="nextUnitBtn" class="btn" title="Select and center on the next friendly unit that hasn't moved or acted yet">
+          Next Unit (2)
+        </button>
         <button id="powerBtn" class="btn btn-gold" title="Activate 7-Turn Faction Commander Power">
           Power: Ready
         </button>
-        <button id="wallModeBtn" class="btn" title="Place instant non-traversable Walls anywhere in Line of Sight (1 Wood, 1 Coin)">
+        <button id="wallModeBtn" class="btn" title="Place instant non-traversable Walls in Line of Sight on Plains or Forest (1 Wood, 1 Coin)">
           Build Wall (1🪵 1🪙)
         </button>
         <button id="marketBtn" class="btn" title="Open Dynamic Supply &amp; Demand Market">
@@ -67,6 +70,12 @@
             <span id="zoomReadout" style="font-size:0.74rem;font-weight:800;color:var(--text-sand);min-width:38px;text-align:center;">1.0×</span>
             <button id="zoomInBtn" type="button" class="zoom-btn" title="Zoom In">+</button>
             <button id="zoomFitBtn" type="button" class="zoom-btn" title="Fit Entire Map">Fit</button>
+          </div>
+
+          <!-- Brief Start-of-Turn Banner ("Turn X") -->
+          <div id="turnBanner" class="turn-start-banner" aria-live="polite">
+            <div id="turnBannerTitle" class="turn-banner-title">Turn 1</div>
+            <div id="turnBannerSub" class="turn-banner-sub">Your Turn</div>
           </div>
 
           <!-- Floating Move / Cancel Confirmation Pop-Up -->
@@ -126,43 +135,62 @@
     </main>
   </div>
 
-  <!-- Faction & Map Size Selection / New Campaign Modal -->
+  <!-- Faction, Map Size & Density Selection / New Campaign Modal (Mobile-Safe Scrollable + Sticky Footer) -->
   <div id="setupModal" class="modal-backdrop">
-    <div class="modal-box">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
-        <h2 class="panel-title" style="font-size:1.15rem;">Configure Campaign</h2>
+    <div class="modal-box setup-modal-box">
+      <div class="modal-header-bar">
+        <h2 class="panel-title" style="font-size:1.1rem;">Configure Campaign</h2>
         <button id="closeSetupBtn" class="btn" style="padding:4px 10px;font-size:0.75rem;">Resume Current</button>
       </div>
-      <p style="font-size:0.82rem;color:var(--text-sand);margin:6px 0 12px;">
-        All factions share balanced unit stats with themed architecture and a unique 7-turn Commander Power. Destroy the enemy HQ or eliminate all enemy units to win.
-      </p>
 
-      <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">
-        1. Choose Your Faction
+      <div class="modal-scroll-body">
+        <p style="font-size:0.8rem;color:var(--text-sand);margin:0 0 10px;">
+          All factions share balanced unit stats with themed architecture and a unique 7-turn Commander Power. Destroy the enemy HQ or eliminate all enemy units to win.
+        </p>
+
+        <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">
+          1. Choose Your Faction
+        </div>
+        <div id="playerFactionCards" class="faction-cards"></div>
+
+        <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:12px;">
+          2. Battlefield Map Size (Pinch or Scroll to Zoom)
+        </div>
+        <div id="mapSizeCards" class="size-cards"></div>
+
+        <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:12px;">
+          3. Terrain &amp; Resource Density
+        </div>
+        <div class="density-slider-card">
+          <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+            <span id="densityLabelText" style="font-weight:800;font-size:0.84rem;color:var(--accent-gold-bright);">Medium Density</span>
+            <span id="densityCapReadout" style="font-size:0.73rem;color:var(--text-sand);">Max ~246 feature tiles</span>
+          </div>
+          <input id="mapDensitySlider" class="density-range" type="range" min="0" max="2" step="1" value="1" aria-label="Map Terrain Density" />
+          <div class="density-ticks">
+            <span>Low</span>
+            <span>Medium</span>
+            <span>High</span>
+          </div>
+        </div>
       </div>
-      <div id="playerFactionCards" class="faction-cards"></div>
 
-      <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:14px;">
-        2. Battlefield Map Size (Pinch or Scroll to Zoom &amp; Pan)
-      </div>
-      <div id="mapSizeCards" class="size-cards"></div>
-
-      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
-        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
-          <label style="font-size:0.8rem;font-weight:700;color:var(--text-sand);">
-            AI Opponent:
-            <select id="aiFactionSelect" style="margin-left:6px;background:#0f141c;color:var(--text-ivory);border:1px solid var(--border-subtle);border-radius:7px;padding:5px 9px;font-family:inherit;font-weight:700;">
+      <div class="modal-footer-bar">
+        <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+          <label style="font-size:0.78rem;font-weight:700;color:var(--text-sand);">
+            AI:
+            <select id="aiFactionSelect" style="margin-left:4px;background:#0f141c;color:var(--text-ivory);border:1px solid var(--border-subtle);border-radius:7px;padding:5px 8px;font-family:inherit;font-weight:700;">
               <option value="greeks">Greeks (Pericles)</option>
               <option value="vikings">Vikings (Ragnar)</option>
               <option value="egyptians">Egyptians (Ramesses)</option>
             </select>
           </label>
-          <label style="font-size:0.8rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:5px;cursor:pointer;">
+          <label style="font-size:0.78rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:4px;cursor:pointer;">
             <input id="setupFogCheckbox" type="checkbox" checked />
-            Fog of War
+            Fog
           </label>
         </div>
-        <button id="startMatchBtn" class="btn btn-gold" style="padding:10px 20px;font-size:0.88rem;">
+        <button id="startMatchBtn" class="btn btn-gold" style="padding:9px 18px;font-size:0.86rem;">
           Start Campaign
         </button>
       </div>

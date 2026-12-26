@@ -402,14 +402,8 @@ html, body {
 .size-cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 8px;
-  margin-top: 8px;
-}
-
-@media (max-width: 560px) {
-  .size-cards {
-    grid-template-columns: 1fr;
-  }
+  gap: 7px;
+  margin-top: 7px;
 }
 
 /* Floating Market Drawer */
@@ -596,16 +590,17 @@ html, body {
   gap: 3px;
 }
 
-/* Modals (Faction Setup & Victory) */
+/* Modals (Faction Setup & Victory — Mobile-Safe Scrollable Body + Sticky Footer) */
 .modal-backdrop {
   position: fixed;
   inset: 0;
-  background: rgba(8, 11, 16, 0.82);
+  background: rgba(8, 11, 16, 0.84);
   backdrop-filter: blur(4px);
   display: none;
   align-items: center;
   justify-content: center;
-  padding: 16px;
+  padding: 10px;
+  overflow-y: auto;
   z-index: 50;
 }
 
@@ -616,31 +611,76 @@ html, body {
 .modal-box {
   width: 100%;
   max-width: 680px;
+  max-height: calc(100vh - 20px);
+  max-height: calc(100dvh - 20px);
   background: linear-gradient(180deg, #1f2937 0%, #141b24 100%);
   border: 1.5px solid var(--border-bronze);
   border-radius: 16px;
-  padding: 20px 22px;
+  padding: 18px 20px;
   box-shadow: var(--shadow-heavy);
+  overflow-y: auto;
+}
+
+.setup-modal-box {
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.modal-header-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 13px 18px 10px;
+  border-bottom: 1px solid var(--border-subtle);
+  flex-shrink: 0;
+}
+
+.modal-scroll-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 18px 14px;
+}
+
+.modal-footer-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 11px 18px;
+  border-top: 1px solid var(--border-subtle);
+  background: rgba(16, 22, 30, 0.96);
+  flex-shrink: 0;
 }
 
 .faction-cards {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 10px;
-  margin-top: 10px;
+  gap: 9px;
+  margin-top: 8px;
 }
 
 @media (max-width: 640px) {
   .faction-cards {
     grid-template-columns: 1fr;
+    gap: 7px;
+  }
+  .modal-footer-bar #startMatchBtn {
+    width: 100%;
+    justify-content: center;
   }
 }
 
 .faction-card {
   background: rgba(13, 18, 25, 0.75);
   border: 2px solid var(--border-subtle);
-  border-radius: 12px;
-  padding: 11px;
+  border-radius: 11px;
+  padding: 9px 10px;
   cursor: pointer;
   text-align: left;
   color: var(--text-ivory);
@@ -649,20 +689,144 @@ html, body {
 }
 
 .faction-card:hover {
-  transform: translateY(-2px);
+  transform: translateY(-1px);
   border-color: rgba(246, 242, 233, 0.4);
 }
 
 .faction-card.selected {
   border-color: var(--accent-gold);
-  background: rgba(229, 169, 59, 0.13);
+  background: rgba(229, 169, 59, 0.14);
 }
 
 .faction-card img {
-  width: 58px;
-  height: 58px;
+  width: 48px;
+  height: 48px;
   object-fit: contain;
   border-radius: 8px;
   background: #0d1218;
   border: 1px solid var(--border-subtle);
+}
+
+/* Map Density Slider Card */
+.density-slider-card {
+  margin-top: 7px;
+  padding: 9px 12px;
+  border-radius: 11px;
+  background: rgba(13, 18, 25, 0.75);
+  border: 1.5px solid var(--border-subtle);
+}
+
+.density-range {
+  width: 100%;
+  accent-color: #e5a93b;
+  cursor: pointer;
+  margin: 2px 0;
+}
+
+.density-ticks {
+  display: flex;
+  justify-content: space-between;
+  font-size: 0.71rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+
+/* Brief Start-of-Turn Banner ("Turn X") */
+.turn-start-banner {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%) scale(0.92);
+  padding: 12px 32px;
+  border-radius: 14px;
+  background: linear-gradient(180deg, rgba(24, 32, 44, 0.96) 0%, rgba(13, 18, 26, 0.96) 100%);
+  border: 2px solid var(--accent-gold);
+  box-shadow: 0 16px 38px rgba(0, 0, 0, 0.72), 0 0 24px rgba(229, 169, 59, 0.28);
+  text-align: center;
+  pointer-events: none;
+  opacity: 0;
+  z-index: 28;
+}
+
+.turn-start-banner.show {
+  animation: turnBannerPop 1.45s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+.turn-banner-title {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 1.55rem;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--accent-gold-bright);
+  line-height: 1.1;
+}
+
+.turn-banner-sub {
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  text-transform: uppercase;
+  color: var(--text-sand);
+  margin-top: 3px;
+}
+
+@keyframes turnBannerPop {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, -44%) scale(0.86);
+  }
+  16% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1.02);
+  }
+  72% {
+    opacity: 1;
+    transform: translate(-50%, -50%) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -56%) scale(0.96);
+  }
+}
+
+/* Rising Market Trade Gain Floater ("+ [Icon]") */
+.market-gain-floater {
+  position: fixed;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.94);
+  border: 1.5px solid #4ade80;
+  color: #86efac;
+  font-size: 0.84rem;
+  font-weight: 900;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+  pointer-events: none;
+  z-index: 90;
+  animation: marketFloaterRise 0.85s ease-out forwards;
+}
+
+.market-gain-floater img {
+  width: 18px;
+  height: 18px;
+  object-fit: contain;
+}
+
+@keyframes marketFloaterRise {
+  0% {
+    opacity: 0;
+    transform: translate(-50%, 4px) scale(0.85);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(-50%, -8px) scale(1.06);
+  }
+  100% {
+    opacity: 0;
+    transform: translate(-50%, -46px) scale(1);
+  }
 }
