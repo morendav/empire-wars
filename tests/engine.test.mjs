@@ -672,6 +672,88 @@ test('DEC-020 & CRIT-017: Population Cap (HQ +5 / Town +3 / House +5), Plains-on
   assert.equal(pop.mustSacrifice, false);
 });
 
+test('DEC-021: 3-variant Food diversity (Orchard, Deer, Bunnies) & 2:1 Gold Ore vs. Traversable Rocky Mountain ratio', () => {
+  const s = createGameState({ mapSize: 'large', mapDensity: 'medium', fogOfWar: true, seed: 2026 });
+
+  let foodOrchard = 0;
+  let foodDeer = 0;
+  let foodBunnies = 0;
+  let oreMountains = 0;
+  let plainMountains = 0;
+
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      const cell = s.grid[y][x];
+      if (cell === 'food') foodOrchard++;
+      else if (cell === 'food_deer') foodDeer++;
+      else if (cell === 'food_bunnies') foodBunnies++;
+      else if (cell === 'mountain') oreMountains++;
+      else if (cell === 'mountain_plain') plainMountains++;
+    }
+  }
+
+  // 1. All 3 Food visuals spawn across the map
+  assert.ok(foodOrchard > 0, 'Expected Orchard & Grain food tiles');
+  assert.ok(foodDeer > 0, 'Expected Flock of Deer food tiles');
+  assert.ok(foodBunnies > 0, 'Expected Flock of Bunnies food tiles');
+
+  // 2. Guaranteed starter mountain adjacent to HQ [0, N - 3] is always mineable Gold Ore,
+  //    and total mountains obey the 2 Gold Ore : 1 Traversable Rocky Mountain ratio!
+  assert.equal(s.grid[s.size - 3][0], 'mountain');
+  assert.ok(plainMountains > 0, 'Expected traversable non-mineable Rocky Mountains');
+  const totalMountainPairs = (oreMountains + plainMountains) / 2;
+  assert.equal(plainMountains / 2, Math.round(totalMountainPairs / 3));
+
+  // 3. Flock of Deer & Flock of Bunnies yield non-exhaustible +1 Meat/turn with meat icon, while Rocky Mountain yields 0 Coin
+  const testState = createGameState({ fogOfWar: true, seed: 12 });
+  testState.units = [];
+  testState.players[1].resources = { meat: 0, wood: 0, coin: 0 };
+
+  testState.grid[6][6] = 'food_deer';
+  testState.grid[6][7] = 'food_bunnies';
+  testState.grid[6][8] = 'mountain_plain';
+
+  const vDeer = { id: 1301, x: 6, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const vBun  = { id: 1302, x: 7, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const vRock = { id: 1303, x: 8, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const eDummy = { id: 1304, x: 2, y: 2, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  testState.units.push(vDeer, vBun, vRock, eDummy);
+
+  assert.equal(describeUnitActivity(testState, vDeer).mapBadge, '🥩');
+  assert.equal(describeUnitActivity(testState, vBun).mapBadge, '🥩');
+  assert.equal(describeUnitActivity(testState, vRock).mapBadge, null);
+
+  // Rocky Mountain at (x=8, y=6) grants +1 Vision bonus (Villager base vision 3 + 1 = 4 tiles -> sees (8, 10))
+  const { visibleTiles } = computeVisibility(testState, 1);
+  assert.equal(visibleTiles.has('8,10'), true);
+
+  // Rocky Mountain at (x=8, y=6) blocks Siege traversal and Wall placement, but allows foot/mounted traversal
+  testState.fogOfWar = false;
+  assert.equal(canPlaceWallAt(testState, 1, 8, 6), false);
+  testState.grid[6][9] = 'prairie';
+  testState.grid[7][8] = 'prairie';
+  const catapult = { id: 1305, x: 9, y: 6, team: 1, faction: 'egyptians', type: 'catapult', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const spearman = { id: 1306, x: 8, y: 7, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  testState.units = testState.units.filter(u => u.id !== 1303); // vacate (8,6) to test traversal onto Rocky Mountain
+  testState.units.push(catapult, spearman);
+
+  assert.equal(getReachableTiles(testState, 1305).stoppable.has('8,6'), false); // Siege blocked!
+  assert.equal(getReachableTiles(testState, 1306).stoppable.has('8,6'), true);  // Foot unit can climb Rocky Mountain!
+
+  // Put vRock back on (8,6) and run 2 full rounds to verify Deer + Bunnies add +2 Meat/turn non-exhaustibly and Rocky Mountain adds 0 Coin!
+  testState.units = [vDeer, vBun, vRock, eDummy];
+  endTurn(testState); // AI
+  endTurn(testState); // Player turn 2
+  assert.equal(testState.players[1].resources.meat, 2);
+  assert.equal(testState.players[1].resources.coin, 0);
+
+  endTurn(testState); // AI
+  endTurn(testState); // Player turn 3 (non-exhaustible!)
+  assert.equal(testState.players[1].resources.meat, 4);
+  assert.equal(testState.players[1].resources.coin, 0);
+});
+
+
 
 
 

@@ -828,8 +828,9 @@ export function canPlaceWallAt(state, team, x, y) {
   if (!visibleTiles.has(`${x},${y}`)) return false;
 
   const terrain = state.grid[y][x];
-  // Walls cannot be built over Water, Mountain, or Town Sites
-  if (terrain === 'water' || terrain === 'mountain' || terrain === 'town_site') return false;
+  const tDef = TERRAIN_TYPES[terrain];
+  // Walls cannot be built over Water, any Mountain (Gold Ore or Rocky), or Town Sites
+  if (!tDef || terrain === 'water' || tDef.isMountain || terrain === 'town_site') return false;
   // Walls can be built directly on Prairie (Plains) or Forest anywhere in Line of Sight
   if (terrain === 'prairie' || terrain === 'forest') return true;
 
@@ -1351,6 +1352,15 @@ export function describeUnitActivity(state, unit) {
         mapBadge: '🪙'
       };
     }
+    if (!bHere && terrainKey === 'mountain_plain') {
+      return {
+        icon: '⛰️',
+        title: 'High-Ground Lookout (No Ore)',
+        detail: 'Traversable mountain (+4★ Cover & +1 Sight · Not mineable)',
+        tone: 'neutral',
+        mapBadge: null
+      };
+    }
     if (!bHere && terrainKey === 'forest') {
       return {
         icon: '🪓',
@@ -1360,10 +1370,17 @@ export function describeUnitActivity(state, unit) {
         mapBadge: '🪵'
       };
     }
-    if (!bHere && terrainKey === 'food') {
+    if (!bHere && tDef && tDef.resource === 'meat') {
+      const foodTitle =
+        terrainKey === 'food_deer'
+          ? 'Hunting Flock of Deer'
+          : terrainKey === 'food_bunnies'
+          ? 'Hunting Flock of Bunnies'
+          : 'Harvesting Orchard & Grain';
+      const foodIcon = terrainKey === 'food_deer' ? '🦌' : terrainKey === 'food_bunnies' ? '🐇' : '🌾';
       return {
-        icon: '🌾',
-        title: 'Harvesting Orchard & Grain',
+        icon: foodIcon,
+        title: foodTitle,
         detail: 'Actively collecting +1 Meat (Food) every turn',
         tone: 'amber',
         mapBadge: '🥩'
@@ -1390,7 +1407,7 @@ export function describeUnitActivity(state, unit) {
     return {
       icon: '💤',
       title: 'Idle Civilian',
-      detail: 'Move onto Forest, Gold Mountain, or Orchard to gather, or build on Prairie',
+      detail: 'Move onto Forest, Gold Mountain, or Food tiles to gather, or build on Prairie',
       tone: 'neutral',
       mapBadge: null
     };
@@ -1434,7 +1451,7 @@ export function describeUnitActivity(state, unit) {
       mapBadge: null
     };
   }
-  if (!bHere && terrainKey === 'mountain') {
+  if (!bHere && tDef && tDef.isMountain) {
     return {
       icon: '⛰️',
       title: 'High-Ground Lookout',

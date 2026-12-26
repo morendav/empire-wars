@@ -876,14 +876,20 @@ function renderMarketButtons(myTurn) {
 
 function renderTerrainInspector() {
   const { x, y } = uiState.selectedTile;
-  const tDef = TERRAIN_TYPES[state.grid[y][x]];
+  const tDef = TERRAIN_TYPES[state.grid[y][x]] || TERRAIN_TYPES.prairie;
   const { visibleTiles } = computeVisibility(state, 1);
   const vis = visibleTiles.has(`${x},${y}`);
 
   document.getElementById('tileCoordsLabel').textContent = `[${x}, ${y}] · ${state.size}×${state.size} · ${vis ? 'In Sight' : 'Fogged'}`;
   const resTag = tDef.resource
     ? `<span class="stat-pill" style="color:#86efac;">Yields +1 ${tDef.resource.toUpperCase()}/turn</span>`
+    : tDef.id === 'mountain_plain'
+    ? `<span class="stat-pill">Traversable · No Ore</span>`
     : '';
+  const visionTag =
+    tDef.visionBonus > 0
+      ? `<span class="stat-pill" style="color:var(--accent-gold-bright);">+${tDef.visionBonus} Sight</span>`
+      : '';
   const stealthTag = tDef.stealth ? `<span class="stat-pill">Forest Stealth</span>` : '';
 
   document.getElementById('terrainSummary').innerHTML = `
@@ -895,6 +901,7 @@ function renderTerrainInspector() {
           <span class="stat-pill">Cover: ${'★'.repeat(tDef.stars) || '0★'}</span>
           <span class="stat-pill">Foot: ${tDef.moveCost.soldier}</span>
           <span class="stat-pill">Mount: ${tDef.moveCost.stable}</span>
+          ${visionTag}
           ${resTag}
           ${stealthTag}
         </div>

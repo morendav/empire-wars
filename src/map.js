@@ -1,5 +1,5 @@
 // Symmetric balanced procedural map generator supporting Small/Medium/Large sizes & Low/Medium/High density caps
-import { GRID_SIZE, MAP_DENSITIES } from './constants.js';
+import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS } from './constants.js';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -15,6 +15,8 @@ function mulberry32(seed) {
 /**
  * Generates a rotationally symmetric N x N map (N = 16, 24, or 32) with a strict
  * non-prairie terrain cap scaled by map area (N * N) and density ('low' | 'medium' | 'high').
+ * - Food fixtures randomly draw across Orchard & Grain, Flock of Deer, and Flock of Bunnies.
+ * - Mountain fixtures maintain a 2 Gold Ore ('mountain') : 1 Traversable ('mountain_plain') ratio.
  */
 export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density = 'medium') {
   const rng = mulberry32(seed);
@@ -28,6 +30,19 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
     if (x < 0 || x >= N || y < 0 || y >= N) return;
     grid[y][x] = terrain;
     grid[N - 1 - y][N - 1 - x] = terrain;
+  };
+
+  // Seeded shuffled bag so food tiles randomly sample across all 3 food visuals evenly
+  let foodBag = [];
+  const pickRandomFood = () => {
+    if (foodBag.length === 0) {
+      foodBag = [...FOOD_TERRAIN_IDS];
+      for (let i = foodBag.length - 1; i > 0; i--) {
+        const j = Math.floor(rng() * (i + 1));
+        [foodBag[i], foodBag[j]] = [foodBag[j], foodBag[i]];
+      }
+    }
+    return foodBag.pop();
   };
 
   const countNonPrairie = () => {
@@ -44,15 +59,19 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
   const p2Hq = { x: N - 3, y: 2 };
   const hy = p1Hq.y;
 
+  // Track non-starter mountain pair coordinates so we can apply an exact 2:1 Gold Ore : Rocky Mountain split
+  const extraMountainPairs = [];
+
   // 1. Guaranteed close starter resource triad next to each HQ (6 non-prairie tiles total)
-  setSym(1, hy - 2, 'forest');   // Starter Wood
-  setSym(0, hy,     'mountain'); // Starter Gold Ore
-  setSym(4, hy + 1, 'food');     // Starter Orchard/Grain
+  setSym(1, hy - 2, 'forest');         // Starter Wood
+  setSym(0, hy,     'mountain');       // Guaranteed close Starter Gold Ore next to HQ
+  setSym(4, hy + 1, pickRandomFood()); // Starter Food (Orchard, Deer, or Bunnies)
 
   if (densityCfg.id !== 'low') {
     setSym(4, hy - 2, 'forest');
-    setSym(1, hy + 2, 'food');
+    setSym(1, hy + 2, pickRandomFood());
     setSym(5, hy,     'mountain');
+    extraMountainPairs.push([5, hy]);
   }
 
   // 2. Symmetric neutral Town sites scaled by map size
@@ -141,10 +160,33 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
     const added = cx === N - 1 - cx && cy === N - 1 - cy ? 1 : 2;
     if (curNonPrairie + added > maxNonPrairieTiles) break;
 
-    const chosenTerrain = weightedTypes[typeCursor % weightedTypes.length];
+    const baseCategory = weightedTypes[typeCursor % weightedTypes.length];
     typeCursor++;
-    setSym(cx, cy, chosenTerrain);
+
+    if (baseCategory === 'food') {
+      setSym(cx, cy, pickRandomFood());
+    } else if (baseCategory === 'mountain') {
+      setSym(cx, cy, 'mountain');
+      extraMountainPairs.push([cx, cy]);
+    } else {
+      setSym(cx, cy, baseCategory);
+    }
     curNonPrairie += added;
+  }
+
+  // 5. Enforce 2 Gold Ore ('mountain') : 1 Traversable ('mountain_plain') ratio across total mountains!
+  // Total mountain pairs = 1 (starter Gold Ore at [0, hy]) + extraMountainPairs.length.
+  const validExtras = extraMountainPairs.filter(([mx, my]) => grid[my][mx] === 'mountain');
+  const totalMountainPairs = 1 + validExtras.length;
+  const targetPlainPairs = Math.min(validExtras.length, Math.round(totalMountainPairs / 3));
+
+  for (let i = validExtras.length - 1; i > 0; i--) {
+    const j = Math.floor(rng() * (i + 1));
+    [validExtras[i], validExtras[j]] = [validExtras[j], validExtras[i]];
+  }
+  for (let i = 0; i < targetPlainPairs; i++) {
+    const [mx, my] = validExtras[i];
+    setSym(mx, my, 'mountain_plain');
   }
 
   return {

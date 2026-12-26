@@ -91,6 +91,24 @@ export const TERRAIN_TYPES = {
     resource: 'meat',
     visionBonus: 0
   },
+  food_deer: {
+    id: 'food_deer',
+    name: 'Flock of Deer',
+    sprite: 'terrain_food_deer.jpg',
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: 'meat',
+    visionBonus: 0
+  },
+  food_bunnies: {
+    id: 'food_bunnies',
+    name: 'Flock of Bunnies',
+    sprite: 'terrain_food_bunnies.jpg',
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: 'meat',
+    visionBonus: 0
+  },
   forest: {
     id: 'forest',
     name: 'Forest',
@@ -117,7 +135,18 @@ export const TERRAIN_TYPES = {
     stars: 4,
     moveCost: { civilian: 2, soldier: 2, stable: 3, siege: Infinity },
     resource: 'coin',
-    visionBonus: 1
+    visionBonus: 1,
+    isMountain: true
+  },
+  mountain_plain: {
+    id: 'mountain_plain',
+    name: 'Rocky Mountain',
+    sprite: 'terrain_mountain_plain.jpg',
+    stars: 4,
+    moveCost: { civilian: 2, soldier: 2, stable: 3, siege: Infinity },
+    resource: null,
+    visionBonus: 1,
+    isMountain: true
   },
   town_site: {
     id: 'town_site',
@@ -129,6 +158,8 @@ export const TERRAIN_TYPES = {
     visionBonus: 0
   }
 };
+
+export const FOOD_TERRAIN_IDS = ['food', 'food_deer', 'food_bunnies'];
 
 export const UNIT_TYPES = {
   villager: {

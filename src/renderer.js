@@ -11,9 +11,12 @@ import {
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
   food: '#a3e635',
+  food_deer: '#84cc16',
+  food_bunnies: '#a3e635',
   forest: '#15803d',
   water: '#0284c7',
   mountain: '#a16207',
+  mountain_plain: '#78716c',
   town_site: '#78716c'
 };
 
