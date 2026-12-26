@@ -27,6 +27,12 @@ import {
   getUnitMatchupModifier,
   serializeGameState,
   deserializeGameState,
+  getBuildableByVillager,
+  getPopulationCap,
+  getPopulationStatus,
+  isMandatorySacrificeActive,
+  canEndTurn,
+  sacrificeUnit,
   endTurn
 } from '../src/engine.js';
 import { runAiTurn } from '../src/ai.js';
@@ -489,6 +495,183 @@ test('DEC-019: Straight-only Horizontal/Vertical Wall-to-Gate conversion, Corner
   assert.equal(convertGateToWall(s, 1, 6, 6).ok, true);
   assert.equal(getBuildingAt(s, 6, 6).type, 'wall');
 });
+
+test('DEC-020 & CRIT-017: Population Cap (HQ +5 / Town +3 / House +5), Plains-only alternating Houses, 1-Turn Grace Flag & Unit Sacrificing', () => {
+  const s = createGameState({ fogOfWar: false, seed: 55 });
+  s.players[1].resources = { meat: 40, wood: 40, coin: 40 };
+  for (let y = 5; y <= 11; y++) {
+    for (let x = 5; x <= 11; x++) s.grid[y][x] = 'prairie';
+  }
+
+  // 1. Initial population ratio is 2 / 5 (1 HQ = +5, 2 starting Villagers)
+  assert.equal(getPopulationCap(s, 1), 5);
+  assert.deepEqual(
+    { current: getPopulationStatus(s, 1).current, cap: getPopulationStatus(s, 1).cap },
+    { current: 2, cap: 5 }
+  );
+
+  // 2. Houses are ONLY buildable on Prairie (Plains), NOT on Forest, Mountain, Food, Water, or Town Site
+  const v1 = s.units.filter(u => u.team === 1 && u.type === 'villager')[0];
+  const v2 = s.units.filter(u => u.team === 1 && u.type === 'villager')[1];
+  v1.x = 6; v1.y = 6;
+  v2.x = 7; v2.y = 6;
+
+  s.grid[6][6] = 'forest';
+  assert.equal(getBuildableByVillager(s, v1.id).includes('house'), false);
+  assert.equal(startVillagerBuild(s, v1.id, 'house').ok, false);
+
+  s.grid[6][6] = 'prairie';
+  assert.equal(getBuildableByVillager(s, v1.id).includes('house'), true);
+
+  // 3. Building 2 Houses alternates sprite variants 1 -> 2, and under-construction Houses grant +0 until completed next turn!
+  const h1Res = startVillagerBuild(s, v1.id, 'house');
+  const h2Res = startVillagerBuild(s, v2.id, 'house');
+  assert.equal(h1Res.ok, true);
+  assert.equal(h2Res.ok, true);
+  assert.equal(h1Res.building.variant, 1);
+  assert.equal(h2Res.building.variant, 2);
+  assert.equal(getPopulationCap(s, 1), 5); // Still 5 while under construction!
+
+  // Advance round (Player -> AI -> Player) so both Houses complete -> cap becomes 5 + 5 + 5 = 15!
+  endTurn(s); // AI turn
+  endTurn(s); // Back to Player turn (Day 2)
+  assert.equal(getPopulationCap(s, 1), 15);
+
+  // 3rd House alternates back to variant 1; completed Town adds +3 (-> 18 before 3rd house finishes)
+  s.buildings.push({
+    id: 1201,
+    x: 9,
+    y: 9,
+    team: 1,
+    faction: 'egyptians',
+    type: 'town',
+    hp: 15,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0
+  });
+  assert.equal(getPopulationCap(s, 1), 18);
+
+  // 4. Spawning is blocked when currentPop >= popCap (including Wagon passengers!)
+  s.buildings = s.buildings.filter(b => !(b.team === 1 && (b.type === 'house' || b.type === 'town')));
+  assert.equal(getPopulationCap(s, 1), 5);
+  // Add a Barracks and a Wagon holding 2 Knights -> 2 Villagers + 1 Wagon + 2 Knights aboard = 5 / 5!
+  s.buildings.push({
+    id: 1202,
+    x: 8,
+    y: 8,
+    team: 1,
+    faction: 'egyptians',
+    type: 'barracks',
+    hp: 15,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0
+  });
+  s.units.push({
+    id: 1203,
+    x: 8,
+    y: 7,
+    team: 1,
+    faction: 'egyptians',
+    type: 'wagon',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: [
+      { id: 1204, type: 'knight', hp: 10, maxHp: 10, team: 1, faction: 'egyptians' },
+      { id: 1205, type: 'spearman', hp: 10, maxHp: 10, team: 1, faction: 'egyptians' }
+    ]
+  });
+  assert.equal(getPopulationStatus(s, 1).current, 5);
+  assert.equal(getPopulationStatus(s, 1).atCap, true);
+  assert.equal(spawnUnit(s, 1, 8, 8, 'spearman').ok, false); // Blocked by 5/5 Pop Cap!
+
+  // 5. 1-Turn Over-Capacity Grace Lifecycle:
+  // Suppose Player had a House (+5 -> cap 10) and 7 units, and AI destroys Player's House during AI's turn!
+  const raidedHouse = {
+    id: 1206,
+    x: 10,
+    y: 6,
+    team: 1,
+    faction: 'egyptians',
+    type: 'house',
+    variant: 1,
+    hp: 12,
+    maxHp: 12,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0
+  };
+  s.buildings.push(raidedHouse);
+  s.units.push(
+    { id: 1207, x: 9, y: 6, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 1208, x: 9, y: 7, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  );
+  assert.equal(getPopulationStatus(s, 1).current, 7);
+  assert.equal(getPopulationStatus(s, 1).cap, 10);
+
+  endTurn(s); // Enter AI turn
+  // Enemy destroys raidedHouse on AI's turn -> Player drops to 7 / 5!
+  s.buildings = s.buildings.filter(b => b.id !== 1206);
+  endTurn(s); // Enter Player's Turn 1 of Over-Capacity (Grace Turn!)
+
+  let pop = getPopulationStatus(s, 1);
+  assert.equal(pop.current, 7);
+  assert.equal(pop.cap, 5);
+  assert.equal(pop.overCapGrace, true);
+  assert.equal(pop.mustSacrifice, false);
+  // During Grace Turn, Player CAN still move units and CAN end turn!
+  assert.equal(canEndTurn(s, 1).ok, true);
+
+  // Case A: Player does NOT build a House during their Grace Turn and ends turn ->
+  // On their SECOND turn over capacity, Mandatory Start-of-Turn Sacrifice engages!
+  endTurn(s); // AI turn
+  endTurn(s); // Back to Player turn (Turn 2 over capacity!)
+  pop = getPopulationStatus(s, 1);
+  assert.equal(pop.mustSacrifice, true);
+  assert.equal(isMandatorySacrificeActive(s, 1), true);
+  assert.equal(canEndTurn(s, 1).ok, false);
+  assert.equal(moveUnit(s, 1207, 9, 5).ok, false); // Non-sacrifice actions paused!
+
+  // Exhausted unit CAN still be sacrificed (0 resource refund), and sacrificing 2 units unlocks the turn!
+  const beforeMeat = s.players[1].resources.meat;
+  const spUnit = s.units.find(u => u.id === 1207);
+  spUnit.moved = true;
+  spUnit.acted = true;
+
+  assert.equal(sacrificeUnit(s, 1, 1207).ok, true);
+  assert.equal(s.players[1].resources.meat, beforeMeat); // 0 refund!
+  assert.equal(isMandatorySacrificeActive(s, 1), true);  // Still 6 / 5 (1 deficit left)
+
+  assert.equal(sacrificeUnit(s, 1, 1208).ok, true);      // Now 5 / 5!
+  assert.equal(isMandatorySacrificeActive(s, 1), false);
+  assert.equal(getPopulationStatus(s, 1).overCapGrace, false);
+  assert.equal(canEndTurn(s, 1).ok, true);
+
+  // Case B: Verify that building a House during the 1-Turn Grace Period automatically clears the flag next turn!
+  s.units.push(
+    { id: 1209, x: 10, y: 7, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  );
+  endTurn(s); // AI turn
+  endTurn(s); // Player enters Grace Turn at 6 / 5!
+  assert.equal(getPopulationStatus(s, 1).overCapGrace, true);
+  assert.equal(getPopulationStatus(s, 1).mustSacrifice, false);
+
+  v1.x = 6; v1.y = 8; v1.moved = false; v1.acted = false;
+  s.grid[8][6] = 'prairie';
+  assert.equal(startVillagerBuild(s, v1.id, 'house').ok, true);
+  endTurn(s); // AI turn
+  endTurn(s); // Player's new House completes FIRST (6 / 10) -> Grace flag clears with zero mandatory sacrifice!
+  pop = getPopulationStatus(s, 1);
+  assert.equal(pop.cap, 10);
+  assert.equal(pop.overCapGrace, false);
+  assert.equal(pop.mustSacrifice, false);
+});
+
 
 
 

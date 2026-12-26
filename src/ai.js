@@ -17,18 +17,61 @@ import {
   getMarketRates,
   activateCommanderPower,
   canAfford,
-  getEffectiveCost
+  getEffectiveCost,
+  getPopulationStatus,
+  isMandatorySacrificeActive,
+  sacrificeUnit
 } from './engine.js';
+
+function pickAiSacrificeUnit(state, team) {
+  const myUnits = state.units.filter(u => u.team === team);
+  if (myUnits.length === 0) return null;
+  const villagerCount = myUnits.filter(u => u.type === 'villager').length;
+
+  // Prefer lowest tactical value / wounded units; keep at least 1 Villager if military units exist
+  const scored = myUnits.map(u => {
+    const def = UNIT_TYPES[u.type];
+    const baseCost = (def.cost.meat || 0) + (def.cost.coin || 0) * 1.3;
+    let keepScore = baseCost * 10 + u.hp * 2 + (u.cargo ? u.cargo.length * 40 : 0);
+    if (u.type === 'villager' && villagerCount <= 2) keepScore += 45;
+    if (u.type === 'villager') {
+      const bHere = getBuildingAt(state, u.x, u.y);
+      if (bHere && bHere.underConstruction) keepScore += 80;
+    }
+    return { u, keepScore };
+  });
+
+  scored.sort((a, b) => a.keepScore - b.keepScore);
+  return scored[0].u;
+}
 
 /**
  * Executes the AI turn step-by-step and returns an array of animation events
- * (moves, combatResults, powerActivation) so the UI can play visible AI actions smoothly.
+ * (moves, combatResults, powerActivation, sacrifices) so the UI can play visible AI actions smoothly.
  */
 export function runAiTurn(state) {
   const team = state.activeTeam;
   const aiPlayer = state.players[team];
   const enemyTeam = team === 1 ? 2 : 1;
   const events = [];
+
+  if (state.winner) return events;
+
+  // 0. Mandatory Start-of-Turn Sacrifice if AI failed to resolve 1-turn over-cap grace (DEC-020)
+  while (isMandatorySacrificeActive(state, team) && !state.winner) {
+    const victim = pickAiSacrificeUnit(state, team);
+    if (!victim) break;
+    const res = sacrificeUnit(state, team, victim.id);
+    if (!res.ok) break;
+    events.push({
+      kind: 'sacrifice',
+      unitId: victim.id,
+      unitType: victim.type,
+      x: victim.x,
+      y: victim.y,
+      team
+    });
+  }
 
   if (state.winner) return events;
 
@@ -85,7 +128,7 @@ export function runAiTurn(state) {
       handleAiMilitaryUnit(state, unit, enemyTeam, events);
     }
 
-    // 4b. Villagers (harvest resources or construct needed production buildings / Towns)
+    // 4b. Villagers (harvest resources or construct needed Houses / production buildings / Towns)
     const villagers = state.units.filter(u => u.team === team && u.type === 'villager' && !u.acted);
     for (const v of villagers) {
       if (state.winner || v.acted) continue;
@@ -104,7 +147,7 @@ export function runAiTurn(state) {
     }
   }
 
-  // 5. Spawn new units from unoccupied AI production buildings
+  // 5. Spawn new units from unoccupied AI production buildings (respecting Pop Cap)
   if (!state.winner) {
     spawnAiUnits(state, team);
   }
@@ -121,6 +164,7 @@ function pickBestAttackTarget(state, attackerId, targets, isTower) {
     let score = prev.damage * 10 - prev.counterDamage * 4;
     if (prev.defenderDestroyed) score += 45;
     if (prev.isBuilding && prev.defenderType === 'hq') score += 80;
+    if (prev.isBuilding && prev.defenderType === 'house') score += 20;
     if (!prev.isBuilding && prev.defenderType === 'catapult') score += 25;
     if (score > bestScore) {
       bestScore = score;
@@ -244,9 +288,22 @@ function handleAiVillager(state, villager, events) {
   const hasStables = myBuildings.some(b => b.type === 'stables');
   const hasWorkshop = myBuildings.some(b => b.type === 'workshop');
 
+  const pop = getPopulationStatus(state, team);
+  const pendingPopBonus = myBuildings
+    .filter(b => b.underConstruction)
+    .reduce((sum, b) => sum + (BUILDING_TYPES[b.type]?.popBonus || 0), 0);
+  const needsHousingUrgently = pop.overCap || pop.current + 1 >= pop.cap + pendingPopBonus;
+
   let desiredBuild = null;
-  if (!hasBarracks && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.barracks.cost))) {
+  if (needsHousingUrgently && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.house.cost))) {
+    desiredBuild = 'house';
+  } else if (!hasBarracks && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.barracks.cost))) {
     desiredBuild = 'barracks';
+  } else if (
+    pop.current + 2 >= pop.cap + pendingPopBonus &&
+    canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.house.cost))
+  ) {
+    desiredBuild = 'house';
   } else if (hasBarracks && !hasStables && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.stables.cost))) {
     desiredBuild = 'stables';
   } else if (hasStables && !hasWorkshop && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.workshop.cost))) {
@@ -258,9 +315,14 @@ function handleAiVillager(state, villager, events) {
   // Check if standing on or can reach an unclaimed Town site when affordable
   const canAffordTown = canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.town.cost));
 
-  // If already on a resource tile and we don't urgently need this villager to build a missing Barracks, keep harvesting!
+  // If already on a resource tile and we don't urgently need this villager to build a missing Barracks or urgent House, keep harvesting!
   const curTerrain = state.grid[villager.y][villager.x];
-  if (TERRAIN_TYPES[curTerrain].resource && !getBuildingAt(state, villager.x, villager.y) && hasBarracks) {
+  if (
+    TERRAIN_TYPES[curTerrain].resource &&
+    !getBuildingAt(state, villager.x, villager.y) &&
+    hasBarracks &&
+    !(needsHousingUrgently && desiredBuild === 'house')
+  ) {
     waitUnit(state, villager.id);
     return;
   }
@@ -297,7 +359,11 @@ function handleAiVillager(state, villager, events) {
       score += 100;
     } else if (desiredBuild && t === 'prairie') {
       const dHq = Math.abs(tx - myHq.x) + Math.abs(ty - myHq.y);
-      if (dHq >= 2 && dHq <= 5) score += 75 - dHq * 3;
+      if (desiredBuild === 'house') {
+        score += 92 - Math.min(8, dHq) * 2;
+      } else if (dHq >= 2 && dHq <= 5) {
+        score += 75 - dHq * 3;
+      }
     }
 
     if (TERRAIN_TYPES[t].resource) {
@@ -340,8 +406,11 @@ function handleAiVillager(state, villager, events) {
 }
 
 function spawnAiUnits(state, team) {
+  const pop = getPopulationStatus(state, team);
+  if (pop.atCap) return;
+
   const myUnits = state.units.filter(u => u.team === team);
-  const villagerCount = myUnits.filter(u => u.type === 'villager').length;
+  let villagerCount = myUnits.filter(u => u.type === 'villager').length;
   const prodBuildings = state.buildings.filter(
     b => b.team === team && !b.underConstruction && !b.acted && BUILDING_TYPES[b.type].spawns.length > 0
   );
@@ -354,18 +423,19 @@ function spawnAiUnits(state, team) {
   });
 
   for (const b of prodBuildings) {
+    if (getPopulationStatus(state, team).atCap) break;
     if (getUnitAt(state, b.x, b.y)) continue;
 
     const maxVillagers = state.size >= 32 ? 9 : state.size >= 24 ? 7 : 5;
     if (b.type === 'hq' || b.type === 'town') {
       if (villagerCount < maxVillagers) {
-        spawnUnit(state, team, b.x, b.y, 'villager');
+        const res = spawnUnit(state, team, b.x, b.y, 'villager');
+        if (res.ok) villagerCount++;
       }
     } else if (b.type === 'barracks') {
       const choices = ['knight', 'archer', 'spearman'];
       for (const c of choices) {
         if (canAfford(state, team, getEffectiveCost(state, team, UNIT_TYPES[c].cost))) {
-          // Mix archers and spearmen alongside knights
           if (c === 'knight' && Math.random() < 0.35) continue;
           spawnUnit(state, team, b.x, b.y, c);
           break;

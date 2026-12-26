@@ -82,6 +82,8 @@ export class BattlefieldRenderer {
       for (const bt of bTypes) {
         manifest[`bldg_${f.id}_${bt}`] = `building_${p}_${bt}.png`;
       }
+      manifest[`bldg_${f.id}_house_1`] = `building_${p}_house_1.png`;
+      manifest[`bldg_${f.id}_house_2`] = `building_${p}_house_2.png`;
       for (const ut of uTypes) {
         manifest[`unit_${f.id}_${ut}`] = `unit_${p}_${ut}.png`;
       }
@@ -594,9 +596,15 @@ export class BattlefieldRenderer {
         ctx.stroke();
         ctx.restore();
       } else {
-        const bKey = b.underConstruction ? 'under_construction' : `bldg_${b.faction}_${b.type}`;
+        const houseVar = b.variant === 2 ? 2 : 1;
+        const bKey = b.underConstruction
+          ? 'under_construction'
+          : b.type === 'house'
+          ? `bldg_${b.faction}_house_${houseVar}`
+          : `bldg_${b.faction}_${b.type}`;
         const rawImg = this.images[bKey];
-        const bExhausted = b.team === 1 && state.activeTeam === 1 && b.acted && !b.underConstruction && !tf;
+        const bCanAct = BUILDING_TYPES[b.type].spawns.length > 0 || b.type === 'tower';
+        const bExhausted = bCanAct && b.team === 1 && state.activeTeam === 1 && b.acted && !b.underConstruction && !tf;
         const bImg = bExhausted ? this.getGrayscaleSprite(bKey, rawImg) : rawImg;
 
         if (bImg && (bImg instanceof HTMLCanvasElement || (bImg.complete && bImg.naturalWidth > 0))) {

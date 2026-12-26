@@ -281,8 +281,9 @@ export const BUILDING_TYPES = {
     vision: 3,
     spawns: ['villager'],
     heals: 2,
+    popBonus: 5,
     demolishable: false,
-    desc: 'Spawns Villagers & heals +2 HP/turn. Losing HQ loses the battle.'
+    desc: 'Provides +5 Pop Cap, spawns Villagers & heals +2 HP/turn. Losing HQ loses the battle.'
   },
   town: {
     id: 'town',
@@ -294,9 +295,23 @@ export const BUILDING_TYPES = {
     vision: 3,
     spawns: ['villager'],
     heals: 2,
+    popBonus: 3,
     requiresTownSite: true,
     demolishable: true,
-    desc: 'Built on unoccupied Town sites. Spawns Villagers & heals +2 HP/turn.'
+    desc: 'Built on unoccupied Town sites. Provides +3 Pop Cap, spawns Villagers & heals +2 HP/turn.'
+  },
+  house: {
+    id: 'house',
+    name: 'House',
+    cost: { wood: 2, coin: 1 },
+    hp: 12,
+    armor: 2,
+    stars: 2,
+    vision: 2,
+    spawns: [],
+    popBonus: 5,
+    demolishable: true,
+    desc: 'Built by a Villager on Plains. Provides +5 Population Cap; spawns nothing.'
   },
   barracks: {
     id: 'barracks',

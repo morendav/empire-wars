@@ -35,6 +35,12 @@
               <span id="resCoin">4</span>
               <span id="incCoin" class="res-income">(+0/t)</span>
             </div>
+            <div id="popChip" class="res-chip pop-chip" title="Population / Housing Capacity — HQ (+5), Town (+3), House (+5)">
+              <svg class="pop-chip-icon" viewBox="0 0 24 24" aria-hidden="true">
+                <path fill="currentColor" d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm8 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 2c-3.87 0-7 1.98-7 4.5V20h14v-1.5c0-2.52-3.13-4.5-7-4.5Zm8 1c-.68 0-1.33.08-1.93.22 1.21.92 1.93 2.1 1.93 3.43V20h5v-1.35C22 16.58 19.65 15 17 15Z"/>
+              </svg>
+              <span id="resPop">2 / 5</span>
+            </div>
           </div>
         </div>
       </div>
@@ -85,6 +91,18 @@
           <div id="moveConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Unit Move">
             <button id="confirmMoveBtn" type="button" class="btn btn-emerald" style="padding:5px 11px;font-size:0.78rem;">✓ Move</button>
             <button id="cancelMoveBtn" type="button" class="btn btn-danger" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
+          </div>
+
+          <!-- Floating Mandatory-Sacrifice Pop-Up (shown on unit tap when 1-turn over-cap grace expired) -->
+          <div id="sacrificeConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Unit Sacrifice">
+            <button id="confirmMapSacrificeBtn" type="button" class="btn btn-danger-solid" style="padding:5px 11px;font-size:0.78rem;">🔥 Sacrifice</button>
+            <button id="cancelMapSacrificeBtn" type="button" class="btn" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
+          </div>
+
+          <!-- Bottom-of-Map Over-Capacity 1-Turn Grace / Mandatory Sacrifice Warning Bar -->
+          <div id="popCapBanner" class="pop-cap-banner" role="status" aria-live="polite">
+            <span id="popCapBannerIcon" class="pop-cap-banner-icon">⚠️</span>
+            <span id="popCapBannerText" class="pop-cap-banner-text">Population Over Capacity — Build Houses or Towns!</span>
           </div>
         </div>
       </section>

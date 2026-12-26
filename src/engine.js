@@ -109,6 +109,9 @@ function createPlayerState(team, faction) {
     powerCooldown: 0,
     meleeBoostActive: false,
     costDiscountActive: false,
+    houseVariantSeq: 0,
+    overCapGrace: false,
+    mustSacrifice: false,
     marketPressure: { sellMeat: 0, sellWood: 0, buyMeat: 0, buyWood: 0 }
   };
 }
@@ -151,6 +154,88 @@ function spendResources(state, team, cost) {
   for (const [k, v] of Object.entries(cost)) {
     res[k] = (res[k] || 0) - v;
   }
+}
+
+/**
+ * Population Capacity, 1-Turn Over-Cap Grace Flag & Unit Sacrificing (REQ-015, DEC-020, CRIT-017)
+ */
+export function getPopulationCap(state, team) {
+  let cap = 0;
+  for (const b of state.buildings) {
+    if (b.team === team && !b.underConstruction) {
+      cap += BUILDING_TYPES[b.type]?.popBonus || 0;
+    }
+  }
+  return cap;
+}
+
+export function getPopulationStatus(state, team) {
+  const current = countTeamUnits(state, team);
+  const cap = getPopulationCap(state, team);
+  const overCap = current > cap;
+  const p = state.players[team];
+  if (!overCap && p) {
+    p.overCapGrace = false;
+    p.mustSacrifice = false;
+  }
+  return {
+    current,
+    cap,
+    deficit: Math.max(0, current - cap),
+    overCap,
+    atCap: current >= cap,
+    overCapGrace: Boolean(p && p.overCapGrace && overCap),
+    mustSacrifice: Boolean(p && p.mustSacrifice && overCap)
+  };
+}
+
+export function isMandatorySacrificeActive(state, team) {
+  return getPopulationStatus(state, team).mustSacrifice;
+}
+
+export function canEndTurn(state, team = state.activeTeam) {
+  if (isMandatorySacrificeActive(state, team)) {
+    const s = getPopulationStatus(state, team);
+    return {
+      ok: false,
+      reason: `Over Population Cap (${s.current}/${s.cap}) — Sacrifice ${s.deficit} unit${s.deficit === 1 ? '' : 's'} first.`
+    };
+  }
+  return { ok: true };
+}
+
+export function sacrificeUnit(state, team, unitId) {
+  if (state.winner) return { ok: false, reason: 'Match has already ended.' };
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  const unit = getUnitById(state, unitId);
+  if (!unit || unit.team !== team) {
+    return { ok: false, reason: 'No owned unit found.' };
+  }
+
+  const cargoCount = Array.isArray(unit.cargo) ? unit.cargo.length : 0;
+  const popFreed = 1 + cargoCount;
+
+  // If sacrificing a Villager currently constructing a building site, cancel the unfinished scaffolding
+  let cancelledConstruction = null;
+  if (unit.type === 'villager') {
+    const bHere = getBuildingAt(state, unit.x, unit.y);
+    if (bHere && bHere.team === team && bHere.underConstruction) {
+      cancelledConstruction = bHere;
+      state.buildings = state.buildings.filter(b => b.id !== bHere.id);
+    }
+  }
+
+  state.units = state.units.filter(u => u.id !== unit.id);
+  const popStatus = getPopulationStatus(state, team);
+  checkWinCondition(state);
+  return {
+    ok: true,
+    sacrificed: unit,
+    popFreed,
+    cargoCount,
+    cancelledConstruction,
+    popStatus
+  };
 }
 
 /**
@@ -228,7 +313,9 @@ export function getReachableTiles(state, unitId) {
   const dist = new Map();
   const parent = new Map();
   const stoppable = new Set();
-  if (!unit || unit.acted || unit.moved) return { dist, parent, stoppable };
+  if (!unit || unit.acted || unit.moved || isMandatorySacrificeActive(state, unit.team)) {
+    return { dist, parent, stoppable };
+  }
 
   const uDef = UNIT_TYPES[unit.type];
   const { visibleUnits } = computeVisibility(state, unit.team);
@@ -300,6 +387,9 @@ export function moveUnit(state, unitId, toX, toY) {
   if (!unit || unit.team !== state.activeTeam || unit.acted || unit.moved) {
     return { ok: false, reason: 'Unit cannot move.' };
   }
+  if (isMandatorySacrificeActive(state, unit.team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
 
   const { parent, stoppable } = getReachableTiles(state, unitId);
   const destKey = `${toX},${toY}`;
@@ -353,6 +443,7 @@ export function moveUnit(state, unitId, toX, toY) {
 export function waitUnit(state, unitId) {
   const unit = getUnitById(state, unitId);
   if (!unit || unit.team !== state.activeTeam) return false;
+  if (isMandatorySacrificeActive(state, unit.team)) return false;
   unit.moved = true;
   unit.acted = true;
   return true;
@@ -361,6 +452,7 @@ export function waitUnit(state, unitId) {
 export function getWagonDropTiles(state, wagonId) {
   const wagon = getUnitById(state, wagonId);
   if (!wagon || wagon.type !== 'wagon' || wagon.cargo.length === 0) return [];
+  if (isMandatorySacrificeActive(state, wagon.team)) return [];
   const tiles = [];
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
     const nx = wagon.x + dx;
@@ -378,6 +470,9 @@ export function unloadWagon(state, wagonId, cargoIndex, dropX, dropY) {
   const wagon = getUnitById(state, wagonId);
   if (!wagon || wagon.team !== state.activeTeam || wagon.type !== 'wagon') {
     return { ok: false, reason: 'Invalid wagon.' };
+  }
+  if (isMandatorySacrificeActive(state, wagon.team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
   }
   if (cargoIndex < 0 || cargoIndex >= wagon.cargo.length) {
     return { ok: false, reason: 'No passenger in slot.' };
@@ -401,6 +496,7 @@ export function unloadWagon(state, wagonId, cargoIndex, dropX, dropY) {
  * Combat Targeting, Preview & Execution (REQ-008, REQ-013, Section 9.1)
  */
 export function getAttackTargets(state, attackerId, isTower = false) {
+  if (isMandatorySacrificeActive(state, state.activeTeam)) return [];
   let team, ax, ay, minR, maxR;
   if (isTower) {
     const tower = getBuildingById(state, attackerId);
@@ -654,30 +750,38 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
     }
   }
 
+  // Clear over-cap grace immediately if unit casualties brought either team back within capacity
+  getPopulationStatus(state, 1);
+  getPopulationStatus(state, 2);
+
   checkWinCondition(state);
   return { ok: true, combatResult: result };
 }
 
 /**
- * Villager Construction, Walls, Self-Demolition & Spawning (REQ-003, REQ-005, REQ-012)
+ * Villager Construction, Walls, Self-Demolition & Spawning (REQ-003, REQ-005, REQ-012, REQ-015)
  */
 export function getBuildableByVillager(state, villagerId) {
   const v = getUnitById(state, villagerId);
   if (!v || v.type !== 'villager' || v.acted || v.team !== state.activeTeam) return [];
+  if (isMandatorySacrificeActive(state, v.team)) return [];
   if (getBuildingAt(state, v.x, v.y)) return [];
 
   const terrain = state.grid[v.y][v.x];
   if (terrain === 'town_site') return ['town'];
-  if (terrain === 'prairie') return ['barracks', 'stables', 'workshop', 'tower'];
+  if (terrain === 'prairie') return ['house', 'barracks', 'stables', 'workshop', 'tower'];
   return [];
 }
 
 export function startVillagerBuild(state, villagerId, buildingType) {
+  const v = getUnitById(state, villagerId);
+  if (v && isMandatorySacrificeActive(state, v.team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   const allowed = getBuildableByVillager(state, villagerId);
   if (!allowed.includes(buildingType)) {
     return { ok: false, reason: 'Cannot build that structure on this square.' };
   }
-  const v = getUnitById(state, villagerId);
   const bDef = BUILDING_TYPES[buildingType];
   const cost = getEffectiveCost(state, v.team, bDef.cost);
   if (!canAfford(state, v.team, cost)) {
@@ -685,6 +789,14 @@ export function startVillagerBuild(state, villagerId, buildingType) {
   }
 
   spendResources(state, v.team, cost);
+
+  let variant;
+  if (buildingType === 'house') {
+    const p = state.players[v.team];
+    p.houseVariantSeq = (p.houseVariantSeq || 0) + 1;
+    variant = ((p.houseVariantSeq - 1) % 2) + 1;
+  }
+
   const site = {
     id: state.nextId++,
     x: v.x,
@@ -698,7 +810,8 @@ export function startVillagerBuild(state, villagerId, buildingType) {
     underConstruction: true,
     turnsLeft: 1,
     builderId: v.id,
-    shapeIndex: 0
+    shapeIndex: 0,
+    ...(variant ? { variant } : {})
   };
   state.buildings.push(site);
   v.moved = true;
@@ -707,6 +820,7 @@ export function startVillagerBuild(state, villagerId, buildingType) {
 }
 
 export function canPlaceWallAt(state, team, x, y) {
+  if (isMandatorySacrificeActive(state, team)) return false;
   if (x < 0 || x >= state.size || y < 0 || y >= state.size) return false;
   if (getBuildingAt(state, x, y) || getUnitAt(state, x, y)) return false;
 
@@ -729,6 +843,9 @@ export function canPlaceWallAt(state, team, x, y) {
 
 export function placeWall(state, team, x, y) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   if (!canPlaceWallAt(state, team, x, y)) {
     return { ok: false, reason: 'Walls cannot be built on Water, Mountains, or Town sites.' };
   }
@@ -831,6 +948,9 @@ export function getGateConversionInfo(state, x, y, team) {
 
 export function convertWallToGate(state, team, x, y) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   const info = getGateConversionInfo(state, x, y, team);
   if (!info.canConvert) {
     return { ok: false, reason: info.reason };
@@ -845,6 +965,9 @@ export function convertWallToGate(state, team, x, y) {
 
 export function convertGateToWall(state, team, x, y) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   const b = getBuildingAt(state, x, y);
   if (!b || b.type !== 'gate' || b.team !== team) {
     return { ok: false, reason: 'No owned Wall Gate here.' };
@@ -882,16 +1005,29 @@ export function flipGateOrientation(state, team, x, y) {
 
 export function demolishBuilding(state, team, x, y) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   const b = getBuildingAt(state, x, y);
   if (!b || b.team !== team) return { ok: false, reason: 'No owned building here.' };
   if (b.type === 'hq') return { ok: false, reason: 'Cannot demolish your Headquarters.' };
 
   state.buildings = state.buildings.filter(item => item.id !== b.id);
-  return { ok: true, demolished: b };
+
+  // If self-demolishing a House or Town pushes active player over cap, begin their 1-turn grace period
+  const pop = getPopulationStatus(state, team);
+  if (pop.overCap && !state.players[team].overCapGrace && !state.players[team].mustSacrifice) {
+    state.players[team].overCapGrace = true;
+  }
+
+  return { ok: true, demolished: b, popStatus: getPopulationStatus(state, team) };
 }
 
 export function spawnUnit(state, team, buildingX, buildingY, unitType) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   const b = getBuildingAt(state, buildingX, buildingY);
   if (!b || b.team !== team || b.underConstruction || b.acted) {
     return { ok: false, reason: 'Building unavailable this turn.' };
@@ -902,6 +1038,14 @@ export function spawnUnit(state, team, buildingX, buildingY, unitType) {
   }
   if (getUnitAt(state, buildingX, buildingY)) {
     return { ok: false, reason: 'Building tile is occupied.' };
+  }
+
+  const pop = getPopulationStatus(state, team);
+  if (pop.current >= pop.cap) {
+    return {
+      ok: false,
+      reason: `Population cap reached (${pop.current}/${pop.cap}). Build a House or Town.`
+    };
   }
 
   const uDef = UNIT_TYPES[unitType];
@@ -957,6 +1101,9 @@ export function getMarketRates(state, team) {
 
 export function executeMarketTrade(state, team, tradeKey) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   const rates = getMarketRates(state, team);
   const offer = rates[tradeKey];
   if (!offer) return { ok: false, reason: 'Unknown trade.' };
@@ -991,6 +1138,9 @@ export function executeMarketTrade(state, team, tradeKey) {
  */
 export function activateCommanderPower(state, team) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
   const p = state.players[team];
   if (p.powerCooldown > 0) {
     return { ok: false, reason: `Power on cooldown (${p.powerCooldown} turns left).` };
@@ -1020,7 +1170,7 @@ export function activateCommanderPower(state, team) {
 }
 
 /**
- * Income Forecast, Turn Progression & Win Condition (REQ-002, REQ-010)
+ * Income Forecast, Turn Progression & Win Condition (REQ-002, REQ-010, REQ-015)
  */
 export function getProjectedIncome(state, team) {
   const income = { meat: 0, wood: 0, coin: 0 };
@@ -1035,6 +1185,7 @@ export function getProjectedIncome(state, team) {
 
 export function endTurn(state) {
   if (state.winner) return state;
+  if (!canEndTurn(state, state.activeTeam).ok) return state;
 
   const prevPlayer = state.players[state.activeTeam];
   prevPlayer.meleeBoostActive = false;
@@ -1100,6 +1251,31 @@ export function endTurn(state) {
         state.turnEvents.push({ type: 'harvest', x: u.x, y: u.y, resource: res, amount: 1 });
       }
     }
+  }
+
+  // 5. Evaluate 1-Turn Over-Capacity Grace Flag AFTER new Houses/Towns completed (DEC-020)
+  const curPop = countTeamUnits(state, nextTeam);
+  const curCap = getPopulationCap(state, nextTeam);
+  if (curPop <= curCap) {
+    nextPlayer.overCapGrace = false;
+    nextPlayer.mustSacrifice = false;
+  } else if (!nextPlayer.overCapGrace) {
+    nextPlayer.overCapGrace = true;
+    nextPlayer.mustSacrifice = false;
+    state.turnEvents.push({
+      type: 'over_cap_grace',
+      current: curPop,
+      cap: curCap,
+      deficit: curPop - curCap
+    });
+  } else {
+    nextPlayer.mustSacrifice = true;
+    state.turnEvents.push({
+      type: 'must_sacrifice',
+      current: curPop,
+      cap: curCap,
+      deficit: curPop - curCap
+    });
   }
 
   checkWinCondition(state);
@@ -1349,6 +1525,9 @@ export function deserializeGameState(snapshot) {
         powerCooldown: Number(snapshot.players[1].powerCooldown) || 0,
         meleeBoostActive: Boolean(snapshot.players[1].meleeBoostActive),
         costDiscountActive: Boolean(snapshot.players[1].costDiscountActive),
+        houseVariantSeq: Number(snapshot.players[1].houseVariantSeq) || 0,
+        overCapGrace: Boolean(snapshot.players[1].overCapGrace),
+        mustSacrifice: Boolean(snapshot.players[1].mustSacrifice),
         marketPressure: {
           sellMeat: 0,
           sellWood: 0,
@@ -1364,6 +1543,9 @@ export function deserializeGameState(snapshot) {
         powerCooldown: Number(snapshot.players[2].powerCooldown) || 0,
         meleeBoostActive: Boolean(snapshot.players[2].meleeBoostActive),
         costDiscountActive: Boolean(snapshot.players[2].costDiscountActive),
+        houseVariantSeq: Number(snapshot.players[2].houseVariantSeq) || 0,
+        overCapGrace: Boolean(snapshot.players[2].overCapGrace),
+        mustSacrifice: Boolean(snapshot.players[2].mustSacrifice),
         marketPressure: {
           sellMeat: 0,
           sellWood: 0,

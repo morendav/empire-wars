@@ -49,6 +49,10 @@ import {
   describeUnitActivity,
   serializeGameState,
   deserializeGameState,
+  getPopulationStatus,
+  isMandatorySacrificeActive,
+  canEndTurn,
+  sacrificeUnit,
   endTurn
 } from './engine.js';
 import { runAiTurn } from './ai.js';
@@ -59,6 +63,9 @@ const canvas = document.getElementById('battleCanvas');
 const movePopupEl = document.getElementById('moveConfirmPopup');
 const confirmMoveBtn = document.getElementById('confirmMoveBtn');
 const cancelMoveBtn = document.getElementById('cancelMoveBtn');
+const sacrificePopupEl = document.getElementById('sacrificeConfirmPopup');
+const confirmMapSacrificeBtn = document.getElementById('confirmMapSacrificeBtn');
+const cancelMapSacrificeBtn = document.getElementById('cancelMapSacrificeBtn');
 const zoomReadoutEl = document.getElementById('zoomReadout');
 
 const vfx = new VfxManager();
@@ -83,7 +90,9 @@ const uiState = {
   wallBuildMode: false,
   wallValidTiles: null,
   pendingUnloadIdx: null,
-  wagonDropTiles: []
+  wagonDropTiles: [],
+  confirmingSacrificeUnitId: null,
+  mapSacrificeUnitId: null
 };
 
 const logs = [];
@@ -149,29 +158,47 @@ function updateZoomReadout() {
   }
 }
 
-function syncMovePopupPosition() {
-  if (!movePopupEl) return;
-  if (!state || !uiState.pendingMove) {
-    movePopupEl.classList.remove('open');
-    return;
-  }
-  const pm = uiState.pendingMove;
-  const pos = renderer.gridToCanvasCss(pm.toX, pm.toY);
+function positionFloatingTilePopup(popupEl, gx, gy, halfPopupW = 88) {
+  if (!popupEl || !state) return;
+  const pos = renderer.gridToCanvasCss(gx, gy);
   if (pos.canvasWidth <= 0 || pos.canvasHeight <= 0) return;
 
-  const halfPopupW = 84;
   const clampedX = Math.min(
     Math.max(halfPopupW, pos.x),
     Math.max(halfPopupW, pos.canvasWidth - halfPopupW)
   );
   let anchorY = pos.y - pos.tileCss * 0.55;
   if (anchorY < 48) {
-    // Flip below target square if near the top edge of the viewport
-    anchorY = Math.min(pos.canvasHeight - 6, pos.y + pos.tileCss * 0.55 + 42);
+    anchorY = Math.min(pos.canvasHeight - 54, pos.y + pos.tileCss * 0.55 + 42);
   }
-  movePopupEl.style.left = `${Math.round(clampedX)}px`;
-  movePopupEl.style.top = `${Math.round(anchorY)}px`;
-  movePopupEl.classList.add('open');
+  popupEl.style.left = `${Math.round(clampedX)}px`;
+  popupEl.style.top = `${Math.round(anchorY)}px`;
+  popupEl.classList.add('open');
+}
+
+function syncSacrificePopupPosition() {
+  if (!sacrificePopupEl) return;
+  if (!state || !uiState.mapSacrificeUnitId || !isMandatorySacrificeActive(state, 1)) {
+    sacrificePopupEl.classList.remove('open');
+    return;
+  }
+  const u = getUnitById(state, uiState.mapSacrificeUnitId);
+  if (!u || u.team !== 1) {
+    sacrificePopupEl.classList.remove('open');
+    return;
+  }
+  positionFloatingTilePopup(sacrificePopupEl, u.x, u.y, 92);
+}
+
+function syncMovePopupPosition() {
+  syncSacrificePopupPosition();
+  if (!movePopupEl) return;
+  if (!state || !uiState.pendingMove) {
+    movePopupEl.classList.remove('open');
+    return;
+  }
+  const pm = uiState.pendingMove;
+  positionFloatingTilePopup(movePopupEl, pm.toX, pm.toY, 84);
 }
 
 function clearSelectionModes() {
@@ -183,7 +210,28 @@ function clearSelectionModes() {
   uiState.hoverForecast = null;
   uiState.pendingUnloadIdx = null;
   uiState.wagonDropTiles = [];
+  uiState.confirmingSacrificeUnitId = null;
+  uiState.mapSacrificeUnitId = null;
   syncMovePopupPosition();
+}
+
+function performPlayerSacrifice(unitId) {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const res = sacrificeUnit(state, 1, unitId);
+  if (!res.ok) {
+    if (res.reason) addLog(res.reason);
+    return;
+  }
+  const u = res.sacrificed;
+  vfx.spawnBurst(u.x, u.y, 'dust');
+  vfx.addFloatingText(u.x, u.y, `-${res.popFreed} POP`, '#f87171', 1.0);
+  const cargoNote = res.cargoCount > 0 ? ` (+${res.cargoCount} aboard)` : '';
+  addLog(
+    `Sacrificed ${UNIT_TYPES[u.type].name}${cargoNote} at [${u.x}, ${u.y}] (Pop ${res.popStatus.current}/${res.popStatus.cap}).`
+  );
+  clearSelectionModes();
+  checkAndShowVictory();
+  selectTile(u.x, u.y, { activateEntity: false });
 }
 
 function computeAllValidWallTiles() {
@@ -201,6 +249,23 @@ function selectTile(x, y, { activateEntity = true } = {}) {
   clearSelectionModes();
 
   if (state.activeTeam !== 1 || state.winner || aiPlaybackRunning) {
+    refreshHud();
+    return;
+  }
+
+  // During Mandatory Start-of-Turn Sacrifice, pause wall mode & movement and pop floating Sacrifice pill on tapped owned unit
+  if (isMandatorySacrificeActive(state, 1)) {
+    uiState.wallBuildMode = false;
+    uiState.wallValidTiles = null;
+    if (activateEntity) {
+      const unit = getUnitAt(state, x, y);
+      if (unit && unit.team === 1) {
+        uiState.selectedUnitId = unit.id;
+        uiState.mapSacrificeUnitId = unit.id;
+        uiState.confirmingSacrificeUnitId = unit.id;
+        syncSacrificePopupPosition();
+      }
+    }
     refreshHud();
     return;
   }
@@ -320,7 +385,7 @@ async function executeConfirmedMove(movingId, toX, toY) {
   selectTile(toX, toY);
 }
 
-// Move / Cancel Confirmation Pop-Up Handlers
+// Move / Cancel & Floating Mandatory-Sacrifice Pop-Up Handlers
 confirmMoveBtn.addEventListener('click', async e => {
   e.stopPropagation();
   if (!uiState.pendingMove) return;
@@ -333,6 +398,18 @@ confirmMoveBtn.addEventListener('click', async e => {
 cancelMoveBtn.addEventListener('click', e => {
   e.stopPropagation();
   // Cancelling a pending move unselects the unit completely per user request
+  clearSelectionModes();
+  refreshHud();
+});
+
+confirmMapSacrificeBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!uiState.mapSacrificeUnitId) return;
+  performPlayerSacrifice(uiState.mapSacrificeUnitId);
+});
+
+cancelMapSacrificeBtn?.addEventListener('click', e => {
+  e.stopPropagation();
   clearSelectionModes();
   refreshHud();
 });
@@ -667,14 +744,15 @@ function refreshHud() {
   const p1 = state.players[1];
   const fac = FACTIONS[p1.faction];
   const income = getProjectedIncome(state, 1);
+  const pop = getPopulationStatus(state, 1);
 
   document.getElementById('hudCommanderPortrait').src = `./assets/sprites/${fac.portrait}`;
   document.getElementById('hudDayBadge').textContent = `DAY ${state.day}`;
 
   const turnPill = document.getElementById('hudTurnPill');
   if (state.activeTeam === 1 && !aiPlaybackRunning) {
-    turnPill.textContent = `${fac.name} · Your Turn`;
-    turnPill.classList.remove('ai-turn');
+    turnPill.textContent = pop.mustSacrifice ? `${fac.name} · Sacrifice Required` : `${fac.name} · Your Turn`;
+    turnPill.classList.toggle('ai-turn', pop.mustSacrifice);
   } else {
     turnPill.textContent = `${FACTIONS[state.players[2].faction].name} · AI Turn`;
     turnPill.classList.add('ai-turn');
@@ -687,13 +765,45 @@ function refreshHud() {
   document.getElementById('incWood').textContent = `(+${income.wood}/t)`;
   document.getElementById('incCoin').textContent = `(+${income.coin}/t)`;
 
-  // Next Idle Unit Button
+  const resPopEl = document.getElementById('resPop');
+  const popChipEl = document.getElementById('popChip');
+  if (resPopEl) resPopEl.textContent = `${pop.current} / ${pop.cap}`;
+  if (popChipEl) {
+    popChipEl.classList.toggle('at-cap', pop.atCap && !pop.overCap);
+    popChipEl.classList.toggle('over-cap', pop.overCap);
+  }
+
+  // Bottom-of-Map Over-Capacity 1-Turn Grace / Mandatory Sacrifice Banner
+  const popBannerEl = document.getElementById('popCapBanner');
+  const popBannerIconEl = document.getElementById('popCapBannerIcon');
+  const popBannerTextEl = document.getElementById('popCapBannerText');
+  if (popBannerEl && popBannerIconEl && popBannerTextEl) {
+    if (!state.winner && pop.mustSacrifice) {
+      popBannerEl.className = 'pop-cap-banner open mandatory';
+      popBannerIconEl.textContent = '🔥';
+      popBannerTextEl.textContent = `Over Capacity (${pop.current} / ${pop.cap}) — Tap units to Sacrifice ${pop.deficit} to begin your turn!`;
+    } else if (!state.winner && pop.overCap) {
+      popBannerEl.className = 'pop-cap-banner open grace';
+      popBannerIconEl.textContent = '⚠️';
+      popBannerTextEl.textContent = `Population Over Capacity (${pop.current} / ${pop.cap}) — 1 Turn Grace: Build Houses (+5) or Towns (+3)!`;
+    } else {
+      popBannerEl.className = 'pop-cap-banner';
+    }
+  }
+
   const myTurn = state.activeTeam === 1 && !aiPlaybackRunning && !state.winner;
+  const mustSac = myTurn && pop.mustSacrifice;
+
+  if (mustSac) {
+    document.getElementById('marketDrawer')?.classList.remove('open');
+  }
+
+  // Next Idle Unit Button
   const availUnits = getAvailablePlayerUnits();
   const nextUnitBtn = document.getElementById('nextUnitBtn');
   if (nextUnitBtn) {
     nextUnitBtn.textContent = `Next Unit (${availUnits.length})`;
-    nextUnitBtn.disabled = !myTurn || availUnits.length === 0;
+    nextUnitBtn.disabled = !myTurn || mustSac || availUnits.length === 0;
   }
 
   // Commander Power Button
@@ -703,7 +813,7 @@ function refreshHud() {
     powerBtn.disabled = true;
   } else if (p1.powerCooldown === 0) {
     powerBtn.textContent = `⚡ ${fac.powerName} (Ready)`;
-    powerBtn.disabled = !myTurn;
+    powerBtn.disabled = !myTurn || mustSac;
   } else {
     powerBtn.textContent = `${fac.powerName} (${p1.powerCooldown}t)`;
     powerBtn.disabled = true;
@@ -717,12 +827,15 @@ function refreshHud() {
     ? 'Cancel Wall Mode'
     : `Build Wall (${wallCost.wood}🪵 ${wallCost.coin}🪙)`;
   wallBtn.classList.toggle('btn-active-mode', uiState.wallBuildMode);
-  wallBtn.disabled = !myTurn;
+  wallBtn.disabled = !myTurn || mustSac;
 
-  document.getElementById('marketBtn').disabled = !myTurn;
-  document.getElementById('endTurnBtn').disabled = !myTurn;
+  document.getElementById('marketBtn').disabled = !myTurn || mustSac;
 
-  renderMarketButtons(myTurn);
+  const endTurnBtn = document.getElementById('endTurnBtn');
+  endTurnBtn.textContent = mustSac ? `Sacrifice ${pop.deficit} to Act` : 'End Turn';
+  endTurnBtn.disabled = !myTurn || !canEndTurn(state, 1).ok;
+
+  renderMarketButtons(myTurn && !mustSac);
   renderTerrainInspector();
   renderSelectionInspector(myTurn);
 }
@@ -796,6 +909,8 @@ function renderSelectionInspector(myTurn) {
   const unit = getUnitAt(state, x, y);
   const visUnit = unit && (unit.team === 1 || visibleUnits.has(unit.id)) ? unit : null;
   const bldg = getBuildingAt(state, x, y);
+  const pop = getPopulationStatus(state, 1);
+  const mustSac = myTurn && pop.mustSacrifice;
 
   const titleEl = document.getElementById('selectionPanelTitle');
   const ownerEl = document.getElementById('selectionOwnerBadge');
@@ -804,6 +919,10 @@ function renderSelectionInspector(myTurn) {
   if (!visUnit && !bldg) {
     titleEl.textContent = 'Empty Square';
     ownerEl.textContent = '';
+    if (mustSac) {
+      box.textContent = `Over Population Capacity (${pop.current}/${pop.cap}) — Tap one of your units on the map to Sacrifice ${pop.deficit} unit${pop.deficit === 1 ? '' : 's'} first.`;
+      return;
+    }
     if (myTurn && canPlaceWallAt(state, 1, x, y)) {
       const wc = getEffectiveCost(state, 1, BUILDING_TYPES.wall.cost);
       const ok = canAfford(state, 1, wc);
@@ -862,7 +981,9 @@ function renderSelectionInspector(myTurn) {
 
     let turnStateBadgeHtml = '';
     if (visUnit.team === 1) {
-      if (visUnit.acted) {
+      if (mustSac) {
+        turnStateBadgeHtml = `<span class="turn-state-badge exhausted" style="color:#fecaca;border-color:#f87171;">🔥 Actions Paused — Sacrifice ${pop.deficit} Surplus Unit${pop.deficit === 1 ? '' : 's'}</span>`;
+      } else if (visUnit.acted) {
         turnStateBadgeHtml = `<span class="turn-state-badge exhausted">✓ Action Exhausted This Turn</span>`;
       } else if (visUnit.moved) {
         turnStateBadgeHtml = `<span class="turn-state-badge ready">● Moved — Can Still Act or Wait</span>`;
@@ -874,24 +995,35 @@ function renderSelectionInspector(myTurn) {
     }
 
     let unitActionsHtml = '';
-    if (myTurn && visUnit.team === 1 && !visUnit.acted) {
+    if (myTurn && !mustSac && visUnit.team === 1 && !visUnit.acted) {
       // Villager construction buttons
       const buildOptions = getBuildableByVillager(state, visUnit.id);
       if (buildOptions.length > 0) {
         const discount = state.players[1].costDiscountActive;
+        const nextHouseVar = ((state.players[1].houseVariantSeq || 0) % 2) + 1;
         unitActionsHtml += `<div class="action-list">` +
           buildOptions
             .map(bKey => {
               const bDef = BUILDING_TYPES[bKey];
               const cost = getEffectiveCost(state, 1, bDef.cost);
               const ok = canAfford(state, 1, cost);
+              const bSprite =
+                bKey === 'house'
+                  ? `building_${fObj.spritePrefix}_house_${nextHouseVar}.png`
+                  : `building_${fObj.spritePrefix}_${bKey}.png`;
+              const subText =
+                bKey === 'house'
+                  ? '+5 Pop Cap · 1-turn build · Plains only'
+                  : bKey === 'town'
+                  ? '+3 Pop Cap · 1-turn build · Frees Villager'
+                  : '1-turn build · Frees Villager';
               return `
                 <button class="action-item-btn" data-vbuild="${bKey}" ${!ok ? 'disabled' : ''}>
                   <span class="action-item-left">
-                    <img src="./assets/sprites/building_${fObj.spritePrefix}_${bKey}.png" alt="${bDef.name}" />
+                    <img src="./assets/sprites/${bSprite}" alt="${bDef.name}" />
                     <span>
                       <strong style="display:block;font-size:0.8rem;">Build ${bDef.name}</strong>
-                      <span style="font-size:0.7rem;color:var(--text-muted);">1-turn build · Frees Villager</span>
+                      <span style="font-size:0.7rem;color:var(--text-muted);">${subText}</span>
                     </span>
                   </span>
                   <span class="cost-tag ${discount ? 'discounted' : ''}">${cost.wood}🪵 ${cost.coin}🪙</span>
@@ -922,6 +1054,30 @@ function renderSelectionInspector(myTurn) {
         <div style="margin-top:8px;">
           <button id="waitUnitBtn" class="btn" style="width:100%;">Wait</button>
         </div>`;
+    }
+
+    // Tap-on-Unit Sacrifice Action (works on any owned unit on your turn, even exhausted units!)
+    if (myTurn && visUnit.team === 1) {
+      const cargoCount = Array.isArray(visUnit.cargo) ? visUnit.cargo.length : 0;
+      const cargoSuffix = cargoCount > 0 ? ` (+${cargoCount} Aboard)` : '';
+      if (uiState.confirmingSacrificeUnitId === visUnit.id) {
+        unitActionsHtml += `
+          <div class="sacrifice-inline-row">
+            <button id="confirmSacrificeUnitBtn" type="button" class="btn btn-danger-solid" style="flex:1;">
+              🔥 Confirm Sacrifice${cargoSuffix}?
+            </button>
+            <button id="cancelSacrificeUnitBtn" type="button" class="btn">
+              Cancel
+            </button>
+          </div>`;
+      } else {
+        unitActionsHtml += `
+          <div style="margin-top:8px;">
+            <button id="armSacrificeUnitBtn" type="button" class="btn btn-danger" style="width:100%;">
+              Sacrifice ${uDef.name}${cargoSuffix}
+            </button>
+          </div>`;
+      }
     }
 
     const matchupInfo = COMBAT_MATCHUPS[visUnit.type];
@@ -964,6 +1120,7 @@ function renderSelectionInspector(myTurn) {
     }
 
     const isOccupiedGate = bldg.type === 'gate' && Boolean(unit);
+    const houseVar = bldg.variant === 2 ? 2 : 1;
     const bSprite =
       bldg.type === 'wall'
         ? 'building_wall_straight.png'
@@ -971,6 +1128,8 @@ function renderSelectionInspector(myTurn) {
         ? (isOccupiedGate ? 'building_wall_gate_open.png' : 'building_wall_gate_closed.png')
         : bldg.underConstruction
         ? 'building_under_construction.png'
+        : bldg.type === 'house'
+        ? `building_${fObj.spritePrefix}_house_${houseVar}.png`
         : `building_${fObj.spritePrefix}_${bldg.type}.png`;
 
     let gateStatusBadgeHtml = '';
@@ -981,17 +1140,27 @@ function renderSelectionInspector(myTurn) {
         : `<span class="turn-state-badge exhausted">🔒 Gate Closed (${gOrient} · Opens for Friendly Units)</span>`;
     }
 
+    const popBonusBadgeHtml = bDef.popBonus
+      ? `<div class="stat-pills"><span class="stat-pill" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">${bldg.underConstruction ? `Grants +${bDef.popBonus} Pop Cap When Complete` : `+${bDef.popBonus} Population Cap`}</span></div>`
+      : '';
+
     let bActionsHtml = '';
-    if (myTurn && bldg.team === 1) {
+    if (myTurn && !mustSac && bldg.team === 1) {
       // Production spawns (when unoccupied and not acted)
       if (!bldg.underConstruction && !bldg.acted && bDef.spawns.length > 0 && !unit) {
         const discount = state.players[1].costDiscountActive;
+        if (pop.atCap) {
+          bActionsHtml += `
+            <div class="pop-cap-notice-card">
+              Population Full (${pop.current} / ${pop.cap}) — Build a House (+5) or Town (+3), or Sacrifice a unit to train more troops.
+            </div>`;
+        }
         bActionsHtml += `<div class="action-list">` +
           bDef.spawns
             .map(uKey => {
               const uDef = UNIT_TYPES[uKey];
               const cost = getEffectiveCost(state, 1, uDef.cost);
-              const ok = canAfford(state, 1, cost);
+              const ok = canAfford(state, 1, cost) && !pop.atCap;
               return `
                 <button class="action-item-btn" data-spawn="${uKey}" ${!ok ? 'disabled' : ''}>
                   <span class="action-item-left">
@@ -1071,6 +1240,7 @@ function renderSelectionInspector(myTurn) {
             ${gateStatusBadgeHtml}
           </div>
         </div>
+        ${popBonusBadgeHtml}
         ${bActionsHtml}
       </div>
     `);
@@ -1106,6 +1276,24 @@ function renderSelectionInspector(myTurn) {
     selectTile(x, y);
   });
 
+  document.getElementById('armSacrificeUnitBtn')?.addEventListener('click', () => {
+    if (!visUnit) return;
+    uiState.confirmingSacrificeUnitId = visUnit.id;
+    renderSelectionInspector(myTurn);
+  });
+
+  document.getElementById('confirmSacrificeUnitBtn')?.addEventListener('click', () => {
+    if (!visUnit) return;
+    performPlayerSacrifice(visUnit.id);
+  });
+
+  document.getElementById('cancelSacrificeUnitBtn')?.addEventListener('click', () => {
+    uiState.confirmingSacrificeUnitId = null;
+    uiState.mapSacrificeUnitId = null;
+    syncSacrificePopupPosition();
+    renderSelectionInspector(myTurn);
+  });
+
   box.querySelectorAll('[data-spawn]').forEach(btn => {
     btn.addEventListener('click', () => {
       const uKey = btn.dataset.spawn;
@@ -1114,6 +1302,8 @@ function renderSelectionInspector(myTurn) {
         vfx.spawnBurst(x, y, 'dust');
         addLog(`Trained ${UNIT_TYPES[uKey].name} at [${x}, ${y}].`);
         selectTile(x, y);
+      } else if (res.reason) {
+        addLog(res.reason);
       }
     });
   });
@@ -1159,6 +1349,9 @@ function renderSelectionInspector(myTurn) {
     if (res.ok) {
       vfx.spawnBurst(x, y, 'rubble');
       addLog(`Demolished ${BUILDING_TYPES[res.demolished.type].name} at [${x}, ${y}].`);
+      if (res.popStatus && res.popStatus.overCap) {
+        addLog(`⚠️ Population (${res.popStatus.current}/${res.popStatus.cap}) exceeds capacity — 1 turn to build Houses or Towns!`);
+      }
       selectTile(x, y);
     }
   });
@@ -1188,6 +1381,10 @@ function showTurnStartPopups(team) {
         vfx.spawnBurst(ev.x, ev.y, 'dust');
         addLog(`${BUILDING_TYPES[ev.buildingType].name} finished construction at [${ev.x}, ${ev.y}]! Villager is free.`);
       }
+    } else if (ev.type === 'over_cap_grace' && team === 1) {
+      addLog(`⚠️ Over Population Cap (${ev.current}/${ev.cap}) — 1 Turn Grace to build Houses or Towns!`);
+    } else if (ev.type === 'must_sacrifice' && team === 1) {
+      addLog(`🔥 Over-capacity grace expired (${ev.current}/${ev.cap})! Sacrifice ${ev.deficit} unit${ev.deficit === 1 ? '' : 's'} to begin your turn.`);
     }
   }
 }
@@ -1483,6 +1680,12 @@ document.getElementById('closeSaveModalBtn').addEventListener('click', () => {
 
 document.getElementById('endTurnBtn').addEventListener('click', async () => {
   if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
+  const endCheck = canEndTurn(state, 1);
+  if (!endCheck.ok) {
+    addLog(endCheck.reason);
+    refreshHud();
+    return;
+  }
   if (vfx.isBusy) vfx.skipActive();
 
   uiState.wallBuildMode = false;
@@ -1500,6 +1703,12 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   for (const ev of aiEvents) {
     if (ev.kind === 'power') {
       addLog(`AI activated ${ev.powerName}!`);
+    } else if (ev.kind === 'sacrifice') {
+      if (visibleTiles.has(`${ev.x},${ev.y}`)) {
+        vfx.spawnBurst(ev.x, ev.y, 'dust');
+        vfx.addFloatingText(ev.x, ev.y, '-1 POP', '#f87171', 0.9);
+      }
+      addLog(`AI sacrificed ${UNIT_TYPES[ev.unitType].name} due to housing shortage.`);
     } else if (ev.kind === 'move') {
       const last = ev.path[ev.path.length - 1];
       if (visibleTiles.has(`${last[0]},${last[1]}`)) {
