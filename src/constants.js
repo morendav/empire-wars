@@ -361,7 +361,21 @@ export const BUILDING_TYPES = {
     instant: true,
     impassable: true,
     demolishable: true,
-    desc: 'Instant barrier built in Line of Sight without a Villager. Blocks movement.'
+    desc: 'Instant barrier built in Line of Sight without a Villager. Blocks movement; straight segments can convert to Gates.'
+  },
+  gate: {
+    id: 'gate',
+    name: 'Wall Gate',
+    cost: { wood: 0, coin: 0 },
+    hp: 10,
+    armor: 4,
+    stars: 3,
+    vision: 2,
+    spawns: [],
+    instant: true,
+    impassable: false,
+    demolishable: true,
+    desc: 'Converted straight wall segment. Friendly units can traverse & hold; doors swing open when occupied or walked through.'
   }
 };
 

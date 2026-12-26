@@ -1,6 +1,12 @@
-// High-DPI Viewport Camera Renderer with Pinch-Zoom, Pan, Desaturated Exhausted Cache & Activity Badges
+// High-DPI Viewport Camera Renderer with Pinch-Zoom, Pan, Desaturated Exhausted Cache & Animated Gates
 import { FACTIONS, TERRAIN_TYPES, UNIT_TYPES, BUILDING_TYPES, WALL_SHAPES } from './constants.js';
-import { getBuildingAt, computeVisibility, buildPath, describeUnitActivity } from './engine.js';
+import {
+  computeVisibility,
+  buildPath,
+  describeUnitActivity,
+  getWallConnectionMask,
+  getGateOrientation
+} from './engine.js';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -33,6 +39,8 @@ export class BattlefieldRenderer {
     this.vfx = vfx;
     this.images = {};
     this.grayCache = {};
+    this.gateAnim = {}; // buildingId -> openProgress [0..1]
+    this.lastRenderTs = performance.now();
     this.tileSize = 64; // World coordinate units per tile
     this.showGrid = true;
     this.totalAssets = 0;
@@ -62,6 +70,8 @@ export class BattlefieldRenderer {
     manifest.wall_corner = 'building_wall_corner.png';
     manifest.wall_t = 'building_wall_t.png';
     manifest.wall_cross = 'building_wall_cross.png';
+    manifest.wall_gate_closed = 'building_wall_gate_closed.png';
+    manifest.wall_gate_open = 'building_wall_gate_open.png';
 
     const bTypes = ['hq', 'town', 'barracks', 'stables', 'workshop', 'tower'];
     const uTypes = ['villager', 'spearman', 'archer', 'knight', 'scout', 'cavalry', 'wagon', 'catapult', 'ram'];
@@ -302,18 +312,7 @@ export class BattlefieldRenderer {
 
   getWallSpriteAndRotation(state, b) {
     const ovMask = WALL_SHAPES[b.shapeIndex || 0].mask;
-    let mask = ovMask;
-    if (mask === null) {
-      mask = 0;
-      const isSameWall = (x, y) => {
-        const nb = getBuildingAt(state, x, y);
-        return nb && nb.type === 'wall' && nb.team === b.team;
-      };
-      if (b.y > 0 && isSameWall(b.x, b.y - 1)) mask |= 1;
-      if (b.x < state.size - 1 && isSameWall(b.x + 1, b.y)) mask |= 2;
-      if (b.y < state.size - 1 && isSameWall(b.x, b.y + 1)) mask |= 4;
-      if (b.x > 0 && isSameWall(b.x - 1, b.y)) mask |= 8;
-    }
+    const mask = ovMask !== null ? ovMask : getWallConnectionMask(state, b.x, b.y, b.team);
 
     const HP = Math.PI / 2;
     switch (mask) {
@@ -332,9 +331,111 @@ export class BattlefieldRenderer {
     }
   }
 
+  /**
+   * Computes smooth [0..1] gate open progress: opens automatically when any unit stands on the Gate
+   * OR walks within 0.92 tiles of the Gate during movement, and swings shut once vacated.
+   */
+  updateAndGetGateOpenProgress(state, gate, dtSec) {
+    let shouldOpen = false;
+    for (const u of state.units) {
+      if (u.team !== gate.team && !(u.x === gate.x && u.y === gate.y)) continue;
+      const utf = this.vfx.getEntityTransform(u.id, false);
+      const ux = utf ? utf.overrideX : u.x;
+      const uy = utf ? utf.overrideY : u.y;
+      if (Math.hypot(ux - gate.x, uy - gate.y) < 0.92) {
+        shouldOpen = true;
+        break;
+      }
+    }
+
+    const prev = this.gateAnim[gate.id];
+    if (prev === undefined) {
+      const initVal = shouldOpen ? 1 : 0;
+      this.gateAnim[gate.id] = initVal;
+      return initVal;
+    }
+
+    const speed = shouldOpen ? 6.8 : 4.4;
+    const next = shouldOpen
+      ? Math.min(1, prev + dtSec * speed)
+      : Math.max(0, prev - dtSec * speed);
+    this.gateAnim[gate.id] = next;
+    return next;
+  }
+
+  /**
+   * Draws a horizontal or vertical Gate centered at local (0, 0) with procedural double-door hinge swing.
+   */
+  drawAnimatedGate(ctx, T, openProgress) {
+    const closedImg = this.images.wall_gate_closed;
+    const openImg = this.images.wall_gate_open;
+    const hasClosed = Boolean(closedImg && closedImg.complete && closedImg.naturalWidth > 0);
+    const hasOpen = Boolean(openImg && openImg.complete && openImg.naturalWidth > 0);
+
+    if (!hasClosed && !hasOpen) {
+      ctx.fillStyle = '#78350f';
+      ctx.fillRect(-T / 2 + 8, -T / 2 + 16, T - 16, T - 32);
+      return;
+    }
+
+    if (openProgress <= 0.02 && hasClosed) {
+      ctx.drawImage(closedImg, -T / 2, -T / 2, T, T);
+      return;
+    }
+    if (openProgress >= 0.98 && hasOpen) {
+      ctx.drawImage(openImg, -T / 2, -T / 2, T, T);
+      return;
+    }
+
+    // Intermediate swing [0.02 .. 0.98]: draw open gateway underneath, then fold both closed wooden door leaves
+    // inward toward their stone gatehouse tower hinges (0.375 and 0.625)!
+    if (hasOpen) {
+      ctx.drawImage(openImg, -T / 2, -T / 2, T, T);
+    }
+    if (hasClosed) {
+      const sw = closedImg.naturalWidth;
+      const sh = closedImg.naturalHeight;
+      const leafFrac = 0.125;
+      const foldW = leafFrac * T * (1 - openProgress);
+      if (foldW > 0.5) {
+        ctx.save();
+        ctx.globalAlpha *= 1 - openProgress * 0.35;
+        // Left door leaf hinged at x = 37.5%
+        ctx.drawImage(
+          closedImg,
+          0.375 * sw,
+          0,
+          leafFrac * sw,
+          sh,
+          -T / 2 + 0.375 * T,
+          -T / 2,
+          foldW,
+          T
+        );
+        // Right door leaf hinged at x = 62.5%
+        ctx.drawImage(
+          closedImg,
+          0.5 * sw,
+          0,
+          leafFrac * sw,
+          sh,
+          -T / 2 + 0.625 * T - foldW,
+          -T / 2,
+          foldW,
+          T
+        );
+        ctx.restore();
+      }
+    }
+  }
+
   render(state, uiState) {
     const ctx = this.ctx;
     if (!ctx) return;
+    const nowTs = performance.now();
+    const dtSec = Math.min(0.08, Math.max(0.001, (nowTs - this.lastRenderTs) / 1000));
+    this.lastRenderTs = nowTs;
+
     const T = this.tileSize;
     const N = state.size;
     this.syncWorldSize(N);
@@ -435,7 +536,7 @@ export class BattlefieldRenderer {
       }
     }
 
-    // LAYER 3: Buildings & Connected Rotated Walls
+    // LAYER 3: Buildings, Connected Rotated Walls & Animated Gates
     const dyingGhosts = this.vfx.getDyingGhosts();
     const buildingsToDraw = [...state.buildings, ...dyingGhosts.filter(g => g.isBuilding)];
 
@@ -472,6 +573,26 @@ export class BattlefieldRenderer {
         ctx.arc(bx + T / 2, by + T / 2, 4.2, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
+      } else if (b.type === 'gate') {
+        const orient = getGateOrientation(state, b);
+        const rot = orient === 'vertical' ? Math.PI / 2 : 0;
+        const openProg = tf ? 0 : this.updateAndGetGateOpenProgress(state, b, dtSec);
+
+        ctx.save();
+        ctx.translate(bx + T / 2, by + T / 2);
+        ctx.rotate(rot);
+        if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
+        this.drawAnimatedGate(ctx, T, openProg);
+
+        // Place ownership emblem on the flanking gatehouse tower so the center doorway stays clear
+        ctx.fillStyle = b.team === 1 ? fac.color : '#ef4444';
+        ctx.strokeStyle = '#0f172a';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(-T * 0.19, -T * 0.08, 3.8, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.stroke();
+        ctx.restore();
       } else {
         const bKey = b.underConstruction ? 'under_construction' : `bldg_${b.faction}_${b.type}`;
         const rawImg = this.images[bKey];

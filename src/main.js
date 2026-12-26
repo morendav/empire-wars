@@ -34,6 +34,12 @@ import {
   canPlaceWallAt,
   placeWall,
   flipWallOrientation,
+  getWallConnectionMask,
+  getGateConversionInfo,
+  convertWallToGate,
+  convertGateToWall,
+  getGateOrientation,
+  flipGateOrientation,
   demolishBuilding,
   spawnUnit,
   getMarketRates,
@@ -278,7 +284,11 @@ async function executeConfirmedMove(movingId, toX, toY) {
   clearSelectionModes();
   uiState.selectedTile = { x: toX, y: toY };
   refreshHud();
-  await vfx.playMove(movingId, mv.path);
+  const hasGate = mv.path.some(([px, py]) => {
+    const b = getBuildingAt(state, px, py);
+    return Boolean(b && b.type === 'gate');
+  });
+  await vfx.playMove(movingId, mv.path, { hasGate });
 
   if (mv.loadedIntoWagon) {
     addLog(`Loaded soldier into Wagon at [${toX}, ${toY}].`);
@@ -953,12 +963,23 @@ function renderSelectionInspector(myTurn) {
       ownerEl.textContent = `${fObj.name} (${bldg.team === 1 ? 'You' : 'AI'})`;
     }
 
+    const isOccupiedGate = bldg.type === 'gate' && Boolean(unit);
     const bSprite =
       bldg.type === 'wall'
         ? 'building_wall_straight.png'
+        : bldg.type === 'gate'
+        ? (isOccupiedGate ? 'building_wall_gate_open.png' : 'building_wall_gate_closed.png')
         : bldg.underConstruction
         ? 'building_under_construction.png'
         : `building_${fObj.spritePrefix}_${bldg.type}.png`;
+
+    let gateStatusBadgeHtml = '';
+    if (bldg.type === 'gate') {
+      const gOrient = getGateOrientation(state, bldg) === 'vertical' ? 'Vertical' : 'Horizontal';
+      gateStatusBadgeHtml = isOccupiedGate
+        ? `<span class="turn-state-badge ready">🚪 Gate Open (Unit Inside · ${gOrient})</span>`
+        : `<span class="turn-state-badge exhausted">🔒 Gate Closed (${gOrient} · Opens for Friendly Units)</span>`;
+    }
 
     let bActionsHtml = '';
     if (myTurn && bldg.team === 1) {
@@ -987,12 +1008,45 @@ function renderSelectionInspector(myTurn) {
           `</div>`;
       }
 
-      // Free Wall Orientation Flip
+      // Straight Wall -> Traversable Gate conversion + Free Wall Orientation Flip
       if (bldg.type === 'wall') {
+        const gateInfo = getGateConversionInfo(state, bldg.x, bldg.y, 1);
+        if (gateInfo.canConvert) {
+          const orientLabel = gateInfo.orientation === 'vertical' ? 'Vertical' : 'Horizontal';
+          bActionsHtml += `
+            <button id="convertToGateBtn" class="btn btn-gold" style="width:100%;margin-top:8px;">
+              🚪 Convert to Wall Gate (${orientLabel})
+            </button>`;
+        } else {
+          bActionsHtml += `
+            <button id="convertToGateBtn" class="btn" disabled style="width:100%;margin-top:8px;">
+              🚪 Convert to Wall Gate (Straight Walls Only)
+            </button>
+            <div style="font-size:0.71rem;color:var(--text-muted);margin-top:4px;">
+              ${escapeHtml(gateInfo.reason)}
+            </div>`;
+        }
+
         const curShape = WALL_SHAPES[bldg.shapeIndex || 0].label;
         bActionsHtml += `
-          <button id="flipWallBtn" class="btn" style="width:100%;margin-top:8px;">
+          <button id="flipWallBtn" class="btn" style="width:100%;margin-top:7px;">
             Flip Wall Shape (${curShape})
+          </button>`;
+      }
+
+      // Gate controls: standalone flip + revert back to solid Wall when unoccupied
+      if (bldg.type === 'gate') {
+        const connMask = getWallConnectionMask(state, bldg.x, bldg.y, 1);
+        if (connMask === 0) {
+          const curOrient = getGateOrientation(state, bldg) === 'vertical' ? 'Vertical' : 'Horizontal';
+          bActionsHtml += `
+            <button id="flipGateBtn" class="btn" style="width:100%;margin-top:8px;">
+              Flip Gate Axis (${curOrient})
+            </button>`;
+        }
+        bActionsHtml += `
+          <button id="convertToWallBtn" class="btn" style="width:100%;margin-top:7px;" ${unit ? 'disabled' : ''}>
+            ${unit ? 'Move Unit Out to Seal Gate' : '🧱 Seal Back to Stone Wall'}
           </button>`;
       }
 
@@ -1014,6 +1068,7 @@ function renderSelectionInspector(myTurn) {
               ${bDef.name}${bldg.underConstruction ? ' (Completes Next Turn)' : ''} · ${bldg.hp}/${bDef.hp} HP
             </div>
             <div style="font-size:0.73rem;color:var(--text-sand);">${bDef.desc}</div>
+            ${gateStatusBadgeHtml}
           </div>
         </div>
         ${bActionsHtml}
@@ -1061,6 +1116,34 @@ function renderSelectionInspector(myTurn) {
         selectTile(x, y);
       }
     });
+  });
+
+  document.getElementById('convertToGateBtn')?.addEventListener('click', () => {
+    const res = convertWallToGate(state, 1, x, y);
+    if (res.ok) {
+      vfx.spawnBurst(x, y, 'dust');
+      addLog(`Converted Stone Wall at [${x}, ${y}] into a ${res.orientation} Wall Gate.`);
+      refreshHud();
+    } else if (res.reason) {
+      addLog(res.reason);
+    }
+  });
+
+  document.getElementById('convertToWallBtn')?.addEventListener('click', () => {
+    const res = convertGateToWall(state, 1, x, y);
+    if (res.ok) {
+      vfx.spawnBurst(x, y, 'dust');
+      addLog(`Sealed Wall Gate at [${x}, ${y}] back into a Stone Wall.`);
+      refreshHud();
+    }
+  });
+
+  document.getElementById('flipGateBtn')?.addEventListener('click', () => {
+    const res = flipGateOrientation(state, 1, x, y);
+    if (res.ok) {
+      addLog(`Gate orientation set to ${res.orientation}.`);
+      refreshHud();
+    }
   });
 
   document.getElementById('flipWallBtn')?.addEventListener('click', () => {

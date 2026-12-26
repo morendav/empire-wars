@@ -499,8 +499,8 @@ function calculateSingleStrike({ attacker, isTower, attackerPlayer, defender, is
 
     if (isBuilding) {
       if (aDef.unitClass === 'siege') {
-        // Extra-high bonus vs Walls and Guard Towers (3x), bonus vs all other buildings (2x) (DEC-006)
-        mult *= defender.type === 'wall' || defender.type === 'tower' ? 3.0 : 2.0;
+        // Extra-high bonus vs Walls, Gates, and Guard Towers (3x), bonus vs all other buildings (2x) (DEC-006)
+        mult *= defender.type === 'wall' || defender.type === 'gate' || defender.type === 'tower' ? 3.0 : 2.0;
       } else {
         mult *= 0.5;
       }
@@ -719,10 +719,10 @@ export function canPlaceWallAt(state, team, x, y) {
   // Walls can be built directly on Prairie (Plains) or Forest anywhere in Line of Sight
   if (terrain === 'prairie' || terrain === 'forest') return true;
 
-  // Remaining terrain (Food/Orchard): allowed when orthogonally adjacent to an existing Wall
+  // Remaining terrain (Food/Orchard): allowed when orthogonally adjacent to an existing Wall or Gate
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
     const nb = getBuildingAt(state, x + dx, y + dy);
-    if (nb && nb.type === 'wall') return true;
+    if (nb && (nb.type === 'wall' || nb.type === 'gate')) return true;
   }
   return false;
 }
@@ -769,6 +769,115 @@ export function flipWallOrientation(state, team, x, y) {
   if (!b || b.type !== 'wall' || b.team !== team) return { ok: false };
   b.shapeIndex = ((b.shapeIndex || 0) + 1) % WALL_SHAPES.length;
   return { ok: true, shapeIndex: b.shapeIndex, label: WALL_SHAPES[b.shapeIndex].label };
+}
+
+/**
+ * Returns 4-bit orthogonal connection mask (1=N, 2=E, 4=S, 8=W) of adjacent friendly Walls and Gates.
+ */
+export function getWallConnectionMask(state, x, y, team) {
+  let mask = 0;
+  const isSameFort = (nx, ny) => {
+    const nb = getBuildingAt(state, nx, ny);
+    return Boolean(nb && nb.team === team && (nb.type === 'wall' || nb.type === 'gate'));
+  };
+  if (y > 0 && isSameFort(x, y - 1)) mask |= 1;
+  if (x < state.size - 1 && isSameFort(x + 1, y)) mask |= 2;
+  if (y < state.size - 1 && isSameFort(x, y + 1)) mask |= 4;
+  if (x > 0 && isSameFort(x - 1, y)) mask |= 8;
+  return mask;
+}
+
+/**
+ * Checks whether an owned Wall at (x, y) is eligible to convert into a Gate.
+ * Corners (2 perpendicular neighbors), T-intersections (3), and 4-way crosses (4) CANNOT become Gates —
+ * ONLY straight horizontal or vertical walls can convert into Gates.
+ */
+export function getGateConversionInfo(state, x, y, team) {
+  const b = getBuildingAt(state, x, y);
+  if (!b || b.type !== 'wall' || b.team !== team) {
+    return { canConvert: false, reason: 'No owned Stone Wall here.' };
+  }
+
+  const connMask = getWallConnectionMask(state, x, y, team);
+  const hasHConn = Boolean(connMask & (2 | 8));
+  const hasVConn = Boolean(connMask & (1 | 4));
+
+  if (hasHConn && hasVConn) {
+    return {
+      canConvert: false,
+      reason: 'Corners & intersections cannot become Gates — only horizontal or vertical walls.'
+    };
+  }
+
+  const ovMask = WALL_SHAPES[b.shapeIndex || 0].mask;
+  if (ovMask !== null && Boolean(ovMask & (2 | 8)) && Boolean(ovMask & (1 | 4))) {
+    return {
+      canConvert: false,
+      reason: 'Flip this wall to a straight Horizontal or Vertical shape before converting to a Gate.'
+    };
+  }
+
+  let orientation = 'horizontal';
+  if (hasVConn) {
+    orientation = 'vertical';
+  } else if (hasHConn) {
+    orientation = 'horizontal';
+  } else if (ovMask === 5) {
+    orientation = 'vertical';
+  }
+
+  return { canConvert: true, orientation };
+}
+
+export function convertWallToGate(state, team, x, y) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  const info = getGateConversionInfo(state, x, y, team);
+  if (!info.canConvert) {
+    return { ok: false, reason: info.reason };
+  }
+
+  const b = getBuildingAt(state, x, y);
+  b.type = 'gate';
+  b.orientation = info.orientation;
+  b.shapeIndex = 0;
+  return { ok: true, building: b, orientation: b.orientation };
+}
+
+export function convertGateToWall(state, team, x, y) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  const b = getBuildingAt(state, x, y);
+  if (!b || b.type !== 'gate' || b.team !== team) {
+    return { ok: false, reason: 'No owned Wall Gate here.' };
+  }
+  if (getUnitAt(state, x, y)) {
+    return { ok: false, reason: 'Move unit out of the Gate before sealing it back into a Wall.' };
+  }
+
+  const wasVertical = getGateOrientation(state, b) === 'vertical';
+  b.type = 'wall';
+  b.shapeIndex = wasVertical && getWallConnectionMask(state, x, y, team) === 0 ? 2 : 0;
+  delete b.orientation;
+  return { ok: true, building: b };
+}
+
+export function getGateOrientation(state, gate) {
+  const connMask = getWallConnectionMask(state, gate.x, gate.y, gate.team);
+  const hasH = Boolean(connMask & (2 | 8));
+  const hasV = Boolean(connMask & (1 | 4));
+  if (hasV && !hasH) return 'vertical';
+  if (hasH && !hasV) return 'horizontal';
+  return gate.orientation === 'vertical' ? 'vertical' : 'horizontal';
+}
+
+export function flipGateOrientation(state, team, x, y) {
+  const b = getBuildingAt(state, x, y);
+  if (!b || b.type !== 'gate' || b.team !== team) return { ok: false };
+  const connMask = getWallConnectionMask(state, x, y, team);
+  if (connMask !== 0) {
+    return { ok: false, reason: 'Connected Gate orientation is aligned automatically with its wall line.' };
+  }
+  b.orientation = b.orientation === 'vertical' ? 'horizontal' : 'vertical';
+  return { ok: true, orientation: b.orientation };
 }
 
 export function demolishBuilding(state, team, x, y) {
@@ -1035,6 +1144,16 @@ export function describeUnitActivity(state, unit) {
   const terrainKey = state.grid[unit.y][unit.x];
   const tDef = TERRAIN_TYPES[terrainKey];
   const bHere = getBuildingAt(state, unit.x, unit.y);
+
+  if (bHere && bHere.type === 'gate') {
+    return {
+      icon: '🚪',
+      title: 'Holding Open Wall Gate',
+      detail: 'Gate stays open while occupied (+3★ Defense Cover)',
+      tone: 'gold',
+      mapBadge: null
+    };
+  }
 
   if (unit.type === 'villager') {
     if (bHere && bHere.underConstruction) {

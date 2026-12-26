@@ -53,13 +53,21 @@ def normalize_walls():
     c_fixed.paste(cross.crop((0, 996, 1024, 1024)), (0, 996))
     save_optimized_png(c_fixed, os.path.join(OUT_DIR, "building_wall_cross.png"))
 
-    # 2. Straight (E+W): centered at y=512; scale Y slightly (298/342) to match cross/T arm width
-    straight = Image.open(os.path.join(RAW_DIR, "building_wall_straight.png")).convert("RGBA")
-    new_h = int(1024 * (298 / 342))
-    st_scaled = straight.resize((1024, new_h), Image.Resampling.LANCZOS)
-    st_fixed = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
-    st_fixed.paste(st_scaled, (0, (1024 - new_h) // 2))
-    save_optimized_png(st_fixed, os.path.join(OUT_DIR, "building_wall_straight.png"))
+    # 2. Straight Wall & Straight Gates (E+W): centered at y=512; scale Y slightly (298/342) to match cross/T arm width
+    for straight_name in [
+        "building_wall_straight.png",
+        "building_wall_gate_closed.png",
+        "building_wall_gate_open.png",
+    ]:
+        src_path = os.path.join(RAW_DIR, straight_name)
+        if not os.path.exists(src_path):
+            continue
+        straight = Image.open(src_path).convert("RGBA")
+        new_h = int(1024 * (298 / 342))
+        st_scaled = straight.resize((1024, new_h), Image.Resampling.LANCZOS)
+        st_fixed = Image.new("RGBA", (1024, 1024), (0, 0, 0, 0))
+        st_fixed.paste(st_scaled, (0, (1024 - new_h) // 2))
+        save_optimized_png(st_fixed, os.path.join(OUT_DIR, straight_name))
 
     # 3. T-Junction (W+E+S): hub at (512, 436) -> shift down +76px so horizontal arm centers at y=512
     wt = Image.open(os.path.join(RAW_DIR, "building_wall_t.png")).convert("RGBA")

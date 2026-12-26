@@ -14,6 +14,10 @@ import {
   canPlaceWallAt,
   placeWall,
   flipWallOrientation,
+  getGateConversionInfo,
+  convertWallToGate,
+  convertGateToWall,
+  getGateOrientation,
   demolishBuilding,
   spawnUnit,
   getMarketRates,
@@ -414,6 +418,78 @@ test('DEC-018 & CRIT-016: Option B Counter Wheel (COMBAT_MATCHUPS) & Save/Load s
   assert.equal(restored.day, 5);
   assert.equal(deserializeGameState(null), null);
 });
+
+test('DEC-019: Straight-only Horizontal/Vertical Wall-to-Gate conversion, Corner/T/Cross rejection & Friendly Gate Traversal', () => {
+  const s = createGameState({ fogOfWar: false, seed: 44 });
+  s.players[1].resources = { meat: 20, wood: 30, coin: 30 };
+  for (let y = 4; y <= 10; y++) {
+    for (let x = 4; x <= 10; x++) s.grid[y][x] = 'prairie';
+  }
+
+  // Build an L + Cross wall structure:
+  // Horizontal segment: (5,6), (6,6), (7,6), (8,6)
+  // Vertical segment crossing at (7,6) and turning at corner (5,6): (5,7), (7,5), (7,7), (7,8)
+  for (const [wx, wy] of [[5, 6], [6, 6], [7, 6], [8, 6], [5, 7], [7, 5], [7, 7], [7, 8]]) {
+    assert.equal(placeWall(s, 1, wx, wy).ok, true);
+  }
+
+  // 1. Corner (5,6) [E+S] CANNOT become a Gate!
+  assert.equal(getGateConversionInfo(s, 5, 6, 1).canConvert, false);
+  assert.equal(convertWallToGate(s, 1, 5, 6).ok, false);
+
+  // 2. 4-Way Cross (7,6) [N+E+S+W] CANNOT become a Gate!
+  assert.equal(getGateConversionInfo(s, 7, 6, 1).canConvert, false);
+  assert.equal(convertWallToGate(s, 1, 7, 6).ok, false);
+
+  // 3. T-Junction: add (6,7) -> now (5,7) has N(5,6)+E(6,7) [Corner] and (7,7) has N(7,6)+S(7,8)+W(6,7) [T-Junction]
+  assert.equal(placeWall(s, 1, 6, 7).ok, true);
+  assert.equal(getGateConversionInfo(s, 7, 7, 1).canConvert, false);
+  assert.equal(convertWallToGate(s, 1, 7, 7).ok, false);
+
+  // 4. Straight Horizontal Wall (6,6) [W(5,6)+E(7,6) ONLY — clean (6,7) first so (6,6) has no South neighbor!]
+  demolishBuilding(s, 1, 6, 7);
+  const hInfo = getGateConversionInfo(s, 6, 6, 1);
+  assert.equal(hInfo.canConvert, true);
+  assert.equal(hInfo.orientation, 'horizontal');
+  const hGate = convertWallToGate(s, 1, 6, 6);
+  assert.equal(hGate.ok, true);
+  assert.equal(hGate.building.type, 'gate');
+  assert.equal(getGateOrientation(s, hGate.building), 'horizontal');
+
+  // 5. Straight Vertical Wall (7,7) [N(7,6)+S(7,8) ONLY] CAN become a Vertical Gate!
+  const vInfo = getGateConversionInfo(s, 7, 7, 1);
+  assert.equal(vInfo.canConvert, true);
+  assert.equal(vInfo.orientation, 'vertical');
+  const vGate = convertWallToGate(s, 1, 7, 7);
+  assert.equal(vGate.ok, true);
+  assert.equal(getGateOrientation(s, vGate.building), 'vertical');
+
+  // 6. Friendly unit CAN walk onto and through the Horizontal Gate (6,6), while solid Wall (8,6) remains blocked!
+  const friendlySp = { id: 971, x: 6, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const enemySp    = { id: 972, x: 6, y: 7, team: 2, faction: 'greeks',    type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(friendlySp, enemySp);
+
+  const friendlyReach = getReachableTiles(s, 971);
+  assert.equal(friendlyReach.stoppable.has('6,6'), true);  // Friendly Gate is traversable & stoppable!
+  assert.equal(friendlyReach.stoppable.has('8,6'), false); // Regular Wall remains untraversable!
+
+  // Move friendly Spearman into the Gate (6,6) -> activity reads "Holding Open Wall Gate", and cannot seal Gate while occupied!
+  assert.equal(moveUnit(s, 971, 6, 6).ok, true);
+  assert.equal(describeUnitActivity(s, friendlySp).title, 'Holding Open Wall Gate');
+  assert.equal(convertGateToWall(s, 1, 6, 6).ok, false);
+
+  // Enemy unit CANNOT walk through Player 1's Gate!
+  s.activeTeam = 2;
+  s.units = s.units.filter(u => u.id !== 971); // even when unoccupied, enemy cannot enter enemy Gate!
+  const enemyReach = getReachableTiles(s, 972);
+  assert.equal(enemyReach.stoppable.has('6,6'), false);
+
+  // Back on Player 1's turn, unoccupied Gate can seal back into a solid Wall!
+  s.activeTeam = 1;
+  assert.equal(convertGateToWall(s, 1, 6, 6).ok, true);
+  assert.equal(getBuildingAt(s, 6, 6).type, 'wall');
+});
+
 
 
 

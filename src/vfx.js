@@ -97,14 +97,17 @@ export class VfxManager {
     }
   }
 
-  playMove(unitId, path) {
+  playMove(unitId, path, { hasGate = false } = {}) {
     if (!path || path.length < 2) return Promise.resolve();
+    const stepMs = hasGate ? 185 : 115;
+    const maxMs = hasGate ? 820 : 480;
+    const minMs = hasGate ? 340 : 0;
     return new Promise(resolve => {
       this.activeMove = {
         unitId,
         path,
         elapsed: 0,
-        duration: Math.min(480, (path.length - 1) * 115),
+        duration: Math.max(minMs, Math.min(maxMs, (path.length - 1) * stepMs)),
         resolve
       };
     });
