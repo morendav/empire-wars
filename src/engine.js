@@ -1,0 +1,985 @@
+// Pure deterministic game rules engine for Empire Wars (CRIT-001 through CRIT-015)
+import {
+  GRID_SIZE,
+  POWER_COOLDOWN,
+  STARTING_RESOURCES,
+  FACTIONS,
+  TERRAIN_TYPES,
+  UNIT_TYPES,
+  BUILDING_TYPES,
+  WALL_SHAPES
+} from './constants.js';
+import { generateBalancedMap } from './map.js';
+
+export function createGameState({
+  playerFaction = 'egyptians',
+  aiFaction = 'greeks',
+  fogOfWar = true,
+  seed = Date.now(),
+  customMap = null
+} = {}) {
+  const mapData = customMap || generateBalancedMap(seed);
+  let nextId = 1;
+
+  const state = {
+    size: mapData.size || GRID_SIZE,
+    grid: mapData.grid.map(row => [...row]),
+    day: 1,
+    activeTeam: 1, // 1 = Human Player, 2 = AI Opponent
+    fogOfWar,
+    winner: null,  // null | 1 | 2
+    winReason: null,
+    nextId: 1,
+    players: {
+      1: createPlayerState(1, playerFaction),
+      2: createPlayerState(2, aiFaction)
+    },
+    buildings: [],
+    units: [],
+    turnEvents: []
+  };
+
+  const addBuilding = (x, y, team, type, extra = {}) => {
+    const def = BUILDING_TYPES[type];
+    const b = {
+      id: nextId++,
+      x,
+      y,
+      team,
+      faction: state.players[team].faction,
+      type,
+      hp: def.hp,
+      maxHp: def.hp,
+      acted: false,
+      underConstruction: false,
+      turnsLeft: 0,
+      builderId: null,
+      shapeIndex: 0,
+      ...extra
+    };
+    state.buildings.push(b);
+    return b;
+  };
+
+  const addUnit = (x, y, team, type, extra = {}) => {
+    const def = UNIT_TYPES[type];
+    const u = {
+      id: nextId++,
+      x,
+      y,
+      team,
+      faction: state.players[team].faction,
+      type,
+      hp: def.hp,
+      maxHp: def.hp,
+      moved: false,
+      acted: false,
+      facing: team === 1 ? 1 : -1,
+      cargo: [],
+      ...extra
+    };
+    state.units.push(u);
+    return u;
+  };
+
+  addBuilding(mapData.p1Hq.x, mapData.p1Hq.y, 1, 'hq');
+  addBuilding(mapData.p2Hq.x, mapData.p2Hq.y, 2, 'hq');
+
+  for (const pos of mapData.p1Villagers) addUnit(pos.x, pos.y, 1, 'villager');
+  for (const pos of mapData.p2Villagers) addUnit(pos.x, pos.y, 2, 'villager');
+
+  state.nextId = nextId;
+  return state;
+}
+
+function createPlayerState(team, faction) {
+  return {
+    team,
+    faction: FACTIONS[faction] ? faction : 'egyptians',
+    resources: { ...STARTING_RESOURCES },
+    powerCooldown: 0,
+    meleeBoostActive: false,
+    costDiscountActive: false,
+    marketPressure: { sellMeat: 0, sellWood: 0, buyMeat: 0, buyWood: 0 }
+  };
+}
+
+export function getUnitAt(state, x, y) {
+  return state.units.find(u => u.x === x && u.y === y) || null;
+}
+
+export function getBuildingAt(state, x, y) {
+  return state.buildings.find(b => b.x === x && b.y === y) || null;
+}
+
+export function getUnitById(state, id) {
+  return state.units.find(u => u.id === id) || null;
+}
+
+export function getBuildingById(state, id) {
+  return state.buildings.find(b => b.id === id) || null;
+}
+
+export function getEffectiveCost(state, team, baseCost) {
+  const discount = state.players[team].costDiscountActive;
+  const out = {};
+  for (const [res, amt] of Object.entries(baseCost)) {
+    out[res] = amt > 0 && discount ? Math.ceil(amt / 2) : amt;
+  }
+  return out;
+}
+
+export function canAfford(state, team, cost) {
+  const res = state.players[team].resources;
+  for (const [k, v] of Object.entries(cost)) {
+    if ((res[k] || 0) < v) return false;
+  }
+  return true;
+}
+
+function spendResources(state, team, cost) {
+  const res = state.players[team].resources;
+  for (const [k, v] of Object.entries(cost)) {
+    res[k] = (res[k] || 0) - v;
+  }
+}
+
+/**
+ * Fog of War & Forest Stealth (REQ-008, CRIT-007, CRIT-009)
+ */
+export function computeVisibility(state, team) {
+  const visibleTiles = new Set();
+  const visibleUnits = new Set();
+
+  if (!state.fogOfWar) {
+    for (let y = 0; y < state.size; y++) {
+      for (let x = 0; x < state.size; x++) visibleTiles.add(`${x},${y}`);
+    }
+    for (const u of state.units) visibleUnits.add(u.id);
+    return { visibleTiles, visibleUnits };
+  }
+
+  const friendlyUnits = state.units.filter(u => u.team === team);
+  const friendlyBuildings = state.buildings.filter(b => b.team === team && !b.underConstruction);
+
+  for (const u of friendlyUnits) {
+    const tDef = TERRAIN_TYPES[state.grid[u.y][u.x]];
+    const radius = UNIT_TYPES[u.type].vision + (tDef.visionBonus || 0);
+    addManhattanRadius(visibleTiles, state.size, u.x, u.y, radius);
+  }
+
+  for (const b of friendlyBuildings) {
+    const radius = BUILDING_TYPES[b.type].vision;
+    addManhattanRadius(visibleTiles, state.size, b.x, b.y, radius);
+  }
+
+  for (const u of state.units) {
+    if (u.team === team) {
+      visibleUnits.add(u.id);
+      continue;
+    }
+    if (!visibleTiles.has(`${u.x},${u.y}`)) continue;
+
+    const tDef = TERRAIN_TYPES[state.grid[u.y][u.x]];
+    const bHere = getBuildingAt(state, u.x, u.y);
+    if (tDef.stealth && !bHere) {
+      // Forest stealth: requires orthogonal adjacency (dist <= 1) OR friendly Scout within dist <= 2
+      const spottedAdj =
+        friendlyUnits.some(f => Math.abs(f.x - u.x) + Math.abs(f.y - u.y) <= 1) ||
+        friendlyBuildings.some(b => Math.abs(b.x - u.x) + Math.abs(b.y - u.y) <= 1);
+      const spottedByScout = friendlyUnits.some(
+        f => f.type === 'scout' && Math.abs(f.x - u.x) + Math.abs(f.y - u.y) <= 2
+      );
+      if (spottedAdj || spottedByScout) visibleUnits.add(u.id);
+    } else {
+      visibleUnits.add(u.id);
+    }
+  }
+
+  return { visibleTiles, visibleUnits };
+}
+
+function addManhattanRadius(set, size, cx, cy, r) {
+  for (let dy = -r; dy <= r; dy++) {
+    const rem = r - Math.abs(dy);
+    const ny = cy + dy;
+    if (ny < 0 || ny >= size) continue;
+    for (let dx = -rem; dx <= rem; dx++) {
+      const nx = cx + dx;
+      if (nx >= 0 && nx < size) set.add(`${nx},${ny}`);
+    }
+  }
+}
+
+/**
+ * Orthogonal Movement & Wagon Loading (REQ-006, REQ-007, DEC-015)
+ */
+export function getReachableTiles(state, unitId) {
+  const unit = getUnitById(state, unitId);
+  const dist = new Map();
+  const parent = new Map();
+  const stoppable = new Set();
+  if (!unit || unit.acted || unit.moved) return { dist, parent, stoppable };
+
+  const uDef = UNIT_TYPES[unit.type];
+  const { visibleUnits } = computeVisibility(state, unit.team);
+  const startKey = `${unit.x},${unit.y}`;
+  dist.set(startKey, 0);
+  stoppable.add(startKey);
+
+  const queue = [[unit.x, unit.y, 0]];
+  while (queue.length > 0) {
+    queue.sort((a, b) => a[2] - b[2]);
+    const [cx, cy, costSoFar] = queue.shift();
+    const cKey = `${cx},${cy}`;
+    if (costSoFar > dist.get(cKey)) continue;
+
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= state.size || ny < 0 || ny >= state.size) continue;
+
+      const b = getBuildingAt(state, nx, ny);
+      // All Walls are completely non-traversable (DEC-015); intact enemy buildings also block entry
+      if (b && (b.type === 'wall' || b.team !== unit.team)) continue;
+
+      const occ = getUnitAt(state, nx, ny);
+      // Visible enemy units block traversal (hidden forest enemies block when bumped or are avoided if visible)
+      if (occ && occ.team !== unit.team && visibleUnits.has(occ.id)) continue;
+
+      const tDef = TERRAIN_TYPES[state.grid[ny][nx]];
+      const stepCost = b ? 1 : tDef.moveCost[uDef.unitClass];
+      if (!Number.isFinite(stepCost)) continue;
+
+      const newCost = costSoFar + stepCost;
+      const nKey = `${nx},${ny}`;
+      if (newCost <= uDef.move && (!dist.has(nKey) || newCost < dist.get(nKey))) {
+        dist.set(nKey, newCost);
+        parent.set(nKey, [cx, cy]);
+        queue.push([nx, ny, newCost]);
+
+        // Can stop if tile is empty OR has a friendly Wagon with space for a Soldier
+        if (!occ) {
+          stoppable.add(nKey);
+        } else if (
+          occ.team === unit.team &&
+          occ.type === 'wagon' &&
+          uDef.unitClass === 'soldier' &&
+          occ.cargo.length < UNIT_TYPES.wagon.capacity
+        ) {
+          stoppable.add(nKey);
+        }
+      }
+    }
+  }
+
+  return { dist, parent, stoppable };
+}
+
+export function buildPath(parentMap, toX, toY) {
+  const path = [];
+  let cur = [toX, toY];
+  while (cur) {
+    path.unshift(cur);
+    cur = parentMap.get(`${cur[0]},${cur[1]}`);
+  }
+  return path;
+}
+
+export function moveUnit(state, unitId, toX, toY) {
+  const unit = getUnitById(state, unitId);
+  if (!unit || unit.team !== state.activeTeam || unit.acted || unit.moved) {
+    return { ok: false, reason: 'Unit cannot move.' };
+  }
+
+  const { parent, stoppable } = getReachableTiles(state, unitId);
+  const destKey = `${toX},${toY}`;
+  if (!stoppable.has(destKey)) {
+    return { ok: false, reason: 'Destination not reachable.' };
+  }
+
+  const path = buildPath(parent, toX, toY);
+
+  // Fog-of-War ambush check along path (if a hidden enemy is sitting in a forest along the path)
+  for (let i = 1; i < path.length; i++) {
+    const [px, py] = path[i];
+    const occ = getUnitAt(state, px, py);
+    if (occ && occ.team !== unit.team) {
+      // Stop right before the hidden unit and end unit's action (classic Advance Wars trap!)
+      const [prevX, prevY] = path[i - 1];
+      if (prevX !== unit.x) unit.facing = prevX > unit.x ? 1 : -1;
+      unit.x = prevX;
+      unit.y = prevY;
+      unit.moved = true;
+      unit.acted = true;
+      return { ok: true, ambushed: true, path: path.slice(0, i) };
+    }
+  }
+
+  const movedTile = toX !== unit.x || toY !== unit.y;
+  if (toX !== unit.x) unit.facing = toX > unit.x ? 1 : -1;
+
+  const occ = getUnitAt(state, toX, toY);
+  if (occ && occ.id !== unit.id && occ.type === 'wagon' && occ.team === unit.team) {
+    // Load Soldier into Wagon!
+    unit.moved = true;
+    unit.acted = true;
+    occ.cargo.push({ ...unit, cargo: [] });
+    state.units = state.units.filter(u => u.id !== unit.id);
+    return { ok: true, loadedIntoWagon: occ.id, path };
+  }
+
+  unit.x = toX;
+  unit.y = toY;
+  unit.moved = true;
+
+  // Ranged units (Archers, Catapults) choose Move OR Fire (DEC-009)
+  if (movedTile && UNIT_TYPES[unit.type].ranged) {
+    unit.acted = true;
+  }
+
+  return { ok: true, path };
+}
+
+export function waitUnit(state, unitId) {
+  const unit = getUnitById(state, unitId);
+  if (!unit || unit.team !== state.activeTeam) return false;
+  unit.moved = true;
+  unit.acted = true;
+  return true;
+}
+
+export function getWagonDropTiles(state, wagonId) {
+  const wagon = getUnitById(state, wagonId);
+  if (!wagon || wagon.type !== 'wagon' || wagon.cargo.length === 0) return [];
+  const tiles = [];
+  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    const nx = wagon.x + dx;
+    const ny = wagon.y + dy;
+    if (nx < 0 || nx >= state.size || ny < 0 || ny >= state.size) continue;
+    const b = getBuildingAt(state, nx, ny);
+    if (b && (b.type === 'wall' || b.team !== wagon.team)) continue;
+    if (getUnitAt(state, nx, ny)) continue;
+    tiles.push({ x: nx, y: ny });
+  }
+  return tiles;
+}
+
+export function unloadWagon(state, wagonId, cargoIndex, dropX, dropY) {
+  const wagon = getUnitById(state, wagonId);
+  if (!wagon || wagon.team !== state.activeTeam || wagon.type !== 'wagon') {
+    return { ok: false, reason: 'Invalid wagon.' };
+  }
+  if (cargoIndex < 0 || cargoIndex >= wagon.cargo.length) {
+    return { ok: false, reason: 'No passenger in slot.' };
+  }
+  const validDrops = getWagonDropTiles(state, wagonId);
+  if (!validDrops.some(t => t.x === dropX && t.y === dropY)) {
+    return { ok: false, reason: 'Invalid drop square.' };
+  }
+
+  const [passenger] = wagon.cargo.splice(cargoIndex, 1);
+  passenger.x = dropX;
+  passenger.y = dropY;
+  passenger.moved = true;
+  passenger.acted = true;
+  state.units.push(passenger);
+  if (wagon.cargo.length === 0) wagon.acted = true;
+  return { ok: true, unit: passenger };
+}
+
+/**
+ * Combat Targeting, Preview & Execution (REQ-008, REQ-013, Section 9.1)
+ */
+export function getAttackTargets(state, attackerId, isTower = false) {
+  let team, ax, ay, minR, maxR;
+  if (isTower) {
+    const tower = getBuildingById(state, attackerId);
+    if (!tower || tower.type !== 'tower' || tower.underConstruction || tower.acted || tower.team !== state.activeTeam) {
+      return [];
+    }
+    team = tower.team;
+    ax = tower.x;
+    ay = tower.y;
+    minR = BUILDING_TYPES.tower.minRange;
+    maxR = BUILDING_TYPES.tower.maxRange;
+  } else {
+    const unit = getUnitById(state, attackerId);
+    if (!unit || unit.acted || unit.team !== state.activeTeam) return [];
+    const uDef = UNIT_TYPES[unit.type];
+    if (uDef.power <= 0) return [];
+    // If ranged unit moved onto a new square, unit.acted is already true; if it stayed in place, it can fire
+    team = unit.team;
+    ax = unit.x;
+    ay = unit.y;
+    minR = uDef.minRange;
+    maxR = uDef.maxRange;
+  }
+
+  const { visibleTiles, visibleUnits } = computeVisibility(state, team);
+  const targets = [];
+
+  for (let y = 0; y < state.size; y++) {
+    for (let x = 0; x < state.size; x++) {
+      const d = Math.abs(x - ax) + Math.abs(y - ay);
+      if (d < minR || d > maxR) continue;
+      if (!visibleTiles.has(`${x},${y}`)) continue;
+
+      const enemyUnit = getUnitAt(state, x, y);
+      if (enemyUnit && enemyUnit.team !== team && visibleUnits.has(enemyUnit.id)) {
+        targets.push({ x, y, targetType: 'unit', targetId: enemyUnit.id });
+        continue;
+      }
+
+      const enemyBldg = getBuildingAt(state, x, y);
+      if (enemyBldg && enemyBldg.team !== team) {
+        targets.push({ x, y, targetType: 'building', targetId: enemyBldg.id });
+      }
+    }
+  }
+  return targets;
+}
+
+function calculateSingleStrike({ attacker, isTower, attackerPlayer, defender, isBuilding, state }) {
+  let basePower;
+  let hpScale = 1.0;
+  let mult = 1.0;
+
+  if (isTower) {
+    basePower = BUILDING_TYPES.tower.power;
+    if (!isBuilding && UNIT_TYPES[defender.type].unitClass === 'siege') {
+      mult *= 0.25; // Guard towers deal minimal scratch damage to Siege units (REQ-005)
+    }
+    if (isBuilding) {
+      mult *= 0.5;
+    }
+  } else {
+    const aDef = UNIT_TYPES[attacker.type];
+    basePower = isBuilding && aDef.buildingPower ? aDef.buildingPower : aDef.power;
+    hpScale = attacker.hp / 10;
+
+    // Vikings Commander Power: 1.5x melee damage for non-ranged units (REQ-009)
+    if (!aDef.ranged && attackerPlayer.meleeBoostActive) {
+      mult *= 1.5;
+    }
+
+    if (isBuilding) {
+      if (aDef.unitClass === 'siege') {
+        // Extra-high bonus vs Walls and Guard Towers (3x), bonus vs all other buildings (2x) (DEC-006)
+        mult *= defender.type === 'wall' || defender.type === 'tower' ? 3.0 : 2.0;
+      } else {
+        mult *= 0.5;
+      }
+    } else {
+      // Spearman anti-cavalry bonus (Section 9.2)
+      if (attacker.type === 'spearman' && (defender.type === 'cavalry' || defender.type === 'scout')) {
+        mult *= 1.4;
+      }
+    }
+  }
+
+  let targetArmor = 0;
+  let terrainStars = 0;
+  if (isBuilding) {
+    targetArmor = BUILDING_TYPES[defender.type].armor;
+    terrainStars = 0;
+  } else {
+    targetArmor = UNIT_TYPES[defender.type].armor;
+    const bUnder = getBuildingAt(state, defender.x, defender.y);
+    terrainStars =
+      bUnder && !bUnder.underConstruction
+        ? BUILDING_TYPES[bUnder.type].stars
+        : TERRAIN_TYPES[state.grid[defender.y][defender.x]].stars;
+  }
+
+  const raw = basePower * hpScale * mult * (10 / (10 + targetArmor + terrainStars));
+  return Math.max(1, Math.round(raw));
+}
+
+export function previewCombat(state, attackerId, targetX, targetY, isTower = false) {
+  const attacker = isTower ? getBuildingById(state, attackerId) : getUnitById(state, attackerId);
+  if (!attacker) return null;
+
+  const enemyUnit = getUnitAt(state, targetX, targetY);
+  const enemyBldg = getBuildingAt(state, targetX, targetY);
+  const isBuilding = !(enemyUnit && enemyUnit.team !== attacker.team);
+  const defender = isBuilding ? enemyBldg : enemyUnit;
+  if (!defender || defender.team === attacker.team) return null;
+
+  const attackerPlayer = state.players[attacker.team];
+  const defenderPlayer = state.players[defender.team];
+
+  const damage = calculateSingleStrike({
+    attacker,
+    isTower,
+    attackerPlayer,
+    defender,
+    isBuilding,
+    state
+  });
+
+  const defenderEndHp = Math.max(0, defender.hp - damage);
+  let counterDamage = 0;
+
+  // Counterattack only occurs on adjacent melee unit-vs-unit combat when defender survives & can melee
+  const dist = Math.abs(attacker.x - targetX) + Math.abs(attacker.y - targetY);
+  if (
+    !isTower &&
+    !isBuilding &&
+    dist === 1 &&
+    !UNIT_TYPES[attacker.type].ranged &&
+    defenderEndHp > 0 &&
+    !UNIT_TYPES[defender.type].ranged &&
+    UNIT_TYPES[defender.type].power > 0
+  ) {
+    counterDamage = calculateSingleStrike({
+      attacker: { ...defender, hp: defenderEndHp },
+      isTower: false,
+      attackerPlayer: defenderPlayer,
+      defender: attacker,
+      isBuilding: false,
+      state
+    });
+  }
+
+  const attackerEndHp = isTower ? attacker.hp : Math.max(0, attacker.hp - counterDamage);
+
+  return {
+    attackerId: attacker.id,
+    isTower,
+    attackerType: attacker.type,
+    attackerUnitClass: isTower ? 'building' : UNIT_TYPES[attacker.type].unitClass,
+    attackerFaction: attacker.faction,
+    attackerTeam: attacker.team,
+    fromX: attacker.x,
+    fromY: attacker.y,
+    targetX,
+    targetY,
+    defenderId: defender.id,
+    isBuilding,
+    defenderType: defender.type,
+    defenderUnitClass: isBuilding ? 'building' : UNIT_TYPES[defender.type].unitClass,
+    defenderFaction: defender.faction,
+    defenderTeam: defender.team,
+    terrain: state.grid[targetY][targetX],
+    attackerStartHp: attacker.hp,
+    attackerEndHp,
+    defenderStartHp: defender.hp,
+    defenderEndHp,
+    damage,
+    counterDamage,
+    defenderDestroyed: defenderEndHp <= 0,
+    attackerDestroyed: !isTower && attackerEndHp <= 0,
+    projectileType:
+      isTower || attacker.type === 'archer'
+        ? 'arrow'
+        : attacker.type === 'catapult'
+        ? 'boulder'
+        : null
+  };
+}
+
+export function executeCombat(state, attackerId, targetX, targetY, isTower = false) {
+  const targets = getAttackTargets(state, attackerId, isTower);
+  if (!targets.some(t => t.x === targetX && t.y === targetY)) {
+    return { ok: false, reason: 'Target out of range.' };
+  }
+
+  const result = previewCombat(state, attackerId, targetX, targetY, isTower);
+  if (!result) return { ok: false, reason: 'Invalid combat target.' };
+
+  const attacker = isTower ? getBuildingById(state, attackerId) : getUnitById(state, attackerId);
+  const defender = result.isBuilding
+    ? getBuildingById(state, result.defenderId)
+    : getUnitById(state, result.defenderId);
+
+  if (!isTower && targetX !== attacker.x) {
+    attacker.facing = targetX > attacker.x ? 1 : -1;
+  }
+  if (!result.isBuilding && attacker.x !== defender.x) {
+    defender.facing = attacker.x > defender.x ? 1 : -1;
+  }
+
+  defender.hp = result.defenderEndHp;
+  if (result.defenderDestroyed) {
+    if (result.isBuilding) {
+      state.buildings = state.buildings.filter(b => b.id !== defender.id);
+    } else {
+      state.units = state.units.filter(u => u.id !== defender.id);
+    }
+  }
+
+  if (isTower) {
+    attacker.acted = true;
+  } else {
+    attacker.hp = result.attackerEndHp;
+    attacker.moved = true;
+    attacker.acted = true;
+    if (result.attackerDestroyed) {
+      state.units = state.units.filter(u => u.id !== attacker.id);
+    }
+  }
+
+  checkWinCondition(state);
+  return { ok: true, combatResult: result };
+}
+
+/**
+ * Villager Construction, Walls, Self-Demolition & Spawning (REQ-003, REQ-005, REQ-012)
+ */
+export function getBuildableByVillager(state, villagerId) {
+  const v = getUnitById(state, villagerId);
+  if (!v || v.type !== 'villager' || v.acted || v.team !== state.activeTeam) return [];
+  if (getBuildingAt(state, v.x, v.y)) return [];
+
+  const terrain = state.grid[v.y][v.x];
+  if (terrain === 'town_site') return ['town'];
+  if (terrain === 'prairie') return ['barracks', 'stables', 'workshop', 'tower'];
+  return [];
+}
+
+export function startVillagerBuild(state, villagerId, buildingType) {
+  const allowed = getBuildableByVillager(state, villagerId);
+  if (!allowed.includes(buildingType)) {
+    return { ok: false, reason: 'Cannot build that structure on this square.' };
+  }
+  const v = getUnitById(state, villagerId);
+  const bDef = BUILDING_TYPES[buildingType];
+  const cost = getEffectiveCost(state, v.team, bDef.cost);
+  if (!canAfford(state, v.team, cost)) {
+    return { ok: false, reason: 'Insufficient Wood or Coin.' };
+  }
+
+  spendResources(state, v.team, cost);
+  const site = {
+    id: state.nextId++,
+    x: v.x,
+    y: v.y,
+    team: v.team,
+    faction: v.faction,
+    type: buildingType,
+    hp: 10,
+    maxHp: bDef.hp,
+    acted: true,
+    underConstruction: true,
+    turnsLeft: 1,
+    builderId: v.id,
+    shapeIndex: 0
+  };
+  state.buildings.push(site);
+  v.moved = true;
+  v.acted = true;
+  return { ok: true, building: site, cost };
+}
+
+export function canPlaceWallAt(state, team, x, y) {
+  if (x < 0 || x >= state.size || y < 0 || y >= state.size) return false;
+  if (getBuildingAt(state, x, y) || getUnitAt(state, x, y)) return false;
+
+  const { visibleTiles } = computeVisibility(state, team);
+  if (!visibleTiles.has(`${x},${y}`)) return false;
+
+  const terrain = state.grid[y][x];
+  if (terrain === 'town_site') return false;
+  if (terrain === 'prairie') return true;
+
+  // Non-Prairie terrain (Forest, Mountain, Water, Food): allowed ONLY when orthogonally adjacent to an existing Wall!
+  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    const nb = getBuildingAt(state, x + dx, y + dy);
+    if (nb && nb.type === 'wall') return true;
+  }
+  return false;
+}
+
+export function placeWall(state, team, x, y) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (!canPlaceWallAt(state, team, x, y)) {
+    return { ok: false, reason: 'Invalid wall square (special terrain requires an adjacent wall).' };
+  }
+  const cost = getEffectiveCost(state, team, BUILDING_TYPES.wall.cost);
+  if (!canAfford(state, team, cost)) {
+    return { ok: false, reason: 'Need Wood & Coin to build Wall.' };
+  }
+
+  spendResources(state, team, cost);
+  const wall = {
+    id: state.nextId++,
+    x,
+    y,
+    team,
+    faction: state.players[team].faction,
+    type: 'wall',
+    hp: BUILDING_TYPES.wall.hp,
+    maxHp: BUILDING_TYPES.wall.hp,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0,
+    builderId: null,
+    shapeIndex: 0
+  };
+  state.buildings.push(wall);
+  return { ok: true, building: wall, cost };
+}
+
+export function flipWallOrientation(state, team, x, y) {
+  const b = getBuildingAt(state, x, y);
+  if (!b || b.type !== 'wall' || b.team !== team) return { ok: false };
+  b.shapeIndex = ((b.shapeIndex || 0) + 1) % WALL_SHAPES.length;
+  return { ok: true, shapeIndex: b.shapeIndex, label: WALL_SHAPES[b.shapeIndex].label };
+}
+
+export function demolishBuilding(state, team, x, y) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  const b = getBuildingAt(state, x, y);
+  if (!b || b.team !== team) return { ok: false, reason: 'No owned building here.' };
+  if (b.type === 'hq') return { ok: false, reason: 'Cannot demolish your Headquarters.' };
+
+  state.buildings = state.buildings.filter(item => item.id !== b.id);
+  return { ok: true, demolished: b };
+}
+
+export function spawnUnit(state, team, buildingX, buildingY, unitType) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  const b = getBuildingAt(state, buildingX, buildingY);
+  if (!b || b.team !== team || b.underConstruction || b.acted) {
+    return { ok: false, reason: 'Building unavailable this turn.' };
+  }
+  const bDef = BUILDING_TYPES[b.type];
+  if (!bDef.spawns.includes(unitType)) {
+    return { ok: false, reason: 'Building cannot train this unit.' };
+  }
+  if (getUnitAt(state, buildingX, buildingY)) {
+    return { ok: false, reason: 'Building tile is occupied.' };
+  }
+
+  const uDef = UNIT_TYPES[unitType];
+  const cost = getEffectiveCost(state, team, uDef.cost);
+  if (!canAfford(state, team, cost)) {
+    return { ok: false, reason: 'Insufficient Meat or Coin.' };
+  }
+
+  spendResources(state, team, cost);
+  const unit = {
+    id: state.nextId++,
+    x: buildingX,
+    y: buildingY,
+    team,
+    faction: state.players[team].faction,
+    type: unitType,
+    hp: uDef.hp,
+    maxHp: uDef.hp,
+    moved: true,
+    acted: true, // Newly spawned units wait until next turn
+    facing: team === 1 ? 1 : -1,
+    cargo: []
+  };
+  state.units.push(unit);
+  b.acted = true;
+  return { ok: true, unit, cost };
+}
+
+/**
+ * Dynamic Scarcity Market Trading (REQ-004, CRIT-011)
+ * Trade actions: 'sell_meat' (Meat -> 1 Coin), 'sell_wood' (Wood -> 1 Coin),
+ *                'buy_meat'  (Coin -> 1 Meat), 'buy_wood'  (Coin -> 1 Wood)
+ */
+export function getMarketRates(state, team) {
+  const p = state.players[team];
+  const r = p.resources;
+  const mp = p.marketPressure;
+
+  const calcRate = (sellAmt, buyAmt, pressureSteps) => {
+    let rate = 2; // Base 2 -> 1
+    if (sellAmt >= 8 || (buyAmt > 0 && sellAmt >= buyAmt * 3)) rate += 1;
+    rate += Math.floor(pressureSteps / 2);
+    return Math.min(4, Math.max(2, rate));
+  };
+
+  return {
+    sell_meat: { give: 'meat', giveAmt: calcRate(r.meat, r.coin, mp.sellMeat), get: 'coin', getAmt: 1 },
+    sell_wood: { give: 'wood', giveAmt: calcRate(r.wood, r.coin, mp.sellWood), get: 'coin', getAmt: 1 },
+    buy_meat:  { give: 'coin', giveAmt: calcRate(r.coin, r.meat, mp.buyMeat),  get: 'meat', getAmt: 1 },
+    buy_wood:  { give: 'coin', giveAmt: calcRate(r.coin, r.wood, mp.buyWood),  get: 'wood', getAmt: 1 }
+  };
+}
+
+export function executeMarketTrade(state, team, tradeKey) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  const rates = getMarketRates(state, team);
+  const offer = rates[tradeKey];
+  if (!offer) return { ok: false, reason: 'Unknown trade.' };
+
+  const p = state.players[team];
+  if (p.resources[offer.give] < offer.giveAmt) {
+    return { ok: false, reason: `Need ${offer.giveAmt} ${offer.give}.` };
+  }
+
+  p.resources[offer.give] -= offer.giveAmt;
+  p.resources[offer.get] += offer.getAmt;
+
+  if (tradeKey === 'sell_meat') {
+    p.marketPressure.sellMeat = Math.min(4, p.marketPressure.sellMeat + 1);
+    p.marketPressure.buyMeat = Math.max(0, p.marketPressure.buyMeat - 1);
+  } else if (tradeKey === 'sell_wood') {
+    p.marketPressure.sellWood = Math.min(4, p.marketPressure.sellWood + 1);
+    p.marketPressure.buyWood = Math.max(0, p.marketPressure.buyWood - 1);
+  } else if (tradeKey === 'buy_meat') {
+    p.marketPressure.buyMeat = Math.min(4, p.marketPressure.buyMeat + 1);
+    p.marketPressure.sellMeat = Math.max(0, p.marketPressure.sellMeat - 1);
+  } else if (tradeKey === 'buy_wood') {
+    p.marketPressure.buyWood = Math.min(4, p.marketPressure.buyWood + 1);
+    p.marketPressure.sellWood = Math.max(0, p.marketPressure.sellWood - 1);
+  }
+
+  return { ok: true, offer };
+}
+
+/**
+ * 7-Turn Commander Powers (REQ-009, CRIT-012)
+ */
+export function activateCommanderPower(state, team) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  const p = state.players[team];
+  if (p.powerCooldown > 0) {
+    return { ok: false, reason: `Power on cooldown (${p.powerCooldown} turns left).` };
+  }
+
+  p.powerCooldown = POWER_COOLDOWN;
+
+  if (p.faction === 'egyptians') {
+    for (const u of state.units) {
+      if (u.team === team) {
+        u.moved = false;
+        u.acted = false;
+      }
+    }
+    for (const b of state.buildings) {
+      if (b.team === team && !b.underConstruction) {
+        b.acted = false;
+      }
+    }
+  } else if (p.faction === 'vikings') {
+    p.meleeBoostActive = true;
+  } else if (p.faction === 'greeks') {
+    p.costDiscountActive = true;
+  }
+
+  return { ok: true, faction: p.faction, powerName: FACTIONS[p.faction].powerName };
+}
+
+/**
+ * Income Forecast, Turn Progression & Win Condition (REQ-002, REQ-010)
+ */
+export function getProjectedIncome(state, team) {
+  const income = { meat: 0, wood: 0, coin: 0 };
+  for (const u of state.units) {
+    if (u.team !== team || u.type !== 'villager') continue;
+    if (getBuildingAt(state, u.x, u.y)) continue; // Building site overrides resource gathering
+    const res = TERRAIN_TYPES[state.grid[u.y][u.x]].resource;
+    if (res) income[res] += 1;
+  }
+  return income;
+}
+
+export function endTurn(state) {
+  if (state.winner) return state;
+
+  const prevPlayer = state.players[state.activeTeam];
+  prevPlayer.meleeBoostActive = false;
+  prevPlayer.costDiscountActive = false;
+
+  // Switch active player
+  state.activeTeam = state.activeTeam === 1 ? 2 : 1;
+  if (state.activeTeam === 1) {
+    state.day += 1;
+  }
+
+  const nextTeam = state.activeTeam;
+  const nextPlayer = state.players[nextTeam];
+  state.turnEvents = [];
+
+  // 1. Tick 7-turn Commander Power cooldown
+  if (nextPlayer.powerCooldown > 0) {
+    nextPlayer.powerCooldown = Math.max(0, nextPlayer.powerCooldown - 1);
+  }
+
+  // 2. Decay market trade pressure every 2 days
+  if (state.day % 2 === 1) {
+    for (const k of Object.keys(nextPlayer.marketPressure)) {
+      nextPlayer.marketPressure[k] = Math.max(0, nextPlayer.marketPressure[k] - 1);
+    }
+  }
+
+  // 3. Complete 1-turn Under-Construction buildings & free Villager (DEC-005)
+  for (const b of state.buildings) {
+    if (b.team === nextTeam && b.underConstruction) {
+      b.turnsLeft -= 1;
+      if (b.turnsLeft <= 0) {
+        b.underConstruction = false;
+        b.hp = BUILDING_TYPES[b.type].hp;
+        b.maxHp = BUILDING_TYPES[b.type].hp;
+        b.acted = false;
+        state.turnEvents.push({ type: 'build_complete', x: b.x, y: b.y, buildingType: b.type });
+      }
+    } else if (b.team === nextTeam) {
+      b.acted = false;
+    }
+  }
+
+  // 4. Refresh units, apply HQ/Town +2 HP healing, and auto-harvest +1 resources
+  for (const u of state.units) {
+    if (u.team !== nextTeam) continue;
+    u.moved = false;
+    u.acted = false;
+
+    const bUnder = getBuildingAt(state, u.x, u.y);
+    if (bUnder && bUnder.team === nextTeam && !bUnder.underConstruction && BUILDING_TYPES[bUnder.type].heals) {
+      if (u.hp < u.maxHp) {
+        const healed = Math.min(u.maxHp - u.hp, BUILDING_TYPES[bUnder.type].heals);
+        u.hp += healed;
+        state.turnEvents.push({ type: 'heal', x: u.x, y: u.y, amount: healed });
+      }
+    }
+
+    if (u.type === 'villager' && !bUnder) {
+      const res = TERRAIN_TYPES[state.grid[u.y][u.x]].resource;
+      if (res) {
+        nextPlayer.resources[res] += 1;
+        state.turnEvents.push({ type: 'harvest', x: u.x, y: u.y, resource: res, amount: 1 });
+      }
+    }
+  }
+
+  checkWinCondition(state);
+  return state;
+}
+
+export function countTeamUnits(state, team) {
+  let count = 0;
+  for (const u of state.units) {
+    if (u.team === team) {
+      count += 1 + (u.cargo ? u.cargo.length : 0);
+    }
+  }
+  return count;
+}
+
+export function checkWinCondition(state) {
+  if (state.winner) return state.winner;
+
+  for (const team of [1, 2]) {
+    const enemyTeam = team === 1 ? 2 : 1;
+    const hasHq = state.buildings.some(b => b.team === team && b.type === 'hq');
+    if (!hasHq) {
+      state.winner = enemyTeam;
+      state.winReason = `${FACTIONS[state.players[team].faction].name} Headquarters was destroyed!`;
+      return state.winner;
+    }
+    if (countTeamUnits(state, team) === 0) {
+      state.winner = enemyTeam;
+      state.winReason = `All ${FACTIONS[state.players[team].faction].name} units were eliminated!`;
+      return state.winner;
+    }
+  }
+  return null;
+}

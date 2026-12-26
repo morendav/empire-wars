@@ -1,0 +1,164 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Empire Wars — Turn-Based Ancient Tactics</title>
+  <meta name="description" content="Turn-based grid tactics combining Advance Wars combat clarity with Age of Empires resource gathering, walls, and ancient factions." />
+  <link rel="stylesheet" href="./styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Top Commander & Economy Bar -->
+    <header class="top-hud">
+      <div class="commander-cluster">
+        <img id="hudCommanderPortrait" class="commander-portrait" src="./assets/sprites/portrait_commander_egyptian.png" alt="Commander Portrait" />
+        <div>
+          <div class="title-row">
+            <h1 class="game-title">Empire Wars</h1>
+            <span id="hudDayBadge" class="day-badge">DAY 1</span>
+            <span id="hudTurnPill" class="turn-pill">Your Turn</span>
+          </div>
+          <div class="resource-strip">
+            <div class="res-chip" title="Meat (Food) — Used to train all units">
+              <img src="./assets/sprites/icon_resource_meat.png" alt="Meat" />
+              <span id="resMeat">4</span>
+              <span id="incMeat" class="res-income">(+0/t)</span>
+            </div>
+            <div class="res-chip" title="Wood — Used to construct all buildings &amp; walls">
+              <img src="./assets/sprites/icon_resource_wood.png" alt="Wood" />
+              <span id="resWood">4</span>
+              <span id="incWood" class="res-income">(+0/t)</span>
+            </div>
+            <div class="res-chip" title="Coin (Gold Ore) — Used for units, buildings &amp; market trades">
+              <img src="./assets/sprites/icon_resource_coin.png" alt="Coin" />
+              <span id="resCoin">4</span>
+              <span id="incCoin" class="res-income">(+0/t)</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="hud-actions">
+        <button id="powerBtn" class="btn btn-gold" title="Activate 7-Turn Faction Commander Power">
+          Power: Ready
+        </button>
+        <button id="wallModeBtn" class="btn" title="Place instant non-traversable Walls anywhere in Line of Sight (1 Wood, 1 Coin)">
+          Build Wall (1🪵 1🪙)
+        </button>
+        <button id="marketBtn" class="btn" title="Open Dynamic Supply &amp; Demand Market">
+          Market
+        </button>
+        <button id="endTurnBtn" class="btn btn-emerald" title="Finish your turn and let the AI opponent act">
+          End Turn
+        </button>
+      </div>
+    </header>
+
+    <!-- Main 16x16 Tactical Grid + Right Command Inspector -->
+    <main class="battle-workspace">
+      <section class="board-frame" aria-label="Tactical Battlefield">
+        <canvas id="battleCanvas" width="1024" height="1024"></canvas>
+      </section>
+
+      <aside class="command-sidebar" aria-label="Tactical Inspector and Actions">
+        <!-- Dynamic Scarcity Market Drawer -->
+        <div id="marketDrawer" class="market-drawer">
+          <div class="panel-header" style="margin-bottom:2px;">
+            <h2 class="panel-title">Supply &amp; Demand Market</h2>
+            <button id="closeMarketBtn" class="btn" style="padding:3px 8px;font-size:0.72rem;">Close</button>
+          </div>
+          <div style="font-size:0.73rem;color:var(--text-sand);">
+            Rates adjust dynamically based on your scarcity &amp; recover every 2 days.
+          </div>
+          <div id="marketButtonsGrid" class="market-grid"></div>
+        </div>
+
+        <!-- Selected Tile / Terrain Card -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2 id="tilePanelTitle" class="panel-title">Terrain Inspector</h2>
+            <span id="tileCoordsLabel" style="font-size:0.74rem;color:var(--text-muted);">[2, 13]</span>
+          </div>
+          <div id="terrainSummary"></div>
+        </div>
+
+        <!-- Selected Unit or Building Action Card -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2 id="selectionPanelTitle" class="panel-title">Unit / Structure</h2>
+            <span id="selectionOwnerBadge" style="font-size:0.73rem;color:var(--text-sand);"></span>
+          </div>
+          <div id="selectionContent" style="font-size:0.8rem;color:var(--text-muted);">
+            Select a unit or building on the map to issue orders.
+          </div>
+        </div>
+
+        <!-- Battle Log & Match Settings -->
+        <div class="panel-card">
+          <div class="panel-header">
+            <h2 class="panel-title">Battle Chronicle</h2>
+            <div style="display:flex;gap:5px;">
+              <button id="toggleFogBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">Fog: ON</button>
+              <button id="toggleGridBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">Grid: ON</button>
+              <button id="newMatchBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">New Match</button>
+            </div>
+          </div>
+          <div id="battleLog" class="battle-log"></div>
+        </div>
+      </aside>
+    </main>
+  </div>
+
+  <!-- Faction Selection / New Campaign Modal -->
+  <div id="setupModal" class="modal-backdrop">
+    <div class="modal-box">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;">
+        <h2 class="panel-title" style="font-size:1.15rem;">Choose Your Faction</h2>
+        <button id="closeSetupBtn" class="btn" style="padding:4px 10px;font-size:0.75rem;">Resume Current</button>
+      </div>
+      <p style="font-size:0.82rem;color:var(--text-sand);margin:6px 0 12px;">
+        All factions share balanced unit stats with themed architecture and a unique 7-turn Commander Power. Destroy the enemy HQ or eliminate all enemy units to win.
+      </p>
+
+      <div style="font-size:0.76rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">
+        Your Faction
+      </div>
+      <div id="playerFactionCards" class="faction-cards"></div>
+
+      <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px;margin-top:16px;padding-top:14px;border-top:1px solid var(--border-subtle);">
+        <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+          <label style="font-size:0.8rem;font-weight:700;color:var(--text-sand);">
+            AI Opponent:
+            <select id="aiFactionSelect" style="margin-left:6px;background:#0f141c;color:var(--text-ivory);border:1px solid var(--border-subtle);border-radius:7px;padding:5px 9px;font-family:inherit;font-weight:700;">
+              <option value="greeks">Greeks (Pericles)</option>
+              <option value="vikings">Vikings (Ragnar)</option>
+              <option value="egyptians">Egyptians (Ramesses)</option>
+            </select>
+          </label>
+          <label style="font-size:0.8rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:5px;cursor:pointer;">
+            <input id="setupFogCheckbox" type="checkbox" checked />
+            Fog of War
+          </label>
+        </div>
+        <button id="startMatchBtn" class="btn btn-gold" style="padding:10px 20px;font-size:0.88rem;">
+          Start Campaign
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Victory / Defeat Modal -->
+  <div id="victoryModal" class="modal-backdrop">
+    <div class="modal-box" style="max-width:440px;text-align:center;">
+      <h2 id="victoryTitle" class="panel-title" style="font-size:1.45rem;margin-bottom:8px;">Victory!</h2>
+      <p id="victoryDesc" style="font-size:0.9rem;color:var(--text-sand);margin:0 0 18px;"></p>
+      <button id="playAgainBtn" class="btn btn-gold" style="padding:10px 24px;font-size:0.9rem;">
+        New Campaign
+      </button>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>

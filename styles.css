@@ -1,0 +1,529 @@
+/* Empire Wars — Crafted Vanilla CSS Tactical Design System */
+@import url('https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap');
+
+:root {
+  --bg-obsidian: #11161d;
+  --bg-panel: #19212c;
+  --bg-panel-elevated: #222d3c;
+  --bg-panel-hover: #2b394c;
+  --border-subtle: rgba(226, 212, 183, 0.16);
+  --border-bronze: rgba(217, 164, 65, 0.48);
+  --text-ivory: #f6f2e9;
+  --text-sand: #cbbba0;
+  --text-muted: #8e9bae;
+  --accent-gold: #e5a93b;
+  --accent-gold-bright: #fcd34d;
+  --accent-emerald: #22c55e;
+  --accent-crimson: #ef4444;
+  --accent-sky: #38bdf8;
+  --shadow-heavy: 0 18px 42px rgba(0, 0, 0, 0.55);
+  --radius-md: 10px;
+  --radius-lg: 14px;
+}
+
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  min-height: 100vh;
+  background-color: var(--bg-obsidian);
+  background-image: radial-gradient(circle at 50% 0%, #1f2a38 0%, #0e1319 75%);
+  color: var(--text-ivory);
+  font-family: 'Plus Jakarta Sans', system-ui, -apple-system, sans-serif;
+  -webkit-font-smoothing: antialiased;
+  user-select: none;
+}
+
+/* App Shell */
+.app-shell {
+  max-width: 1360px;
+  margin: 0 auto;
+  padding: 10px 14px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 100vh;
+}
+
+/* Top Tactical Command Bar */
+.top-hud {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  background: linear-gradient(180deg, #202a38 0%, #171f2a 100%);
+  border: 1px solid var(--border-bronze);
+  border-radius: var(--radius-lg);
+  padding: 8px 14px;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
+}
+
+.commander-cluster {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.commander-portrait {
+  width: 54px;
+  height: 54px;
+  border-radius: 10px;
+  background: #10151c;
+  border: 2px solid var(--accent-gold);
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.title-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.game-title {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 1.05rem;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  margin: 0;
+  color: var(--text-ivory);
+}
+
+.day-badge {
+  background: var(--accent-gold);
+  color: #11161d;
+  font-size: 0.72rem;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  padding: 2px 8px;
+  border-radius: 6px;
+}
+
+.turn-pill {
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(34, 197, 94, 0.16);
+  color: #86efac;
+  border: 1px solid rgba(34, 197, 94, 0.4);
+}
+
+.turn-pill.ai-turn {
+  background: rgba(239, 68, 68, 0.18);
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.45);
+}
+
+/* Resource Counters */
+.resource-strip {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-top: 5px;
+  flex-wrap: wrap;
+}
+
+.res-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  background: rgba(13, 18, 25, 0.72);
+  border: 1px solid var(--border-subtle);
+  padding: 3px 9px;
+  border-radius: 8px;
+  font-size: 0.84rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+}
+
+.res-chip img {
+  width: 19px;
+  height: 19px;
+  object-fit: contain;
+}
+
+.res-income {
+  color: #4ade80;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+/* Top Action Controls */
+.hud-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  font-family: inherit;
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 8px 13px;
+  border-radius: 9px;
+  border: 1px solid var(--border-subtle);
+  background: var(--bg-panel-elevated);
+  color: var(--text-ivory);
+  cursor: pointer;
+  transition: transform 0.12s ease, background 0.15s ease, border-color 0.15s ease;
+}
+
+.btn:hover:not(:disabled) {
+  background: var(--bg-panel-hover);
+  border-color: rgba(246, 242, 233, 0.35);
+  transform: translateY(-1px);
+}
+
+.btn:active:not(:disabled) {
+  transform: translateY(0);
+}
+
+.btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.btn-gold {
+  background: linear-gradient(180deg, #f0b643 0%, #c98a1e 100%);
+  color: #14181f;
+  border-color: #fde68a;
+}
+
+.btn-gold:hover:not(:disabled) {
+  background: linear-gradient(180deg, #f7c459 0%, #da9824 100%);
+  border-color: #ffffff;
+}
+
+.btn-emerald {
+  background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+  color: #07190e;
+  border-color: #86efac;
+}
+
+.btn-emerald:hover:not(:disabled) {
+  background: linear-gradient(180deg, #34d399 0%, #16a34a 100%);
+}
+
+.btn-danger {
+  background: rgba(185, 28, 28, 0.28);
+  color: #fecaca;
+  border-color: rgba(248, 113, 113, 0.45);
+}
+
+.btn-danger:hover:not(:disabled) {
+  background: rgba(220, 38, 38, 0.48);
+}
+
+.btn-active-mode {
+  background: rgba(34, 197, 94, 0.24);
+  border-color: #4ade80;
+  color: #bbf7d0;
+}
+
+/* Main Workspace Layout: Board + Command Sidebar */
+.battle-workspace {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 340px;
+  gap: 14px;
+  align-items: start;
+  flex: 1;
+}
+
+@media (max-width: 1024px) {
+  .battle-workspace {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* Board Viewport */
+.board-frame {
+  position: relative;
+  width: 100%;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  background: #0c1016;
+  border: 2px solid rgba(217, 164, 65, 0.36);
+  border-radius: var(--radius-lg);
+  padding: 6px;
+  box-shadow: var(--shadow-heavy);
+  overflow: hidden;
+}
+
+#battleCanvas {
+  width: 100%;
+  max-width: min(100%, 78vh);
+  height: auto;
+  aspect-ratio: 1 / 1;
+  display: block;
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+/* Floating Market Drawer */
+.market-drawer {
+  background: linear-gradient(180deg, #212c3b 0%, #171f2b 100%);
+  border: 1px solid var(--border-bronze);
+  border-radius: var(--radius-md);
+  padding: 10px 12px;
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.market-drawer.open {
+  display: flex;
+}
+
+.market-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 7px;
+}
+
+.trade-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 7px 10px;
+  font-size: 0.77rem;
+  font-weight: 700;
+  border-radius: 8px;
+  background: rgba(15, 20, 28, 0.78);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-ivory);
+  cursor: pointer;
+}
+
+.trade-btn:hover:not(:disabled) {
+  border-color: var(--accent-gold);
+  background: rgba(229, 169, 59, 0.14);
+}
+
+.trade-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+
+/* Right Tactical Command Sidebar */
+.command-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.panel-card {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-subtle);
+  border-radius: var(--radius-lg);
+  padding: 12px;
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.25);
+}
+
+.panel-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.panel-title {
+  font-family: 'Cinzel', Georgia, serif;
+  font-size: 0.85rem;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  color: var(--accent-gold-bright);
+  margin: 0;
+}
+
+.entity-summary {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.entity-thumb {
+  width: 48px;
+  height: 48px;
+  border-radius: 9px;
+  background: rgba(12, 16, 22, 0.7);
+  border: 1px solid var(--border-subtle);
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.stat-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 7px;
+}
+
+.stat-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  background: rgba(12, 16, 22, 0.65);
+  border: 1px solid var(--border-subtle);
+  padding: 2px 7px;
+  border-radius: 6px;
+  color: var(--text-sand);
+}
+
+/* Train / Build Action List */
+.action-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 9px;
+}
+
+.action-item-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: var(--bg-panel-elevated);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-ivory);
+  cursor: pointer;
+  text-align: left;
+  font-family: inherit;
+  transition: background 0.14s ease, border-color 0.14s ease;
+}
+
+.action-item-btn:hover:not(:disabled) {
+  background: var(--bg-panel-hover);
+  border-color: var(--accent-gold);
+}
+
+.action-item-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+}
+
+.action-item-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.action-item-left img {
+  width: 30px;
+  height: 30px;
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.cost-tag {
+  font-size: 0.74rem;
+  font-weight: 800;
+  color: var(--accent-gold-bright);
+  white-space: nowrap;
+}
+
+.cost-tag.discounted {
+  color: #4ade80;
+}
+
+/* Battle Log & Utility Footer */
+.battle-log {
+  font-size: 0.76rem;
+  color: var(--text-sand);
+  line-height: 1.45;
+  max-height: 92px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+/* Modals (Faction Setup & Victory) */
+.modal-backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(8, 11, 16, 0.82);
+  backdrop-filter: blur(4px);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  padding: 16px;
+  z-index: 50;
+}
+
+.modal-backdrop.open {
+  display: flex;
+}
+
+.modal-box {
+  width: 100%;
+  max-width: 680px;
+  background: linear-gradient(180deg, #1f2937 0%, #141b24 100%);
+  border: 1.5px solid var(--border-bronze);
+  border-radius: 16px;
+  padding: 20px 22px;
+  box-shadow: var(--shadow-heavy);
+}
+
+.faction-cards {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-top: 10px;
+}
+
+@media (max-width: 640px) {
+  .faction-cards {
+    grid-template-columns: 1fr;
+  }
+}
+
+.faction-card {
+  background: rgba(13, 18, 25, 0.75);
+  border: 2px solid var(--border-subtle);
+  border-radius: 12px;
+  padding: 11px;
+  cursor: pointer;
+  text-align: left;
+  color: var(--text-ivory);
+  font-family: inherit;
+  transition: border-color 0.15s ease, transform 0.12s ease;
+}
+
+.faction-card:hover {
+  transform: translateY(-2px);
+  border-color: rgba(246, 242, 233, 0.4);
+}
+
+.faction-card.selected {
+  border-color: var(--accent-gold);
+  background: rgba(229, 169, 59, 0.13);
+}
+
+.faction-card img {
+  width: 58px;
+  height: 58px;
+  object-fit: contain;
+  border-radius: 8px;
+  background: #0d1218;
+  border: 1px solid var(--border-subtle);
+}

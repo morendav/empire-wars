@@ -1,0 +1,866 @@
+// Main Interactive Controller & UI Binder for Empire Wars
+import {
+  FACTIONS,
+  TERRAIN_TYPES,
+  UNIT_TYPES,
+  BUILDING_TYPES,
+  WALL_SHAPES
+} from './constants.js';
+import {
+  createGameState,
+  getUnitAt,
+  getBuildingAt,
+  getUnitById,
+  getBuildingById,
+  getEffectiveCost,
+  canAfford,
+  computeVisibility,
+  getReachableTiles,
+  moveUnit,
+  waitUnit,
+  getWagonDropTiles,
+  unloadWagon,
+  getAttackTargets,
+  previewCombat,
+  executeCombat,
+  getBuildableByVillager,
+  startVillagerBuild,
+  canPlaceWallAt,
+  placeWall,
+  flipWallOrientation,
+  demolishBuilding,
+  spawnUnit,
+  getMarketRates,
+  executeMarketTrade,
+  activateCommanderPower,
+  getProjectedIncome,
+  endTurn
+} from './engine.js';
+import { runAiTurn } from './ai.js';
+import { VfxManager } from './vfx.js';
+import { BattlefieldRenderer } from './renderer.js';
+
+const canvas = document.getElementById('battleCanvas');
+const vfx = new VfxManager();
+const renderer = new BattlefieldRenderer(canvas, vfx);
+
+let state = null;
+let chosenPlayerFaction = 'egyptians';
+let aiPlaybackRunning = false;
+
+const uiState = {
+  selectedTile: { x: 2, y: 12 },
+  selectedUnitId: null,
+  selectedTowerId: null,
+  reachable: null,
+  attackTargets: [],
+  hoverTile: null,
+  hoverForecast: null,
+  wallBuildMode: false,
+  wallValidTiles: null,
+  pendingUnloadIdx: null,
+  wagonDropTiles: []
+};
+
+const logs = [];
+
+function addLog(msg) {
+  logs.unshift(msg);
+  if (logs.length > 24) logs.pop();
+  const el = document.getElementById('battleLog');
+  el.innerHTML = logs.map(line => `<div>• ${escapeHtml(line)}</div>`).join('');
+}
+
+function escapeHtml(str) {
+  return String(str).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+function clearSelectionModes() {
+  uiState.selectedUnitId = null;
+  uiState.selectedTowerId = null;
+  uiState.reachable = null;
+  uiState.attackTargets = [];
+  uiState.hoverForecast = null;
+  uiState.pendingUnloadIdx = null;
+  uiState.wagonDropTiles = [];
+}
+
+function computeAllValidWallTiles() {
+  const valid = new Set();
+  for (let y = 0; y < state.size; y++) {
+    for (let x = 0; x < state.size; x++) {
+      if (canPlaceWallAt(state, 1, x, y)) valid.add(`${x},${y}`);
+    }
+  }
+  return valid;
+}
+
+function selectTile(x, y) {
+  uiState.selectedTile = { x, y };
+  clearSelectionModes();
+
+  if (state.activeTeam !== 1 || state.winner || aiPlaybackRunning) {
+    refreshHud();
+    return;
+  }
+
+  if (uiState.wallBuildMode) {
+    uiState.wallValidTiles = computeAllValidWallTiles();
+    refreshHud();
+    return;
+  }
+
+  const unit = getUnitAt(state, x, y);
+  const bldg = getBuildingAt(state, x, y);
+
+  if (unit && unit.team === 1 && !unit.acted) {
+    uiState.selectedUnitId = unit.id;
+    if (!unit.moved) {
+      uiState.reachable = getReachableTiles(state, unit.id);
+    }
+    uiState.attackTargets = getAttackTargets(state, unit.id, false);
+  } else if (bldg && bldg.team === 1 && bldg.type === 'tower' && !bldg.underConstruction && !bldg.acted) {
+    uiState.selectedTowerId = bldg.id;
+    uiState.attackTargets = getAttackTargets(state, bldg.id, true);
+  }
+
+  refreshHud();
+}
+
+function startNewMatch({ playerFaction = 'egyptians', aiFaction = 'greeks', fogOfWar = true } = {}) {
+  state = createGameState({ playerFaction, aiFaction, fogOfWar });
+  uiState.wallBuildMode = false;
+  uiState.wallValidTiles = null;
+  logs.length = 0;
+
+  document.getElementById('victoryModal').classList.remove('open');
+  document.getElementById('setupModal').classList.remove('open');
+
+  addLog(`Campaign started: ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`);
+  selectTile(2, 12);
+}
+
+function getGridFromEvent(e) {
+  const rect = canvas.getBoundingClientRect();
+  const x = Math.min(state.size - 1, Math.max(0, Math.floor(((e.clientX - rect.left) / rect.width) * state.size)));
+  const y = Math.min(state.size - 1, Math.max(0, Math.floor(((e.clientY - rect.top) / rect.height) * state.size)));
+  return { x, y };
+}
+
+canvas.addEventListener('mousemove', e => {
+  if (!state) return;
+  const pt = getGridFromEvent(e);
+  uiState.hoverTile = pt;
+  uiState.hoverForecast = null;
+
+  if (uiState.attackTargets.some(t => t.x === pt.x && t.y === pt.y)) {
+    if (uiState.selectedUnitId) {
+      uiState.hoverForecast = previewCombat(state, uiState.selectedUnitId, pt.x, pt.y, false);
+    } else if (uiState.selectedTowerId) {
+      uiState.hoverForecast = previewCombat(state, uiState.selectedTowerId, pt.x, pt.y, true);
+    }
+  }
+});
+
+canvas.addEventListener('mouseleave', () => {
+  uiState.hoverTile = null;
+  uiState.hoverForecast = null;
+});
+
+canvas.addEventListener('click', async e => {
+  if (!state) return;
+
+  // Click-to-Fast-Forward active animation
+  if (vfx.isBusy) {
+    vfx.skipActive();
+    return;
+  }
+  if (aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+
+  const { x, y } = getGridFromEvent(e);
+
+  // 1. Instant Wall Placement Mode
+  if (uiState.wallBuildMode) {
+    if (canPlaceWallAt(state, 1, x, y)) {
+      const res = placeWall(state, 1, x, y);
+      if (res.ok) {
+        vfx.spawnBurst(x, y, 'dust');
+        addLog(`Built Stone Wall at [${x}, ${y}].`);
+        uiState.selectedTile = { x, y };
+        uiState.wallValidTiles = computeAllValidWallTiles();
+        refreshHud();
+      } else {
+        addLog(res.reason);
+      }
+    } else {
+      // Exit wall build mode and inspect clicked square
+      uiState.wallBuildMode = false;
+      uiState.wallValidTiles = null;
+      selectTile(x, y);
+    }
+    return;
+  }
+
+  // 2. Wagon Unload Drop Mode
+  if (uiState.pendingUnloadIdx !== null && uiState.selectedUnitId) {
+    if (uiState.wagonDropTiles.some(t => t.x === x && t.y === y)) {
+      const res = unloadWagon(state, uiState.selectedUnitId, uiState.pendingUnloadIdx, x, y);
+      if (res.ok) {
+        vfx.spawnBurst(x, y, 'dust');
+        addLog(`Unloaded ${UNIT_TYPES[res.unit.type].name} at [${x}, ${y}].`);
+      }
+      selectTile(x, y);
+      return;
+    }
+    uiState.pendingUnloadIdx = null;
+    uiState.wagonDropTiles = [];
+  }
+
+  // 3. Execute Attack if clicking a highlighted Red Target
+  if (uiState.attackTargets.some(t => t.x === x && t.y === y)) {
+    const isTower = Boolean(uiState.selectedTowerId);
+    const attackerId = isTower ? uiState.selectedTowerId : uiState.selectedUnitId;
+    const res = executeCombat(state, attackerId, x, y, isTower);
+    if (res.ok) {
+      const cr = res.combatResult;
+      clearSelectionModes();
+      uiState.selectedTile = { x, y };
+      refreshHud();
+      await vfx.playCombat(cr);
+      addLog(
+        `${isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
+          cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
+        } for -${cr.damage} HP${cr.counterDamage > 0 ? ` (counter -${cr.counterDamage} HP)` : ''}.`
+      );
+      checkAndShowVictory();
+      refreshHud();
+    }
+    return;
+  }
+
+  // 4. Execute Unit Movement if clicking a Reachable Square
+  if (
+    uiState.selectedUnitId &&
+    uiState.reachable &&
+    uiState.reachable.stoppable.has(`${x},${y}`) &&
+    !(uiState.selectedTile.x === x && uiState.selectedTile.y === y)
+  ) {
+    const movingId = uiState.selectedUnitId;
+    const mv = moveUnit(state, movingId, x, y);
+    if (mv.ok) {
+      clearSelectionModes();
+      uiState.selectedTile = { x, y };
+      refreshHud();
+      await vfx.playMove(movingId, mv.path);
+
+      if (mv.loadedIntoWagon) {
+        addLog(`Loaded soldier into Wagon at [${x}, ${y}].`);
+        selectTile(x, y);
+        return;
+      }
+      if (mv.ambushed) {
+        addLog('Ambush! Movement halted by hidden enemy in Forest!');
+        refreshHud();
+        return;
+      }
+
+      const movedUnit = getUnitById(state, movingId);
+      if (movedUnit && !movedUnit.acted) {
+        const postTargets = getAttackTargets(state, movedUnit.id, false);
+        const canBuild = getBuildableByVillager(state, movedUnit.id).length > 0;
+        const canUnload = movedUnit.type === 'wagon' && movedUnit.cargo.length > 0 && getWagonDropTiles(state, movedUnit.id).length > 0;
+
+        if (postTargets.length > 0 || canBuild || canUnload) {
+          selectTile(movedUnit.x, movedUnit.y);
+          return;
+        }
+        // Auto-wait standard combat units when no enemies are adjacent after moving
+        waitUnit(state, movedUnit.id);
+      }
+      selectTile(x, y);
+    }
+    return;
+  }
+
+  // 5. Clicking an already-selected Owned Wall flips its visual orientation freely!
+  const bldgHere = getBuildingAt(state, x, y);
+  const unitHere = getUnitAt(state, x, y);
+  if (
+    bldgHere &&
+    bldgHere.type === 'wall' &&
+    bldgHere.team === 1 &&
+    !unitHere &&
+    uiState.selectedTile.x === x &&
+    uiState.selectedTile.y === y
+  ) {
+    const flipped = flipWallOrientation(state, 1, x, y);
+    if (flipped.ok) {
+      addLog(`Wall orientation set to ${flipped.label}.`);
+      refreshHud();
+      return;
+    }
+  }
+
+  selectTile(x, y);
+});
+
+// HUD & Sidebar Rendering
+function refreshHud() {
+  if (!state) return;
+  const p1 = state.players[1];
+  const fac = FACTIONS[p1.faction];
+  const income = getProjectedIncome(state, 1);
+
+  document.getElementById('hudCommanderPortrait').src = `./assets/sprites/${fac.portrait}`;
+  document.getElementById('hudDayBadge').textContent = `DAY ${state.day}`;
+
+  const turnPill = document.getElementById('hudTurnPill');
+  if (state.activeTeam === 1 && !aiPlaybackRunning) {
+    turnPill.textContent = `${fac.name} · Your Turn`;
+    turnPill.classList.remove('ai-turn');
+  } else {
+    turnPill.textContent = `${FACTIONS[state.players[2].faction].name} · AI Turn`;
+    turnPill.classList.add('ai-turn');
+  }
+
+  document.getElementById('resMeat').textContent = p1.resources.meat;
+  document.getElementById('resWood').textContent = p1.resources.wood;
+  document.getElementById('resCoin').textContent = p1.resources.coin;
+  document.getElementById('incMeat').textContent = `(+${income.meat}/t)`;
+  document.getElementById('incWood').textContent = `(+${income.wood}/t)`;
+  document.getElementById('incCoin').textContent = `(+${income.coin}/t)`;
+
+  // Commander Power Button
+  const powerBtn = document.getElementById('powerBtn');
+  const myTurn = state.activeTeam === 1 && !aiPlaybackRunning && !state.winner;
+  if (p1.meleeBoostActive || p1.costDiscountActive) {
+    powerBtn.textContent = `${fac.powerName}: ACTIVE!`;
+    powerBtn.disabled = true;
+  } else if (p1.powerCooldown === 0) {
+    powerBtn.textContent = `⚡ ${fac.powerName} (Ready)`;
+    powerBtn.disabled = !myTurn;
+  } else {
+    powerBtn.textContent = `${fac.powerName} (${p1.powerCooldown}t)`;
+    powerBtn.disabled = true;
+  }
+  powerBtn.title = `${fac.powerName} (7-turn cooldown): ${fac.powerDesc}`;
+
+  // Wall Mode Button
+  const wallCost = getEffectiveCost(state, 1, BUILDING_TYPES.wall.cost);
+  const wallBtn = document.getElementById('wallModeBtn');
+  wallBtn.textContent = uiState.wallBuildMode
+    ? 'Cancel Wall Mode'
+    : `Build Wall (${wallCost.wood}🪵 ${wallCost.coin}🪙)`;
+  wallBtn.classList.toggle('btn-active-mode', uiState.wallBuildMode);
+  wallBtn.disabled = !myTurn;
+
+  document.getElementById('marketBtn').disabled = !myTurn;
+  document.getElementById('endTurnBtn').disabled = !myTurn;
+
+  renderMarketButtons(myTurn);
+  renderTerrainInspector();
+  renderSelectionInspector(myTurn);
+}
+
+function renderMarketButtons(myTurn) {
+  const rates = getMarketRates(state, 1);
+  const r = state.players[1].resources;
+  const items = [
+    { key: 'sell_meat', label: `Give ${rates.sell_meat.giveAmt} 🥩`, out: '+1 🪙', ok: r.meat >= rates.sell_meat.giveAmt },
+    { key: 'sell_wood', label: `Give ${rates.sell_wood.giveAmt} 🪵`, out: '+1 🪙', ok: r.wood >= rates.sell_wood.giveAmt },
+    { key: 'buy_meat',  label: `Give ${rates.buy_meat.giveAmt} 🪙`,  out: '+1 🥩', ok: r.coin >= rates.buy_meat.giveAmt },
+    { key: 'buy_wood',  label: `Give ${rates.buy_wood.giveAmt} 🪙`,  out: '+1 🪵', ok: r.coin >= rates.buy_wood.giveAmt }
+  ];
+
+  const grid = document.getElementById('marketButtonsGrid');
+  grid.innerHTML = items
+    .map(
+      it => `
+      <button class="trade-btn" data-trade="${it.key}" ${!myTurn || !it.ok ? 'disabled' : ''}>
+        <span>${it.label}</span>
+        <span style="color:var(--accent-gold-bright);">→ ${it.out}</span>
+      </button>`
+    )
+    .join('');
+
+  grid.querySelectorAll('[data-trade]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const res = executeMarketTrade(state, 1, btn.dataset.trade);
+      if (res.ok) {
+        addLog(`Market trade: exchanged ${res.offer.giveAmt} ${res.offer.give} for +1 ${res.offer.get}.`);
+        refreshHud();
+      }
+    });
+  });
+}
+
+function renderTerrainInspector() {
+  const { x, y } = uiState.selectedTile;
+  const tDef = TERRAIN_TYPES[state.grid[y][x]];
+  const { visibleTiles } = computeVisibility(state, 1);
+  const vis = visibleTiles.has(`${x},${y}`);
+
+  document.getElementById('tileCoordsLabel').textContent = `[${x}, ${y}] ${vis ? '· In Sight' : '· Fogged'}`;
+  const resTag = tDef.resource
+    ? `<span class="stat-pill" style="color:#86efac;">Yields +1 ${tDef.resource.toUpperCase()}/turn</span>`
+    : '';
+  const stealthTag = tDef.stealth ? `<span class="stat-pill">Forest Stealth</span>` : '';
+
+  document.getElementById('terrainSummary').innerHTML = `
+    <div class="entity-summary">
+      <img class="entity-thumb" src="./assets/sprites/${tDef.sprite}" alt="${tDef.name}" />
+      <div>
+        <div style="font-weight:800;font-size:0.9rem;">${tDef.name}</div>
+        <div class="stat-pills">
+          <span class="stat-pill">Cover: ${'★'.repeat(tDef.stars) || '0★'}</span>
+          <span class="stat-pill">Foot: ${tDef.moveCost.soldier}</span>
+          <span class="stat-pill">Mount: ${tDef.moveCost.stable}</span>
+          ${resTag}
+          ${stealthTag}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSelectionInspector(myTurn) {
+  const { x, y } = uiState.selectedTile;
+  const { visibleUnits } = computeVisibility(state, 1);
+  const unit = getUnitAt(state, x, y);
+  const visUnit = unit && (unit.team === 1 || visibleUnits.has(unit.id)) ? unit : null;
+  const bldg = getBuildingAt(state, x, y);
+
+  const titleEl = document.getElementById('selectionPanelTitle');
+  const ownerEl = document.getElementById('selectionOwnerBadge');
+  const box = document.getElementById('selectionContent');
+
+  if (!visUnit && !bldg) {
+    titleEl.textContent = 'Empty Square';
+    ownerEl.textContent = '';
+    if (myTurn && canPlaceWallAt(state, 1, x, y)) {
+      const wc = getEffectiveCost(state, 1, BUILDING_TYPES.wall.cost);
+      const ok = canAfford(state, 1, wc);
+      box.innerHTML = `
+        <div style="margin-bottom:8px;">Open square within Line of Sight.</div>
+        <button id="quickWallBtn" class="btn" style="width:100%;" ${!ok ? 'disabled' : ''}>
+          Construct Stone Wall (${wc.wood}🪵 ${wc.coin}🪙)
+        </button>
+      `;
+      document.getElementById('quickWallBtn')?.addEventListener('click', () => {
+        const res = placeWall(state, 1, x, y);
+        if (res.ok) {
+          vfx.spawnBurst(x, y, 'dust');
+          addLog(`Built Stone Wall at [${x}, ${y}].`);
+          selectTile(x, y);
+        }
+      });
+    } else {
+      box.textContent = 'Select one of your units or buildings to move, attack, construct, or train troops.';
+    }
+    return;
+  }
+
+  const sections = [];
+
+  // 1. Unit Section (if visible unit present)
+  if (visUnit) {
+    const uDef = UNIT_TYPES[visUnit.type];
+    const fObj = FACTIONS[visUnit.faction];
+    titleEl.textContent = uDef.name;
+    ownerEl.textContent = `${fObj.name} (${visUnit.team === 1 ? 'You' : 'AI'})`;
+
+    let unitActionsHtml = '';
+    if (myTurn && visUnit.team === 1 && !visUnit.acted) {
+      // Villager construction buttons
+      const buildOptions = getBuildableByVillager(state, visUnit.id);
+      if (buildOptions.length > 0) {
+        const discount = state.players[1].costDiscountActive;
+        unitActionsHtml += `<div class="action-list">` +
+          buildOptions
+            .map(bKey => {
+              const bDef = BUILDING_TYPES[bKey];
+              const cost = getEffectiveCost(state, 1, bDef.cost);
+              const ok = canAfford(state, 1, cost);
+              return `
+                <button class="action-item-btn" data-vbuild="${bKey}" ${!ok ? 'disabled' : ''}>
+                  <span class="action-item-left">
+                    <img src="./assets/sprites/building_${fObj.spritePrefix}_${bKey}.png" alt="${bDef.name}" />
+                    <span>
+                      <strong style="display:block;font-size:0.8rem;">Build ${bDef.name}</strong>
+                      <span style="font-size:0.7rem;color:var(--text-muted);">1-turn build · Frees Villager</span>
+                    </span>
+                  </span>
+                  <span class="cost-tag ${discount ? 'discounted' : ''}">${cost.wood}🪵 ${cost.coin}🪙</span>
+                </button>`;
+            })
+            .join('') +
+          `</div>`;
+      }
+
+      // Wagon unload passenger buttons
+      if (visUnit.type === 'wagon' && visUnit.cargo.length > 0) {
+        const drops = getWagonDropTiles(state, visUnit.id);
+        unitActionsHtml += `<div class="action-list">` +
+          visUnit.cargo
+            .map((p, idx) => `
+              <button class="action-item-btn" data-unload="${idx}" ${drops.length === 0 ? 'disabled' : ''}>
+                <span class="action-item-left">
+                  <img src="./assets/sprites/unit_${fObj.spritePrefix}_${p.type}.png" alt="${p.type}" />
+                  <span><strong>Unload ${UNIT_TYPES[p.type].name}</strong> (${p.hp}/10 HP)</span>
+                </span>
+                <span class="cost-tag">Select Tile</span>
+              </button>`)
+            .join('') +
+          `</div>`;
+      }
+
+      unitActionsHtml += `
+        <div style="margin-top:8px;">
+          <button id="waitUnitBtn" class="btn" style="width:100%;">End Unit Action (Wait)</button>
+        </div>`;
+    }
+
+    sections.push(`
+      <div>
+        <div class="entity-summary">
+          <img class="entity-thumb" src="./assets/sprites/unit_${fObj.spritePrefix}_${visUnit.type}.png" alt="${uDef.name}" />
+          <div>
+            <div style="font-weight:800;color:var(--text-ivory);">${uDef.name} · ${visUnit.hp}/10 HP</div>
+            <div style="font-size:0.73rem;color:var(--text-sand);">${uDef.desc}</div>
+          </div>
+        </div>
+        <div class="stat-pills">
+          <span class="stat-pill">Power: ${uDef.power}</span>
+          <span class="stat-pill">Armor: ${uDef.armor}</span>
+          <span class="stat-pill">Move: ${uDef.move}</span>
+          <span class="stat-pill">Range: ${uDef.maxRange > 0 ? (uDef.minRange === uDef.maxRange ? uDef.maxRange : `${uDef.minRange}–${uDef.maxRange}`) : '—'}</span>
+          <span class="stat-pill">Sight: ${uDef.vision}</span>
+        </div>
+        ${unitActionsHtml}
+      </div>
+    `);
+  }
+
+  // 2. Building Section (if building present on square)
+  if (bldg) {
+    const bDef = BUILDING_TYPES[bldg.type];
+    const fObj = FACTIONS[bldg.faction];
+    if (!visUnit) {
+      titleEl.textContent = bldg.underConstruction ? `${bDef.name} (Building...)` : bDef.name;
+      ownerEl.textContent = `${fObj.name} (${bldg.team === 1 ? 'You' : 'AI'})`;
+    }
+
+    const bSprite =
+      bldg.type === 'wall'
+        ? 'building_wall_straight.png'
+        : bldg.underConstruction
+        ? 'building_under_construction.png'
+        : `building_${fObj.spritePrefix}_${bldg.type}.png`;
+
+    let bActionsHtml = '';
+    if (myTurn && bldg.team === 1) {
+      // Production spawns (when unoccupied and not acted)
+      if (!bldg.underConstruction && !bldg.acted && bDef.spawns.length > 0 && !unit) {
+        const discount = state.players[1].costDiscountActive;
+        bActionsHtml += `<div class="action-list">` +
+          bDef.spawns
+            .map(uKey => {
+              const uDef = UNIT_TYPES[uKey];
+              const cost = getEffectiveCost(state, 1, uDef.cost);
+              const ok = canAfford(state, 1, cost);
+              return `
+                <button class="action-item-btn" data-spawn="${uKey}" ${!ok ? 'disabled' : ''}>
+                  <span class="action-item-left">
+                    <img src="./assets/sprites/unit_${fObj.spritePrefix}_${uKey}.png" alt="${uDef.name}" />
+                    <span>
+                      <strong style="display:block;font-size:0.8rem;">Train ${uDef.name}</strong>
+                      <span style="font-size:0.7rem;color:var(--text-muted);">Pwr ${uDef.power} · Arm ${uDef.armor} · Mv ${uDef.move}</span>
+                    </span>
+                  </span>
+                  <span class="cost-tag ${discount ? 'discounted' : ''}">${cost.meat}🥩 ${cost.coin}🪙</span>
+                </button>`;
+            })
+            .join('') +
+          `</div>`;
+      }
+
+      // Free Wall Orientation Flip
+      if (bldg.type === 'wall') {
+        const curShape = WALL_SHAPES[bldg.shapeIndex || 0].label;
+        bActionsHtml += `
+          <button id="flipWallBtn" class="btn" style="width:100%;margin-top:8px;">
+            Flip Wall Shape (${curShape})
+          </button>`;
+      }
+
+      // Demolish Own Created Building (REQ-012)
+      if (bDef.demolishable) {
+        bActionsHtml += `
+          <button id="demolishBldgBtn" class="btn btn-danger" style="width:100%;margin-top:7px;">
+            Demolish ${bldg.underConstruction ? 'Construction Site' : bDef.name}
+          </button>`;
+      }
+    }
+
+    sections.push(`
+      <div style="${visUnit ? 'margin-top:10px;padding-top:10px;border-top:1px solid var(--border-subtle);' : ''}">
+        <div class="entity-summary">
+          <img class="entity-thumb" src="./assets/sprites/${bSprite}" alt="${bDef.name}" />
+          <div>
+            <div style="font-weight:800;color:var(--text-ivory);">
+              ${bDef.name}${bldg.underConstruction ? ' (Completes Next Turn)' : ''} · ${bldg.hp}/${bDef.hp} HP
+            </div>
+            <div style="font-size:0.73rem;color:var(--text-sand);">${bDef.desc}</div>
+          </div>
+        </div>
+        ${bActionsHtml}
+      </div>
+    `);
+  }
+
+  box.innerHTML = sections.join('');
+
+  // Bind generated buttons
+  box.querySelectorAll('[data-vbuild]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!visUnit) return;
+      const res = startVillagerBuild(state, visUnit.id, btn.dataset.vbuild);
+      if (res.ok) {
+        vfx.spawnBurst(x, y, 'dust');
+        addLog(`Villager started constructing ${BUILDING_TYPES[btn.dataset.vbuild].name} (completes next turn).`);
+        selectTile(x, y);
+      }
+    });
+  });
+
+  box.querySelectorAll('[data-unload]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      if (!visUnit) return;
+      uiState.pendingUnloadIdx = Number(btn.dataset.unload);
+      uiState.wagonDropTiles = getWagonDropTiles(state, visUnit.id);
+      addLog('Click a highlighted yellow adjacent square to unload soldier.');
+    });
+  });
+
+  document.getElementById('waitUnitBtn')?.addEventListener('click', () => {
+    if (!visUnit) return;
+    waitUnit(state, visUnit.id);
+    selectTile(x, y);
+  });
+
+  box.querySelectorAll('[data-spawn]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const uKey = btn.dataset.spawn;
+      const res = spawnUnit(state, 1, x, y, uKey);
+      if (res.ok) {
+        vfx.spawnBurst(x, y, 'dust');
+        addLog(`Trained ${UNIT_TYPES[uKey].name} at [${x}, ${y}].`);
+        selectTile(x, y);
+      }
+    });
+  });
+
+  document.getElementById('flipWallBtn')?.addEventListener('click', () => {
+    const res = flipWallOrientation(state, 1, x, y);
+    if (res.ok) {
+      addLog(`Wall orientation flipped to ${res.label}.`);
+      refreshHud();
+    }
+  });
+
+  document.getElementById('demolishBldgBtn')?.addEventListener('click', () => {
+    const res = demolishBuilding(state, 1, x, y);
+    if (res.ok) {
+      vfx.spawnBurst(x, y, 'rubble');
+      addLog(`Demolished ${BUILDING_TYPES[res.demolished.type].name} at [${x}, ${y}].`);
+      selectTile(x, y);
+    }
+  });
+}
+
+function checkAndShowVictory() {
+  if (!state.winner) return false;
+  const modal = document.getElementById('victoryModal');
+  const title = document.getElementById('victoryTitle');
+  const desc = document.getElementById('victoryDesc');
+  title.textContent = state.winner === 1 ? ' Glorious Victory!' : 'Defeat';
+  title.style.color = state.winner === 1 ? '#fde047' : '#f87171';
+  desc.textContent = `${state.winReason} (Day ${state.day})`;
+  modal.classList.add('open');
+  return true;
+}
+
+function showTurnStartPopups(team) {
+  for (const ev of state.turnEvents) {
+    if (ev.type === 'harvest') {
+      const icon = ev.resource === 'meat' ? '🥩' : ev.resource === 'wood' ? '🪵' : '🪙';
+      if (team === 1) vfx.addFloatingText(ev.x, ev.y, `+1 ${icon}`, '#4ade80', 0.9);
+    } else if (ev.type === 'heal') {
+      if (team === 1) vfx.addFloatingText(ev.x, ev.y, `+${ev.amount} HP`, '#38bdf8', 0.9);
+    } else if (ev.type === 'build_complete') {
+      if (team === 1) {
+        vfx.spawnBurst(ev.x, ev.y, 'dust');
+        addLog(`${BUILDING_TYPES[ev.buildingType].name} finished construction at [${ev.x}, ${ev.y}]! Villager is free.`);
+      }
+    }
+  }
+}
+
+// Top Bar & Modal Controls
+document.getElementById('powerBtn').addEventListener('click', () => {
+  if (!state || state.activeTeam !== 1 || aiPlaybackRunning) return;
+  const res = activateCommanderPower(state, 1);
+  if (res.ok) {
+    const hq = state.buildings.find(b => b.team === 1 && b.type === 'hq');
+    if (hq) vfx.addFloatingText(hq.x, hq.y, `${res.powerName.toUpperCase()}!`, '#fde047', 1.2);
+    addLog(`Activated Commander Power: ${res.powerName}!`);
+    selectTile(uiState.selectedTile.x, uiState.selectedTile.y);
+  }
+});
+
+document.getElementById('wallModeBtn').addEventListener('click', () => {
+  if (!state || state.activeTeam !== 1 || aiPlaybackRunning) return;
+  uiState.wallBuildMode = !uiState.wallBuildMode;
+  clearSelectionModes();
+  uiState.wallValidTiles = uiState.wallBuildMode ? computeAllValidWallTiles() : null;
+  refreshHud();
+});
+
+document.getElementById('marketBtn').addEventListener('click', () => {
+  document.getElementById('marketDrawer').classList.toggle('open');
+});
+document.getElementById('closeMarketBtn').addEventListener('click', () => {
+  document.getElementById('marketDrawer').classList.remove('open');
+});
+
+document.getElementById('endTurnBtn').addEventListener('click', async () => {
+  if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
+  if (vfx.isBusy) vfx.skipActive();
+
+  uiState.wallBuildMode = false;
+  uiState.wallValidTiles = null;
+  clearSelectionModes();
+
+  // Advance to AI Turn (Team 2)
+  endTurn(state);
+  aiPlaybackRunning = true;
+  refreshHud();
+
+  const aiEvents = runAiTurn(state);
+  const { visibleTiles } = computeVisibility(state, 1);
+
+  for (const ev of aiEvents) {
+    if (ev.kind === 'power') {
+      addLog(`AI activated ${ev.powerName}!`);
+    } else if (ev.kind === 'move') {
+      const last = ev.path[ev.path.length - 1];
+      if (visibleTiles.has(`${last[0]},${last[1]}`)) {
+        await vfx.playMove(ev.unitId, ev.path);
+      }
+    } else if (ev.kind === 'combat') {
+      const cr = ev.combatResult;
+      if (visibleTiles.has(`${cr.targetX},${cr.targetY}`) || visibleTiles.has(`${cr.fromX},${cr.fromY}`)) {
+        await vfx.playCombat(cr);
+      }
+      addLog(
+        `AI ${cr.isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
+          cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
+        } for -${cr.damage} HP.`
+      );
+    }
+  }
+
+  aiPlaybackRunning = false;
+  if (checkAndShowVictory()) {
+    refreshHud();
+    return;
+  }
+
+  // Return to Player Turn (Team 1)
+  endTurn(state);
+  showTurnStartPopups(1);
+  checkAndShowVictory();
+  selectTile(uiState.selectedTile.x, uiState.selectedTile.y);
+});
+
+document.getElementById('toggleFogBtn').addEventListener('click', e => {
+  if (!state) return;
+  state.fogOfWar = !state.fogOfWar;
+  e.target.textContent = `Fog: ${state.fogOfWar ? 'ON' : 'OFF'}`;
+  selectTile(uiState.selectedTile.x, uiState.selectedTile.y);
+});
+
+document.getElementById('toggleGridBtn').addEventListener('click', e => {
+  renderer.showGrid = !renderer.showGrid;
+  e.target.textContent = `Grid: ${renderer.showGrid ? 'ON' : 'OFF'}`;
+});
+
+function populateSetupModal() {
+  const container = document.getElementById('playerFactionCards');
+  container.innerHTML = Object.values(FACTIONS)
+    .map(
+      f => `
+      <button type="button" class="faction-card ${f.id === chosenPlayerFaction ? 'selected' : ''}" data-pick-faction="${f.id}">
+        <div style="display:flex;align-items:center;gap:9px;margin-bottom:7px;">
+          <img src="./assets/sprites/${f.portrait}" alt="${f.name}" />
+          <div>
+            <div style="font-weight:800;font-size:0.92rem;">${f.name}</div>
+            <div style="font-size:0.72rem;color:var(--text-muted);">${f.commander}</div>
+          </div>
+        </div>
+        <div style="font-size:0.74rem;font-weight:700;color:var(--accent-gold-bright);margin-bottom:3px;">
+          ⚡ ${f.powerName} (7t)
+        </div>
+        <div style="font-size:0.72rem;color:var(--text-sand);line-height:1.38;">
+          ${f.powerDesc}
+        </div>
+      </button>`
+    )
+    .join('');
+
+  container.querySelectorAll('[data-pick-faction]').forEach(card => {
+    card.addEventListener('click', () => {
+      chosenPlayerFaction = card.dataset.pickFaction;
+      const aiSelect = document.getElementById('aiFactionSelect');
+      if (aiSelect.value === chosenPlayerFaction) {
+        aiSelect.value = chosenPlayerFaction === 'egyptians' ? 'greeks' : 'egyptians';
+      }
+      populateSetupModal();
+    });
+  });
+}
+
+document.getElementById('newMatchBtn').addEventListener('click', () => {
+  populateSetupModal();
+  document.getElementById('setupModal').classList.add('open');
+});
+document.getElementById('closeSetupBtn').addEventListener('click', () => {
+  document.getElementById('setupModal').classList.remove('open');
+});
+document.getElementById('playAgainBtn').addEventListener('click', () => {
+  document.getElementById('victoryModal').classList.remove('open');
+  populateSetupModal();
+  document.getElementById('setupModal').classList.add('open');
+});
+document.getElementById('startMatchBtn').addEventListener('click', () => {
+  const aiFaction = document.getElementById('aiFactionSelect').value;
+  const fogOfWar = document.getElementById('setupFogCheckbox').checked;
+  document.getElementById('toggleFogBtn').textContent = `Fog: ${fogOfWar ? 'ON' : 'OFF'}`;
+  startNewMatch({ playerFaction: chosenPlayerFaction, aiFaction, fogOfWar });
+});
+
+// Animation Loop & Bootstrap
+let lastTs = performance.now();
+function loop(now) {
+  const dt = Math.min(60, now - lastTs);
+  lastTs = now;
+  vfx.update(dt);
+  if (state) renderer.render(state, uiState);
+  requestAnimationFrame(loop);
+}
+
+renderer.loadAllAssets('./assets/sprites').then(() => {
+  populateSetupModal();
+  startNewMatch({ playerFaction: 'egyptians', aiFaction: 'greeks', fogOfWar: true });
+  requestAnimationFrame(loop);
+});

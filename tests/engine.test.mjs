@@ -1,0 +1,269 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {
+  createGameState,
+  getUnitAt,
+  getBuildingAt,
+  computeVisibility,
+  getReachableTiles,
+  moveUnit,
+  unloadWagon,
+  executeCombat,
+  previewCombat,
+  startVillagerBuild,
+  canPlaceWallAt,
+  placeWall,
+  flipWallOrientation,
+  demolishBuilding,
+  spawnUnit,
+  getMarketRates,
+  executeMarketTrade,
+  activateCommanderPower,
+  endTurn
+} from '../src/engine.js';
+import { runAiTurn } from '../src/ai.js';
+
+test('CRIT-003 & CRIT-008: Starting state, 16x16 grid, orthogonal movement & Siege restrictions', () => {
+  const s = createGameState({ playerFaction: 'egyptians', aiFaction: 'greeks', seed: 42 });
+  assert.equal(s.size, 16);
+  assert.deepEqual(s.players[1].resources, { meat: 4, wood: 4, coin: 4 });
+  assert.equal(s.buildings.filter(b => b.team === 1 && b.type === 'hq').length, 1);
+  assert.equal(s.units.filter(u => u.team === 1 && u.type === 'villager').length, 2);
+
+  // Place a Catapult next to Forest, Water, and Mountain and verify Siege cannot enter any of them
+  s.grid[8][8] = 'prairie';
+  s.grid[8][9] = 'forest';
+  s.grid[7][8] = 'water';
+  s.grid[9][8] = 'mountain';
+  s.grid[8][7] = 'prairie';
+  const cat = { id: 900, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'catapult', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(cat);
+
+  const reach = getReachableTiles(s, 900);
+  assert.equal(reach.stoppable.has('9,8'), false);
+  assert.equal(reach.stoppable.has('8,7'), false);
+  assert.equal(reach.stoppable.has('8,9'), false);
+  assert.equal(reach.stoppable.has('7,8'), true);
+  // Diagonal (7,7) from (8,8) costs 2 orthogonal steps, not 1 diagonal step
+  assert.equal(reach.dist.get('7,7'), 2);
+});
+
+test('CRIT-002 & CRIT-003: Non-exhaustible +1 harvesting & 1-turn building construction freeing Villager', () => {
+  const s = createGameState({ seed: 7 });
+  const [v1, v2] = s.units.filter(u => u.team === 1);
+  s.grid[10][2] = 'forest';
+  s.grid[10][3] = 'mountain';
+  s.grid[10][4] = 'food';
+  v1.x = 2; v1.y = 10;
+
+  // V2 builds a Barracks on Prairie (3, 12)
+  s.grid[12][3] = 'prairie';
+  v2.x = 3; v2.y = 12;
+  const bRes = startVillagerBuild(s, v2.id, 'barracks');
+  assert.equal(bRes.ok, true);
+  assert.equal(bRes.building.underConstruction, true);
+  assert.equal(v2.acted, true);
+
+  // Cycle P1 -> P2 -> P1 (1 full round)
+  endTurn(s); // AI turn start
+  endTurn(s); // P1 Day 2 start
+
+  // Barracks finished & v2 is freed!
+  const built = getBuildingAt(s, 3, 12);
+  assert.equal(built.underConstruction, false);
+  assert.equal(built.hp, 15);
+  assert.equal(v2.acted, false);
+  // v1 harvested +1 Wood on Forest without depleting Forest
+  assert.equal(s.players[1].resources.wood, 4 - 3 + 1);
+  assert.equal(s.grid[10][2], 'forest');
+
+  // Harvest Gold & Food on subsequent turns
+  v1.x = 3; v1.y = 10;
+  v2.x = 4; v2.y = 10;
+  const prevCoin = s.players[1].resources.coin;
+  const prevMeat = s.players[1].resources.meat;
+  endTurn(s);
+  endTurn(s);
+  assert.equal(s.players[1].resources.coin, prevCoin + 1);
+  assert.equal(s.players[1].resources.meat, prevMeat + 1);
+});
+
+test('CRIT-005 & CRIT-014: Non-traversable Walls, terrain adjacency rule, orientation flip & Self-Demolition', () => {
+  const s = createGameState({ fogOfWar: false, seed: 11 });
+  s.players[1].resources = { meat: 10, wood: 10, coin: 10 };
+  s.grid[6][6] = 'prairie';
+  s.grid[6][7] = 'water';
+
+  // Cannot start a standalone Wall directly on Water without an adjacent Wall
+  assert.equal(canPlaceWallAt(s, 1, 7, 6), false);
+  // Can place standalone Wall on Prairie
+  const w1 = placeWall(s, 1, 6, 6);
+  assert.equal(w1.ok, true);
+  // Now Water at (7,6) IS orthogonally adjacent to Wall (6,6), so Wall can extend over Water!
+  assert.equal(canPlaceWallAt(s, 1, 7, 6), true);
+  const w2 = placeWall(s, 1, 7, 6);
+  assert.equal(w2.ok, true);
+
+  // Friendly AND enemy units are completely blocked from traversing Walls (DEC-015)
+  const sp = { id: 910, x: 6, y: 7, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(sp);
+  const reach = getReachableTiles(s, 910);
+  assert.equal(reach.stoppable.has('6,6'), false);
+  assert.equal(reach.stoppable.has('7,6'), false);
+
+  // Flip Wall orientation freely
+  const flip = flipWallOrientation(s, 1, 6, 6);
+  assert.equal(flip.ok, true);
+  assert.equal(flip.shapeIndex, 1);
+
+  // Demolish own Wall restores traversal; HQ cannot be demolished
+  const hq = s.buildings.find(b => b.team === 1 && b.type === 'hq');
+  assert.equal(demolishBuilding(s, 1, hq.x, hq.y).ok, false);
+  assert.equal(demolishBuilding(s, 1, 6, 6).ok, true);
+  assert.equal(getBuildingAt(s, 6, 6), null);
+  assert.equal(getReachableTiles(s, 910).stoppable.has('6,6'), true);
+});
+
+test('CRIT-006: Wagon loads and unloads up to 2 Soldiers and rejects non-Soldiers', () => {
+  const s = createGameState({ fogOfWar: false, seed: 19 });
+  for (let x = 5; x <= 9; x++) s.grid[8][x] = 'prairie';
+  const wagon = { id: 801, x: 7, y: 8, team: 1, faction: 'egyptians', type: 'wagon', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const k1 = { id: 802, x: 6, y: 8, team: 1, faction: 'egyptians', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const a1 = { id: 803, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const cav = { id: 804, x: 5, y: 8, team: 1, faction: 'egyptians', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(wagon, k1, a1, cav);
+
+  // Cavalry (Stable class) cannot load into Wagon
+  assert.equal(getReachableTiles(s, 804).stoppable.has('7,8'), false);
+  // Knight & Archer (Soldier class) load into Wagon
+  assert.equal(moveUnit(s, 802, 7, 8).loadedIntoWagon, 801);
+  assert.equal(moveUnit(s, 803, 7, 8).loadedIntoWagon, 801);
+  assert.equal(wagon.cargo.length, 2);
+
+  // Wagon moves fast (5 tiles) and unloads Knight
+  moveUnit(s, 801, 9, 8);
+  const un = unloadWagon(s, 801, 0, 8, 8);
+  assert.equal(un.ok, true);
+  assert.equal(un.unit.type, 'knight');
+  assert.equal(un.unit.acted, true);
+});
+
+test('CRIT-007, CRIT-009 & CRIT-015: Ranged Move-or-Fire, Melee counterattack, Siege 3x vs Wall/Tower & Guard Tower vs Siege', () => {
+  const s = createGameState({ fogOfWar: false, seed: 23 });
+  s.grid[5][5] = 'prairie';
+  s.grid[5][6] = 'prairie';
+  s.grid[5][8] = 'prairie';
+
+  const archer = { id: 701, x: 5, y: 5, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const enemySp = { id: 702, x: 8, y: 5, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(archer, enemySp);
+
+  // Ranged fires at range 3 with ZERO counterattack & returns decoupled CombatResult payload
+  const shot = executeCombat(s, 701, 8, 5, false);
+  assert.equal(shot.ok, true);
+  assert.equal(shot.combatResult.projectileType, 'arrow');
+  assert.equal(shot.combatResult.counterDamage, 0);
+  assert.ok(shot.combatResult.damage >= 5);
+
+  // Next turn: moving Archer ends its action (Move OR Fire)
+  archer.moved = false; archer.acted = false;
+  moveUnit(s, 701, 6, 5);
+  assert.equal(archer.acted, true);
+
+  // Catapult 1-shots 10 HP Enemy Wall (3x multiplier)
+  const cat = { id: 703, x: 5, y: 7, team: 1, faction: 'egyptians', type: 'catapult', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const eWall = { id: 704, x: 8, y: 7, team: 2, faction: 'greeks', type: 'wall', hp: 10, maxHp: 10, acted: false, underConstruction: false };
+  const pTower = { id: 705, x: 5, y: 9, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, acted: false, underConstruction: false };
+  const eRam = { id: 706, x: 6, y: 9, team: 2, faction: 'greeks', type: 'ram', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(cat, eRam);
+  s.buildings.push(eWall, pTower);
+
+  const siegeHit = executeCombat(s, 703, 8, 7, false);
+  assert.equal(siegeHit.ok, true);
+  assert.equal(siegeHit.combatResult.defenderDestroyed, true);
+
+  // Guard tower deals heavy damage to Spearman (>= 6) but low scratch damage to Siege Ram (<= 2)
+  const vsInf = previewCombat(s, 705, 8, 5, true); // out of range preview check -> put Spearman at (7,9)
+  enemySp.x = 7; enemySp.y = 9; enemySp.hp = 10;
+  const towerVsInf = previewCombat(s, 705, 7, 9, true);
+  const towerVsRam = previewCombat(s, 705, 6, 9, true);
+  assert.ok(towerVsInf.damage >= 6);
+  assert.ok(towerVsRam.damage <= 2);
+});
+
+test('CRIT-007 & CRIT-009: Forest stealth & Scout 2-tile detection', () => {
+  const s = createGameState({ fogOfWar: true, seed: 31 });
+  s.grid[8][8] = 'forest';
+  s.grid[8][6] = 'prairie';
+  const hiddenEnemy = { id: 601, x: 8, y: 8, team: 2, faction: 'vikings', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const pSpearman = { id: 602, x: 6, y: 8, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(hiddenEnemy, pSpearman);
+
+  // Distance 2: Spearman sees tile (8,8) (vision 3), but CANNOT see enemy hidden in Forest!
+  let vis = computeVisibility(s, 1);
+  assert.equal(vis.visibleTiles.has('8,8'), true);
+  assert.equal(vis.visibleUnits.has(601), false);
+
+  // Replace Spearman at distance 2 with Scout -> Scout spots Forest stealth within 2 tiles!
+  pSpearman.type = 'scout';
+  vis = computeVisibility(s, 1);
+  assert.equal(vis.visibleUnits.has(601), true);
+});
+
+test('CRIT-011 & CRIT-012: Scarcity Market & all 3 Faction 7-Turn Commander Powers', () => {
+  // 1. Greeks half-off rounded up
+  const sg = createGameState({ playerFaction: 'greeks', fogOfWar: false, seed: 5 });
+  activateCommanderPower(sg, 1);
+  assert.equal(sg.players[1].powerCooldown, 7);
+  assert.equal(sg.players[1].costDiscountActive, true);
+  // Villager normally costs 2 Meat, 1 Coin -> ceil(2/2)=1 Meat, ceil(1/2)=1 Coin
+  const hq = sg.buildings.find(b => b.team === 1 && b.type === 'hq');
+  const sp = spawnUnit(sg, 1, hq.x, hq.y, 'villager');
+  assert.equal(sp.ok, true);
+  assert.deepEqual(sp.cost, { meat: 1, coin: 1 });
+
+  // 2. Egyptians full unit action reset
+  const se = createGameState({ playerFaction: 'egyptians', seed: 5 });
+  const v = se.units.find(u => u.team === 1);
+  v.acted = true; v.moved = true;
+  activateCommanderPower(se, 1);
+  assert.equal(v.acted, false);
+  assert.equal(activateCommanderPower(se, 1).ok, false); // On 7-turn cooldown!
+
+  // 3. Vikings 1.5x melee damage boost
+  const sv = createGameState({ playerFaction: 'vikings', fogOfWar: false, seed: 5 });
+  sv.grid[5][5] = 'prairie'; sv.grid[5][6] = 'prairie';
+  sv.units.push(
+    { id: 501, x: 5, y: 5, team: 1, faction: 'vikings', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 502, x: 6, y: 5, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  );
+  const baseDmg = previewCombat(sv, 501, 6, 5, false).damage;
+  activateCommanderPower(sv, 1);
+  const boostDmg = previewCombat(sv, 501, 6, 5, false).damage;
+  assert.ok(boostDmg > baseDmg);
+
+  // 4. Scarcity market shifts rate upward when stockpiled / spammed
+  sv.players[1].resources = { meat: 12, wood: 4, coin: 2 };
+  const r0 = getMarketRates(sv, 1).sell_meat.giveAmt;
+  assert.ok(r0 >= 3);
+  executeMarketTrade(sv, 1, 'sell_meat');
+  executeMarketTrade(sv, 1, 'sell_meat');
+  assert.ok(getMarketRates(sv, 1).sell_meat.giveAmt >= r0);
+});
+
+test('CRIT-001 & CRIT-013: AI multi-turn simulation & win conditions (unit elimination ignores buildings)', () => {
+  const s = createGameState({ playerFaction: 'vikings', aiFaction: 'egyptians', seed: 99 });
+  for (let turn = 0; turn < 6; turn++) {
+    endTurn(s); // AI turn
+    const evs = runAiTurn(s);
+    assert.ok(Array.isArray(evs));
+    endTurn(s); // Player turn
+  }
+  assert.equal(s.day, 7);
+
+  // Eliminating all AI units triggers immediate victory even if AI still has Walls/Buildings
+  s.buildings.push({ id: 999, x: 10, y: 10, team: 2, faction: 'egyptians', type: 'wall', hp: 10, maxHp: 10 });
+  s.units = s.units.filter(u => u.team !== 2);
+  endTurn(s);
+  assert.equal(s.winner, 1);
+});

@@ -1,0 +1,353 @@
+// Core constants, faction definitions, and approved balance tables (DEC-012, DEC-015)
+
+export const GRID_SIZE = 16;
+export const POWER_COOLDOWN = 7;
+export const STARTING_RESOURCES = { meat: 4, wood: 4, coin: 4 };
+
+export const FACTIONS = {
+  egyptians: {
+    id: 'egyptians',
+    spritePrefix: 'egyptian',
+    name: 'Egyptians',
+    commander: 'Pharaoh Ramesses',
+    color: '#d99b26',
+    colorLight: '#fde68a',
+    colorDark: '#78350f',
+    portrait: 'portrait_commander_egyptian.png',
+    powerName: 'Sun Decree',
+    powerDesc: 'Reset all friendly units and towers that have acted so they can act again this turn.'
+  },
+  greeks: {
+    id: 'greeks',
+    spritePrefix: 'greek',
+    name: 'Greeks',
+    commander: 'Strategos Pericles',
+    color: '#2563eb',
+    colorLight: '#93c5fd',
+    colorDark: '#1e3a8a',
+    portrait: 'portrait_commander_greek.png',
+    powerName: 'Polis Patronage',
+    powerDesc: '50% off (rounded up) all unit and building resource costs this turn.'
+  },
+  vikings: {
+    id: 'vikings',
+    spritePrefix: 'viking',
+    name: 'Vikings',
+    commander: 'Jarl Ragnar',
+    color: '#16a34a',
+    colorLight: '#86efac',
+    colorDark: '#14532d',
+    portrait: 'portrait_commander_viking.png',
+    powerName: 'Berserker Fury',
+    powerDesc: 'All friendly non-ranged (melee) units deal 1.5x damage this turn.'
+  }
+};
+
+export const TERRAIN_TYPES = {
+  prairie: {
+    id: 'prairie',
+    name: 'Prairie',
+    sprite: 'terrain_prairie.jpg',
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: null,
+    visionBonus: 0
+  },
+  food: {
+    id: 'food',
+    name: 'Orchard & Grain',
+    sprite: 'terrain_food.jpg',
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: 'meat',
+    visionBonus: 0
+  },
+  forest: {
+    id: 'forest',
+    name: 'Forest',
+    sprite: 'terrain_forest.jpg',
+    stars: 2,
+    moveCost: { civilian: 1, soldier: 1, stable: 2, siege: Infinity },
+    resource: 'wood',
+    stealth: true,
+    visionBonus: 0
+  },
+  water: {
+    id: 'water',
+    name: 'River / Lake',
+    sprite: 'terrain_water.jpg',
+    stars: 0,
+    moveCost: { civilian: 2, soldier: 2, stable: 2, siege: Infinity },
+    resource: null,
+    visionBonus: 0
+  },
+  mountain: {
+    id: 'mountain',
+    name: 'Gold Mountain',
+    sprite: 'terrain_mountain_gold.jpg',
+    stars: 4,
+    moveCost: { civilian: 2, soldier: 2, stable: 3, siege: Infinity },
+    resource: 'coin',
+    visionBonus: 1
+  },
+  town_site: {
+    id: 'town_site',
+    name: 'Unoccupied Town',
+    sprite: 'terrain_town_unoccupied.jpg',
+    stars: 3,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: null,
+    visionBonus: 0
+  }
+};
+
+export const UNIT_TYPES = {
+  villager: {
+    id: 'villager',
+    name: 'Villager',
+    unitClass: 'civilian',
+    cost: { meat: 2, coin: 1 },
+    hp: 10,
+    power: 2,
+    armor: 0,
+    move: 3,
+    minRange: 1,
+    maxRange: 1,
+    ranged: false,
+    vision: 3,
+    desc: 'Harvests +1 resource/turn; builds structures in 1 turn.'
+  },
+  spearman: {
+    id: 'spearman',
+    name: 'Spearman',
+    unitClass: 'soldier',
+    cost: { meat: 2, coin: 1 },
+    hp: 10,
+    power: 6,
+    armor: 2,
+    move: 3,
+    minRange: 1,
+    maxRange: 1,
+    ranged: false,
+    vision: 3,
+    desc: 'Standard infantry; 1.4x bonus damage vs. Cavalry & Scouts.'
+  },
+  archer: {
+    id: 'archer',
+    name: 'Archer',
+    unitClass: 'soldier',
+    cost: { meat: 2, coin: 2 },
+    hp: 10,
+    power: 7,
+    armor: 1,
+    move: 3,
+    minRange: 2,
+    maxRange: 3,
+    ranged: true,
+    vision: 3,
+    desc: 'Indirect ranged (Move OR Fire; Range 2-3; no counterattack).'
+  },
+  knight: {
+    id: 'knight',
+    name: 'Knight',
+    unitClass: 'soldier',
+    cost: { meat: 4, coin: 4 },
+    hp: 10,
+    power: 9,
+    armor: 5,
+    move: 3,
+    minRange: 1,
+    maxRange: 1,
+    ranged: false,
+    vision: 3,
+    desc: 'Heavy armored melee juggernaut.'
+  },
+  scout: {
+    id: 'scout',
+    name: 'Scout',
+    unitClass: 'stable',
+    cost: { meat: 2, coin: 1 },
+    hp: 10,
+    power: 4,
+    armor: 1,
+    move: 6,
+    minRange: 1,
+    maxRange: 1,
+    ranged: false,
+    vision: 5,
+    desc: 'Fast recon rider; 5-tile sight & spots Forest stealth within 2 tiles.'
+  },
+  cavalry: {
+    id: 'cavalry',
+    name: 'Mounted Cavalry',
+    unitClass: 'stable',
+    cost: { meat: 3, coin: 3 },
+    hp: 10,
+    power: 8,
+    armor: 3,
+    move: 5,
+    minRange: 1,
+    maxRange: 1,
+    ranged: false,
+    vision: 3,
+    desc: 'Fast mounted striker; excels at flanking Archers & Siege.'
+  },
+  wagon: {
+    id: 'wagon',
+    name: 'Wagon',
+    unitClass: 'stable',
+    cost: { meat: 2, coin: 2 },
+    hp: 10,
+    power: 0,
+    armor: 2,
+    move: 5,
+    minRange: 0,
+    maxRange: 0,
+    ranged: false,
+    vision: 3,
+    capacity: 2,
+    desc: 'Fast transport; carries up to 2 Soldier-class units.'
+  },
+  catapult: {
+    id: 'catapult',
+    name: 'Catapult',
+    unitClass: 'siege',
+    cost: { meat: 4, coin: 4 },
+    hp: 10,
+    power: 8,
+    armor: 1,
+    move: 2,
+    minRange: 2,
+    maxRange: 4,
+    ranged: true,
+    vision: 3,
+    desc: 'Long-range siege (Move OR Fire; 2x vs. Buildings, 3x vs. Walls/Towers).'
+  },
+  ram: {
+    id: 'ram',
+    name: 'Battering Ram',
+    unitClass: 'siege',
+    cost: { meat: 3, coin: 3 },
+    hp: 10,
+    power: 4,
+    buildingPower: 9,
+    armor: 5,
+    move: 2,
+    minRange: 1,
+    maxRange: 1,
+    ranged: false,
+    vision: 2,
+    desc: 'High-armor breacher (2x vs. Buildings, 3x vs. Walls/Towers).'
+  }
+};
+
+export const BUILDING_TYPES = {
+  hq: {
+    id: 'hq',
+    name: 'Headquarters',
+    cost: { wood: 0, coin: 0 },
+    hp: 25,
+    armor: 4,
+    stars: 4,
+    vision: 3,
+    spawns: ['villager'],
+    heals: 2,
+    demolishable: false,
+    desc: 'Spawns Villagers & heals +2 HP/turn. Losing HQ loses the battle.'
+  },
+  town: {
+    id: 'town',
+    name: 'Town',
+    cost: { wood: 3, coin: 2 },
+    hp: 15,
+    armor: 3,
+    stars: 3,
+    vision: 3,
+    spawns: ['villager'],
+    heals: 2,
+    requiresTownSite: true,
+    demolishable: true,
+    desc: 'Built on unoccupied Town sites. Spawns Villagers & heals +2 HP/turn.'
+  },
+  barracks: {
+    id: 'barracks',
+    name: 'Barracks',
+    cost: { wood: 3, coin: 2 },
+    hp: 15,
+    armor: 3,
+    stars: 3,
+    vision: 3,
+    spawns: ['spearman', 'archer', 'knight'],
+    demolishable: true,
+    desc: 'Spawns Soldier-class infantry units.'
+  },
+  stables: {
+    id: 'stables',
+    name: 'Stables',
+    cost: { wood: 4, coin: 3 },
+    hp: 15,
+    armor: 3,
+    stars: 3,
+    vision: 3,
+    spawns: ['scout', 'cavalry', 'wagon'],
+    demolishable: true,
+    desc: 'Spawns fast mounted Stable-class units & Wagons.'
+  },
+  workshop: {
+    id: 'workshop',
+    name: 'Workshop',
+    cost: { wood: 5, coin: 4 },
+    hp: 15,
+    armor: 3,
+    stars: 3,
+    vision: 3,
+    spawns: ['catapult', 'ram'],
+    demolishable: true,
+    desc: 'Spawns heavy building-crushing Siege units.'
+  },
+  tower: {
+    id: 'tower',
+    name: 'Guard Tower',
+    cost: { wood: 4, coin: 3 },
+    hp: 15,
+    armor: 4,
+    stars: 3,
+    vision: 5,
+    spawns: [],
+    power: 9,
+    minRange: 1,
+    maxRange: 3,
+    demolishable: true,
+    desc: 'Fires ranged bolts (Range 1-3); heavy damage to non-Siege units.'
+  },
+  wall: {
+    id: 'wall',
+    name: 'Stone Wall',
+    cost: { wood: 1, coin: 1 },
+    hp: 10,
+    armor: 4,
+    stars: 4,
+    vision: 1,
+    spawns: [],
+    instant: true,
+    impassable: true,
+    demolishable: true,
+    desc: 'Instant barrier built in Line of Sight without a Villager. Blocks movement.'
+  }
+};
+
+// Bitmask: 1=N, 2=E, 4=S, 8=W; null = automatic adjacency connection
+export const WALL_SHAPES = [
+  { mask: null, label: 'Auto-Connect' },
+  { mask: 10,   label: 'Horizontal' },
+  { mask: 5,    label: 'Vertical' },
+  { mask: 3,    label: 'Corner NE' },
+  { mask: 6,    label: 'Corner SE' },
+  { mask: 12,   label: 'Corner SW' },
+  { mask: 9,    label: 'Corner NW' },
+  { mask: 14,   label: 'T-Junction South' },
+  { mask: 13,   label: 'T-Junction West' },
+  { mask: 11,   label: 'T-Junction North' },
+  { mask: 7,    label: 'T-Junction East' },
+  { mask: 15,   label: '4-Way Cross' }
+];
