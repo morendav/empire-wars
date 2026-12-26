@@ -1118,14 +1118,18 @@ document.getElementById('nextUnitBtn').addEventListener('click', () => {
   nextUnitCursor = pickIdx + 1;
 
   const target = avail[pickIdx];
-  if (state.size >= 32 && renderer.camera.zoom < 1.5) {
-    renderer.camera.zoom = 1.8;
-  } else if (state.size >= 24 && renderer.camera.zoom < 1.25) {
-    renderer.camera.zoom = 1.35;
-  }
-  renderer.centerOnTile(target.x, target.y);
-  updateZoomReadout();
+  const minFocusZoom = state.size >= 32 ? 2.25 : state.size >= 24 ? 1.8 : 1.45;
+  const focusZoom = Math.max(renderer.camera.zoom, minFocusZoom);
+  const now = performance.now();
+  uiState.focusPulse = {
+    x: target.x,
+    y: target.y,
+    start: now,
+    until: now + 1150
+  };
   selectTile(target.x, target.y, { activateEntity: true });
+  renderer.animateToTile(target.x, target.y, focusZoom, 260);
+  updateZoomReadout();
 });
 
 document.getElementById('powerBtn').addEventListener('click', () => {
@@ -1331,6 +1335,10 @@ function loop(now) {
   lastTs = now;
   try {
     vfx.update(dt);
+    if (renderer.updateCameraTween(now)) {
+      updateZoomReadout();
+      syncMovePopupPosition();
+    }
     if (state) renderer.render(state, uiState);
   } catch (err) {
     console.error('Render frame error:', err);

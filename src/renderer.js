@@ -184,6 +184,7 @@ export class BattlefieldRenderer {
   }
 
   resetCamera(gridCells, focusTile = null, initialZoom = 1.0) {
+    this.cameraTween = null;
     this.worldSize = gridCells * this.tileSize;
     this.camera.zoom = Math.min(this.camera.maxZoom, Math.max(1.0, initialZoom));
     if (focusTile && this.camera.zoom > 1.01) {
@@ -196,6 +197,7 @@ export class BattlefieldRenderer {
   }
 
   centerOnTile(gx, gy) {
+    this.cameraTween = null;
     const span = this.visibleWorldSpan;
     const targetWorldX = (gx + 0.5) * this.tileSize;
     const targetWorldY = (gy + 0.5) * this.tileSize;
@@ -205,9 +207,45 @@ export class BattlefieldRenderer {
   }
 
   /**
+   * Smoothly glides and zooms the camera to zero in on (gx, gy).
+   */
+  animateToTile(gx, gy, targetZoom, durationMs = 260) {
+    const endZoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, targetZoom));
+    const endSpan = this.worldSize / endZoom;
+    const maxPan = Math.max(0, this.worldSize - endSpan);
+    const endPanX = Math.min(maxPan, Math.max(0, (gx + 0.5) * this.tileSize - endSpan / 2));
+    const endPanY = Math.min(maxPan, Math.max(0, (gy + 0.5) * this.tileSize - endSpan / 2));
+
+    this.cameraTween = {
+      startTs: performance.now(),
+      durationMs,
+      fromZoom: this.camera.zoom,
+      toZoom: endZoom,
+      fromPanX: this.camera.panX,
+      toPanX: endPanX,
+      fromPanY: this.camera.panY,
+      toPanY: endPanY
+    };
+  }
+
+  updateCameraTween(now) {
+    if (!this.cameraTween) return false;
+    const tw = this.cameraTween;
+    const rawT = Math.min(1, Math.max(0, (now - tw.startTs) / tw.durationMs));
+    const ease = 1 - Math.pow(1 - rawT, 3); // Smooth cubic ease-out
+    this.camera.zoom = tw.fromZoom + (tw.toZoom - tw.fromZoom) * ease;
+    this.camera.panX = tw.fromPanX + (tw.toPanX - tw.fromPanX) * ease;
+    this.camera.panY = tw.fromPanY + (tw.toPanY - tw.fromPanY) * ease;
+    this.clampCamera();
+    if (rawT >= 1) this.cameraTween = null;
+    return true;
+  }
+
+  /**
    * Zooms smoothly around a normalized viewport anchor [0..1, 0..1] (e.g. pinch midpoint or cursor).
    */
   zoomAtNormalized(newZoom, normX = 0.5, normY = 0.5) {
+    this.cameraTween = null;
     const clampedZoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, newZoom));
     const oldSpan = this.visibleWorldSpan;
     const worldAnchorX = this.camera.panX + normX * oldSpan;
@@ -221,6 +259,7 @@ export class BattlefieldRenderer {
   }
 
   panByCssPixels(deltaCssX, deltaCssY) {
+    this.cameraTween = null;
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const worldPerCssX = this.visibleWorldSpan / rect.width;
@@ -676,7 +715,7 @@ export class BattlefieldRenderer {
       }
     }
 
-    // LAYER 8: Selection 4-Corner Tactical Cursor
+    // LAYER 8: Selection 4-Corner Tactical Cursor & Next-Unit Spotlight Beacon
     if (uiState.selectedTile) {
       const sx = uiState.selectedTile.x * T;
       const sy = uiState.selectedTile.y * T;
@@ -691,6 +730,34 @@ export class BattlefieldRenderer {
         ctx.strokeStyle = '#fde047';
         ctx.lineWidth = 2.2;
         ctx.stroke();
+      }
+    }
+
+    if (uiState.focusPulse) {
+      const now = performance.now();
+      if (now < uiState.focusPulse.until) {
+        const dur = uiState.focusPulse.until - uiState.focusPulse.start;
+        const t = Math.max(0, Math.min(1, (now - uiState.focusPulse.start) / dur));
+        const cx = (uiState.focusPulse.x + 0.5) * T;
+        const cy = (uiState.focusPulse.y + 0.5) * T;
+        // Converging outer target ring + pulsing inner gold halo
+        const outerR = T * (1.25 - 0.55 * Math.min(1, t * 1.6));
+        const alpha = 1 - Math.pow(t, 1.5);
+        ctx.save();
+        ctx.strokeStyle = `rgba(253, 224, 71, ${alpha.toFixed(3)})`;
+        ctx.lineWidth = 3.5;
+        ctx.beginPath();
+        ctx.arc(cx, cy, outerR, 0, Math.PI * 2);
+        ctx.stroke();
+
+        ctx.strokeStyle = `rgba(74, 222, 128, ${(alpha * 0.85).toFixed(3)})`;
+        ctx.lineWidth = 2.2;
+        ctx.beginPath();
+        ctx.arc(cx, cy, T * (0.48 + 0.22 * Math.sin(t * Math.PI * 3)), 0, Math.PI * 2);
+        ctx.stroke();
+        ctx.restore();
+      } else {
+        uiState.focusPulse = null;
       }
     }
 
