@@ -72,22 +72,32 @@ html, body {
   background: rgba(12, 19, 29, 0.72);
 }
 
-.menu-trigger-btn {
+.top-left-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+.menu-trigger-btn,
+.top-radar-btn {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  padding: 7px 11px;
-  border-radius: 8px;
+  justify-content: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 7px;
   background: rgba(25, 36, 52, 0.88);
   border: 1px solid rgba(217, 164, 65, 0.48);
   color: var(--accent-gold-bright);
   font-family: inherit;
-  font-size: 0.77rem;
+  font-size: 0.7rem;
   font-weight: 800;
   letter-spacing: 0.06em;
+  line-height: 1.1;
   cursor: pointer;
   flex-shrink: 0;
-  transition: background 0.14s ease, border-color 0.14s ease;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
 }
 
 .menu-trigger-btn:hover {
@@ -95,10 +105,30 @@ html, body {
   border-color: var(--accent-gold-bright);
 }
 
-.menu-bars-icon {
-  width: 16px;
-  height: 16px;
+.top-radar-btn {
+  background: rgba(17, 25, 37, 0.78);
+  border-color: rgba(226, 212, 183, 0.22);
+  color: var(--text-muted);
+}
+
+.top-radar-btn:hover {
+  background: var(--bg-panel-hover);
+  border-color: rgba(217, 164, 65, 0.52);
+  color: var(--text-ivory);
+}
+
+.top-radar-btn.active {
+  background: rgba(217, 164, 65, 0.2);
+  border-color: var(--border-gold-bright);
   color: var(--accent-gold-bright);
+  box-shadow: inset 0 0 8px rgba(229, 179, 75, 0.18);
+}
+
+.menu-bars-icon,
+.radar-btn-icon {
+  width: 13px;
+  height: 13px;
+  flex-shrink: 0;
 }
 
 .top-divider {
@@ -192,6 +222,21 @@ html, body {
     min-height: 52px;
     padding: 5px 12px;
   }
+  .top-left-controls {
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+  }
+  .menu-trigger-btn,
+  .top-radar-btn {
+    padding: 6px 10px;
+    font-size: 0.74rem;
+  }
+  .menu-bars-icon,
+  .radar-btn-icon {
+    width: 15px;
+    height: 15px;
+  }
   .top-terrain-body {
     flex-direction: row;
     align-items: center;
@@ -213,10 +258,16 @@ html, body {
     min-height: 64px;
     padding: 5px 7px;
   }
-  .menu-trigger-btn {
-    padding: 6px 8px;
-    font-size: 0.71rem;
-    gap: 5px;
+  .menu-trigger-btn,
+  .top-radar-btn {
+    padding: 4px 7px;
+    font-size: 0.66rem;
+    gap: 4px;
+  }
+  .menu-bars-icon,
+  .radar-btn-icon {
+    width: 12px;
+    height: 12px;
   }
   .top-terrain-strip {
     gap: 7px;
@@ -1775,7 +1826,7 @@ html, body {
   white-space: nowrap;
 }
 
-/* ==================== 10. CORNER MINIMAP / RADAR OVERVIEW ==================== */
+/* ==================== 10. DRAGGABLE MINIMAP / RADAR OVERVIEW ==================== */
 .minimap-widget {
   position: absolute;
   top: 10px;
@@ -1794,7 +1845,12 @@ html, body {
 }
 
 .minimap-widget.hidden {
-  display: none;
+  display: none !important;
+}
+
+.minimap-widget.dragging {
+  transition: none;
+  box-shadow: 0 14px 30px rgba(0, 0, 0, 0.82), 0 0 12px rgba(229, 179, 75, 0.28);
 }
 
 .minimap-widget.shifted-down {
@@ -1806,14 +1862,30 @@ html, body {
   align-items: center;
   justify-content: space-between;
   gap: 6px;
-  padding: 0 2px 3px;
+  padding: 1px 2px 4px;
+  cursor: grab;
+  touch-action: none;
+}
+
+.minimap-widget.dragging .minimap-bar {
+  cursor: grabbing;
 }
 
 .minimap-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   font-size: 0.61rem;
   font-weight: 900;
   letter-spacing: 0.09em;
   color: var(--accent-gold-bright);
+}
+
+.minimap-grip {
+  font-size: 0.72rem;
+  line-height: 1;
+  color: var(--text-sand);
+  opacity: 0.85;
 }
 
 .minimap-collapse-btn {
@@ -1824,7 +1896,7 @@ html, body {
   background: rgba(24, 35, 50, 0.9);
   color: var(--text-ivory);
   font-family: inherit;
-  font-size: 0.76rem;
+  font-size: 0.68rem;
   font-weight: 900;
   line-height: 1;
   cursor: pointer;
@@ -1836,6 +1908,7 @@ html, body {
 
 .minimap-collapse-btn:hover {
   border-color: var(--accent-gold-bright);
+  color: var(--accent-gold-bright);
 }
 
 .minimap-canvas {
@@ -1846,18 +1919,6 @@ html, body {
   border: 1px solid rgba(226, 212, 183, 0.24);
   cursor: crosshair;
   touch-action: none;
-}
-
-.minimap-widget.collapsed {
-  padding: 4px 7px;
-}
-
-.minimap-widget.collapsed .minimap-bar {
-  padding-bottom: 0;
-}
-
-.minimap-widget.collapsed .minimap-canvas {
-  display: none;
 }
 
 @media (max-width: 640px) {

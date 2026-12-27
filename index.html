@@ -8,19 +8,27 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261227i" />
+  <link rel="stylesheet" href="./styles.css?v=20261227j" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Banner: Menu Trigger + Full Terrain Inspector (No Coords / No Scroll) -->
-    <header class="top-banner" aria-label="Menu and Terrain Inspector">
+    <!-- Top Banner: Menu + Inline Radar Toggle + Full Terrain Inspector -->
+    <header class="top-banner" aria-label="Menu, Radar Toggle, and Terrain Inspector">
       <div class="top-banner-inner">
-        <button id="menuToggleBtn" type="button" class="menu-trigger-btn" aria-expanded="false" aria-controls="menuDrawer">
-          <svg class="menu-bars-icon" viewBox="0 0 24 24" aria-hidden="true">
-            <path fill="currentColor" d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z" />
-          </svg>
-          <span>MENU</span>
-        </button>
+        <div class="top-left-controls">
+          <button id="menuToggleBtn" type="button" class="menu-trigger-btn" aria-expanded="false" aria-controls="menuDrawer">
+            <svg class="menu-bars-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="currentColor" d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z" />
+            </svg>
+            <span>MENU</span>
+          </button>
+          <button id="topRadarToggleBtn" type="button" class="top-radar-btn active" aria-pressed="true" title="Toggle Tactical Radar Minimap">
+            <svg class="radar-btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="currentColor" d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2Zm0 18a8 8 0 1 1 8-8 8.01 8.01 0 0 1-8 8Zm0-13a5 5 0 1 0 5 5 5.01 5.01 0 0 0-5-5Zm0 8a3 3 0 1 1 3-3 3 3 0 0 1-3 3Zm0-4.2A1.2 1.2 0 1 0 13.2 12 1.2 1.2 0 0 0 12 10.8Z" />
+            </svg>
+            <span>RADAR</span>
+          </button>
+        </div>
 
         <div class="top-divider" aria-hidden="true"></div>
 
@@ -38,11 +46,11 @@
         <button id="exitWallPaintBtn" type="button" class="btn btn-gold" style="padding:3px 10px;font-size:0.74rem;">Done</button>
       </div>
 
-      <!-- Corner Minimap / Radar Overview (Tap or drag to jump camera; 1-tap minimize) -->
+      <!-- Draggable Minimap / Radar Overview (Drag header to move anywhere; untoggle to hide completely) -->
       <div id="minimapWidget" class="minimap-widget" aria-label="Tactical Radar Minimap">
-        <div class="minimap-bar">
-          <span class="minimap-title">RADAR</span>
-          <button id="minimapCollapseBtn" type="button" class="minimap-collapse-btn" title="Minimize or Expand Radar" aria-label="Toggle Radar Collapse">−</button>
+        <div id="minimapDragBar" class="minimap-bar" title="Drag to move Radar anywhere">
+          <span class="minimap-title"><span class="minimap-grip" aria-hidden="true">⠿</span> RADAR</span>
+          <button id="minimapCollapseBtn" type="button" class="minimap-collapse-btn" title="Hide Radar" aria-label="Hide Radar">✕</button>
         </div>
         <canvas id="minimapCanvas" class="minimap-canvas" width="128" height="128"></canvas>
       </div>
@@ -451,6 +459,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261227i"></script>
+  <script type="module" src="./src/main.js?v=20261227j"></script>
 </body>
 </html>

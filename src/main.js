@@ -78,11 +78,11 @@ import { runAiTurn } from './ai.js?v=20261227h';
 import { VfxManager } from './vfx.js?v=20261227h';
 import { BattlefieldRenderer } from './renderer.js?v=20261227h';
 
-const BUILD_ASSET_VERSION = '20261227i';
+const BUILD_ASSET_VERSION = '20261227j';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
- * so the full-width terrain inspector, 4-button bottom bar, ecosystem toggle, and fresh CSS always appear immediately.
+ * so the inline top-banner Radar toggle, full-width terrain inspector, 4-button bottom bar, and fresh CSS always appear immediately.
  */
 (function ensureLatestHudDom() {
   const cssLink = document.querySelector('link[rel="stylesheet"][href*="styles.css"]');
@@ -91,6 +91,48 @@ const BUILD_ASSET_VERSION = '20261227i';
   }
 
   document.getElementById('tileCoordsLabel')?.remove();
+
+  // Upgrade cached top banner with .top-left-controls + inline #topRadarToggleBtn
+  const menuBtn = document.getElementById('menuToggleBtn');
+  if (menuBtn && !document.getElementById('topRadarToggleBtn')) {
+    let leftWrap = menuBtn.closest('.top-left-controls');
+    if (!leftWrap) {
+      leftWrap = document.createElement('div');
+      leftWrap.className = 'top-left-controls';
+      menuBtn.parentNode?.insertBefore(leftWrap, menuBtn);
+      leftWrap.appendChild(menuBtn);
+    }
+    const radarBtn = document.createElement('button');
+    radarBtn.id = 'topRadarToggleBtn';
+    radarBtn.type = 'button';
+    radarBtn.className = 'top-radar-btn active';
+    radarBtn.setAttribute('aria-pressed', 'true');
+    radarBtn.title = 'Toggle Tactical Radar Minimap';
+    radarBtn.innerHTML = `
+      <svg class="radar-btn-icon" viewBox="0 0 24 24" aria-hidden="true">
+        <path fill="currentColor" d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2Zm0 18a8 8 0 1 1 8-8 8.01 8.01 0 0 1-8 8Zm0-13a5 5 0 1 0 5 5 5.01 5.01 0 0 0-5-5Zm0 8a3 3 0 1 1 3-3 3 3 0 0 1-3 3Zm0-4.2A1.2 1.2 0 1 0 13.2 12 1.2 1.2 0 0 0 12 10.8Z" />
+      </svg>
+      <span>RADAR</span>
+    `;
+    leftWrap.appendChild(radarBtn);
+  }
+
+  // Upgrade cached minimap header bar to draggable handle + hide button
+  const mBar = document.querySelector('#minimapWidget .minimap-bar');
+  if (mBar && !mBar.id) {
+    mBar.id = 'minimapDragBar';
+    mBar.title = 'Drag to move Radar anywhere';
+    const titleEl = mBar.querySelector('.minimap-title');
+    if (titleEl && !titleEl.querySelector('.minimap-grip')) {
+      titleEl.innerHTML = `<span class="minimap-grip" aria-hidden="true">⠿</span> RADAR`;
+    }
+    const closeBtn = document.getElementById('minimapCollapseBtn');
+    if (closeBtn) {
+      closeBtn.textContent = '✕';
+      closeBtn.title = 'Hide Radar';
+      closeBtn.setAttribute('aria-label', 'Hide Radar');
+    }
+  }
 
   const bottomActions = document.querySelector('.bottom-actions');
   if (bottomActions) {
@@ -161,8 +203,10 @@ const canvasStage = document.getElementById('canvasStage');
 const canvas = document.getElementById('battleCanvas');
 
 const minimapWidgetEl = document.getElementById('minimapWidget');
+const minimapDragBarEl = document.getElementById('minimapDragBar') || document.querySelector('#minimapWidget .minimap-bar');
 const minimapCanvasEl = document.getElementById('minimapCanvas');
 const minimapCollapseBtn = document.getElementById('minimapCollapseBtn');
+const topRadarToggleBtn = document.getElementById('topRadarToggleBtn');
 
 const movePopupEl = document.getElementById('moveConfirmPopup');
 const confirmMoveBtn = document.getElementById('confirmMoveBtn');
@@ -211,7 +255,7 @@ let chosenAiDifficulty = 'veteran'; // Skirmish | Veteran | Emperor
 let chosenAiPlaystyle = 'balanced'; // Balanced | Aggressive | Defensive
 let chosenResourceExhaustion = true; // Default ON: 10-harvest exhaustion & 5+5 day baby regrowth
 let showRadar = true;
-let radarCollapsed = false;
+let minimapCustomPos = null; // { left, top } once user drags Radar anywhere on screen
 let aiPlaybackRunning = false;
 let turnBannerTimer = null;
 
@@ -554,11 +598,15 @@ function syncUnitQuickPillPosition() {
     unitQuickPillEl.classList.remove('dock-bottom');
     unitQuickPillEl.style.top = '8px';
     unitQuickPillEl.style.bottom = 'auto';
-    // Shift top-left minimap down on narrow viewports so top-docked quick pill never overlaps radar
-    const stageW = canvasStage.clientWidth;
-    const pillW = unitQuickPillEl.offsetWidth || 360;
-    const pillLeft = (stageW - pillW) / 2;
-    minimapWidgetEl?.classList.toggle('shifted-down', pillLeft < 132);
+    // Shift default top-left minimap down on narrow viewports unless user dragged Radar elsewhere
+    if (!minimapCustomPos) {
+      const stageW = canvasStage.clientWidth;
+      const pillW = unitQuickPillEl.offsetWidth || 360;
+      const pillLeft = (stageW - pillW) / 2;
+      minimapWidgetEl?.classList.toggle('shifted-down', pillLeft < 132);
+    } else {
+      minimapWidgetEl?.classList.remove('shifted-down');
+    }
   } else {
     unitQuickPillEl.classList.add('dock-bottom');
     unitQuickPillEl.classList.remove('dock-top');
@@ -778,7 +826,7 @@ function startNewMatch({
   document.getElementById('setupModal').classList.remove('open');
   syncSwitchUI(document.getElementById('toggleFogBtn'), state.fogOfWar);
   syncSwitchUI(document.getElementById('toggleGridBtn'), renderer.showGrid);
-  syncSwitchUI(document.getElementById('toggleRadarBtn'), showRadar);
+  syncMinimapVisibility();
 
   const p1FirstVillager = focusCameraOnStartingBase();
 
@@ -3133,27 +3181,105 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   selectTile(uiState.selectedTile.x, uiState.selectedTile.y, { activateEntity: false, openPopover: false });
 });
 
+function clampMinimapPosition() {
+  if (!minimapWidgetEl || !canvasStage || !minimapCustomPos || !showRadar) return;
+  const stageW = canvasStage.clientWidth;
+  const stageH = canvasStage.clientHeight;
+  if (stageW <= 0 || stageH <= 0) return;
+  const w = minimapWidgetEl.offsetWidth || 96;
+  const h = minimapWidgetEl.offsetHeight || 112;
+  const pad = 6;
+  minimapCustomPos.left = Math.max(pad, Math.min(stageW - w - pad, minimapCustomPos.left));
+  minimapCustomPos.top = Math.max(pad, Math.min(stageH - h - pad, minimapCustomPos.top));
+  minimapWidgetEl.style.left = `${Math.round(minimapCustomPos.left)}px`;
+  minimapWidgetEl.style.top = `${Math.round(minimapCustomPos.top)}px`;
+}
+
 function syncMinimapVisibility() {
-  if (!minimapWidgetEl) return;
-  minimapWidgetEl.classList.toggle('hidden', !showRadar);
-  minimapWidgetEl.classList.toggle('collapsed', radarCollapsed);
-  if (minimapCollapseBtn) {
-    minimapCollapseBtn.textContent = radarCollapsed ? '+' : '−';
+  if (minimapWidgetEl) {
+    minimapWidgetEl.classList.toggle('hidden', !showRadar);
+    minimapWidgetEl.classList.remove('collapsed');
+  }
+  if (topRadarToggleBtn) {
+    topRadarToggleBtn.classList.toggle('active', showRadar);
+    topRadarToggleBtn.setAttribute('aria-pressed', showRadar ? 'true' : 'false');
+  }
+  const drawerRadarSwitch = document.getElementById('toggleRadarBtn');
+  if (drawerRadarSwitch) {
+    syncSwitchUI(drawerRadarSwitch, showRadar);
+  }
+  if (showRadar && minimapCustomPos) {
+    clampMinimapPosition();
   }
 }
 
-document.getElementById('toggleRadarBtn')?.addEventListener('click', e => {
-  showRadar = !showRadar;
-  if (showRadar) radarCollapsed = false;
-  syncSwitchUI(e.currentTarget, showRadar);
+function setRadarEnabled(nextVal) {
+  showRadar = Boolean(nextVal);
   syncMinimapVisibility();
+}
+
+topRadarToggleBtn?.addEventListener('click', () => {
+  setRadarEnabled(!showRadar);
+});
+
+document.getElementById('toggleRadarBtn')?.addEventListener('click', () => {
+  setRadarEnabled(!showRadar);
 });
 
 minimapCollapseBtn?.addEventListener('click', e => {
   e.stopPropagation();
-  radarCollapsed = !radarCollapsed;
-  syncMinimapVisibility();
+  setRadarEnabled(false);
 });
+
+// Drag-anywhere support on Radar header bar (`⠿ RADAR`)
+let minimapMoveDrag = null;
+minimapDragBarEl?.addEventListener('pointerdown', e => {
+  if (!minimapWidgetEl || !canvasStage) return;
+  if (e.target && e.target.closest('#minimapCollapseBtn')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const stageRect = canvasStage.getBoundingClientRect();
+  const widgetRect = minimapWidgetEl.getBoundingClientRect();
+  minimapWidgetEl.classList.remove('shifted-down');
+  minimapWidgetEl.classList.add('dragging');
+  minimapMoveDrag = {
+    pointerId: e.pointerId,
+    offsetX: e.clientX - widgetRect.left,
+    offsetY: e.clientY - widgetRect.top,
+    stageLeft: stageRect.left,
+    stageTop: stageRect.top
+  };
+  minimapCustomPos = {
+    left: widgetRect.left - stageRect.left,
+    top: widgetRect.top - stageRect.top
+  };
+  clampMinimapPosition();
+  minimapDragBarEl.setPointerCapture?.(e.pointerId);
+});
+
+minimapDragBarEl?.addEventListener('pointermove', e => {
+  if (!minimapMoveDrag || e.pointerId !== minimapMoveDrag.pointerId || !canvasStage) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const stageRect = canvasStage.getBoundingClientRect();
+  minimapCustomPos = {
+    left: e.clientX - stageRect.left - minimapMoveDrag.offsetX,
+    top: e.clientY - stageRect.top - minimapMoveDrag.offsetY
+  };
+  clampMinimapPosition();
+});
+
+const stopMinimapMoveDrag = e => {
+  if (!minimapMoveDrag) return;
+  if (e && e.pointerId !== undefined && e.pointerId !== minimapMoveDrag.pointerId) return;
+  if (e && minimapDragBarEl?.hasPointerCapture?.(e.pointerId)) {
+    minimapDragBarEl.releasePointerCapture(e.pointerId);
+  }
+  minimapMoveDrag = null;
+  minimapWidgetEl?.classList.remove('dragging');
+};
+minimapDragBarEl?.addEventListener('pointerup', stopMinimapMoveDrag);
+minimapDragBarEl?.addEventListener('pointercancel', stopMinimapMoveDrag);
 
 let radarDragging = false;
 function jumpCameraFromMinimapEvent(clientX, clientY) {
@@ -3348,6 +3474,7 @@ const handleViewportResize = () => {
   if (!state) return;
   renderer.clampCamera();
   updateZoomReadout();
+  clampMinimapPosition();
   syncMovePopupPosition();
 };
 
@@ -3406,7 +3533,7 @@ function loop(now) {
     }
     if (state) {
       renderer.render(state, uiState);
-      if (showRadar && !radarCollapsed && minimapCanvasEl) {
+      if (showRadar && minimapCanvasEl) {
         renderer.renderMinimap(minimapCanvasEl, state);
       }
     }
