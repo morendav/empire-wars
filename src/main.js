@@ -76,9 +76,9 @@ import {
 } from './engine.js?v=20261227h';
 import { runAiTurn } from './ai.js?v=20261227h';
 import { VfxManager } from './vfx.js?v=20261227h';
-import { BattlefieldRenderer } from './renderer.js?v=20261227h';
+import { BattlefieldRenderer } from './renderer.js?v=20261227k';
 
-const BUILD_ASSET_VERSION = '20261227j';
+const BUILD_ASSET_VERSION = '20261227k';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -1063,6 +1063,10 @@ async function handleBoardTap(clientX, clientY) {
     return;
   }
 
+  if (aiPlaybackRunning && renderer.cameraTween) {
+    renderer.skipCameraTween();
+    return;
+  }
   if (vfx.isBusy) {
     vfx.skipActive();
     return;
@@ -3116,7 +3120,7 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   for (const tev of aiTurnStartEvents) {
     if (tev.type === 'donkey_move' && Array.isArray(tev.path) && tev.path.length > 1) {
       const last = tev.path[tev.path.length - 1];
-      if (preAiVis.visibleTiles.has(`${last[0]},${last[1]}`)) {
+      if (preAiVis.visibleTiles.has(`${last[0]},${last[1]}`) && renderer.isPathInViewport(tev.path)) {
         await vfx.playMove(tev.unitId, tev.path);
       }
     }
@@ -3129,19 +3133,28 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
     if (ev.kind === 'power') {
       addLog(`AI activated ${ev.powerName}!`);
     } else if (ev.kind === 'sacrifice') {
-      if (visibleTiles.has(`${ev.x},${ev.y}`)) {
+      if (visibleTiles.has(`${ev.x},${ev.y}`) && renderer.isTileInViewport(ev.x, ev.y)) {
         vfx.spawnBurst(ev.x, ev.y, 'dust');
         vfx.addFloatingText(ev.x, ev.y, '-1 POP', '#f87171', 0.9);
       }
       addLog(`AI sacrificed ${UNIT_TYPES[ev.unitType].name} due to housing shortage.`);
     } else if (ev.kind === 'move') {
+      // Never pan camera for enemy movement (even in sight); only animate walks already inside current camera view
       const last = ev.path[ev.path.length - 1];
-      if (visibleTiles.has(`${last[0]},${last[1]}`)) {
+      if (visibleTiles.has(`${last[0]},${last[1]}`) && renderer.isPathInViewport(ev.path)) {
         await vfx.playMove(ev.unitId, ev.path);
       }
     } else if (ev.kind === 'combat') {
       const cr = ev.combatResult;
-      if (visibleTiles.has(`${cr.targetX},${cr.targetY}`) || visibleTiles.has(`${cr.fromX},${cr.fromY}`)) {
+      const involvesPlayer =
+        cr.defenderTeam === 1 ||
+        cr.attackerTeam === 1 ||
+        visibleTiles.has(`${cr.targetX},${cr.targetY}`) ||
+        visibleTiles.has(`${cr.fromX},${cr.fromY}`);
+      if (involvesPlayer) {
+        await renderer.panToBattleFocus(cr.fromX, cr.fromY, cr.targetX, cr.targetY);
+        uiState.selectedTile = { x: cr.targetX, y: cr.targetY };
+        renderTopTerrainBar();
         await vfx.playCombat(cr);
       }
       if (cr.lootedCoins > 0) {
@@ -3163,7 +3176,7 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
     return;
   }
 
-  // Return to Player Turn (Team 1)
+  // Return to Player Turn (Team 1) — keep camera where it landed (never snap/pan back)
   endTurn(state);
   const p1DonkeyMoves = (state.turnEvents || []).filter(
     ev => ev.type === 'donkey_move' && Array.isArray(ev.path) && ev.path.length > 1
@@ -3171,7 +3184,9 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   if (p1DonkeyMoves.length > 0) {
     refreshHud();
     for (const dm of p1DonkeyMoves) {
-      await vfx.playMove(dm.unitId, dm.path);
+      if (renderer.isPathInViewport(dm.path)) {
+        await vfx.playMove(dm.unitId, dm.path);
+      }
     }
   }
   showTurnStartPopups(1);

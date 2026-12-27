@@ -245,8 +245,34 @@ export class BattlefieldRenderer {
     this.camera.panY = Math.min(maxPanY, Math.max(0, this.camera.panY));
   }
 
-  resetCamera(gridCells, focusTile = null, initialZoom = 1.0) {
+  cancelCameraTween() {
+    if (!this.cameraTween) return;
+    const tw = this.cameraTween;
+    if (tw.fallbackTimer) clearTimeout(tw.fallbackTimer);
     this.cameraTween = null;
+    if (tw.resolve && !tw.resolved) {
+      tw.resolved = true;
+      tw.resolve(false);
+    }
+  }
+
+  skipCameraTween() {
+    if (!this.cameraTween) return;
+    const tw = this.cameraTween;
+    if (tw.fallbackTimer) clearTimeout(tw.fallbackTimer);
+    this.camera.zoom = tw.toZoom;
+    this.camera.panX = tw.toPanX;
+    this.camera.panY = tw.toPanY;
+    this.clampCamera();
+    this.cameraTween = null;
+    if (tw.resolve && !tw.resolved) {
+      tw.resolved = true;
+      tw.resolve(true);
+    }
+  }
+
+  resetCamera(gridCells, focusTile = null, initialZoom = 1.0) {
+    this.cancelCameraTween();
     this.worldSize = gridCells * this.tileSize;
     this.camera.zoom = Math.min(this.camera.maxZoom, Math.max(1.0, initialZoom));
     if (focusTile) {
@@ -260,7 +286,7 @@ export class BattlefieldRenderer {
   }
 
   centerOnTile(gx, gy) {
-    this.cameraTween = null;
+    this.cancelCameraTween();
     const { worldW, worldH } = this.getVisibleWorldDims(this.camera.zoom);
     const targetWorldX = (gx + 0.5) * this.tileSize;
     const targetWorldY = (gy + 0.5) * this.tileSize;
@@ -269,10 +295,89 @@ export class BattlefieldRenderer {
     this.clampCamera();
   }
 
+  isTileInViewport(gx, gy, marginFracX = 0, marginFracY = 0) {
+    const { worldW, worldH } = this.getVisibleWorldDims(this.camera.zoom);
+    if (worldW <= 0 || worldH <= 0) return true;
+    const wx = (gx + 0.5) * this.tileSize;
+    const wy = (gy + 0.5) * this.tileSize;
+    const mx = marginFracX >= 0 ? Math.max(this.tileSize * 0.5, worldW * marginFracX) : worldW * marginFracX;
+    const my = marginFracY >= 0 ? Math.max(this.tileSize * 0.5, worldH * marginFracY) : worldH * marginFracY;
+    return (
+      wx >= this.camera.panX + mx &&
+      wx <= this.camera.panX + worldW - mx &&
+      wy >= this.camera.panY + my &&
+      wy <= this.camera.panY + worldH - my
+    );
+  }
+
+  isPathInViewport(path) {
+    if (!Array.isArray(path)) return false;
+    return path.some(([px, py]) => this.isTileInViewport(px, py, -0.05, -0.05));
+  }
+
+  /**
+   * Smoothly glides the camera to frame an active enemy attack (`fromX,fromY` -> `targetX,targetY`)
+   * using an organic cosine ease-in-out S-curve. Skips immediately (0ms) if both combatants are
+   * already comfortably on screen so consecutive skirmish hits add zero turn friction.
+   */
+  panToBattleFocus(fromX, fromY, targetX, targetY) {
+    if (
+      this.isTileInViewport(targetX, targetY, 0.13, 0.15) &&
+      this.isTileInViewport(fromX, fromY, 0.11, 0.13)
+    ) {
+      return Promise.resolve(false);
+    }
+
+    const zoom = this.camera.zoom;
+    const { worldW, worldH } = this.getVisibleWorldDims(zoom);
+    if (worldW <= 0 || worldH <= 0) return Promise.resolve(false);
+
+    const focusX = targetX * 0.6 + fromX * 0.4;
+    const focusY = targetY * 0.6 + fromY * 0.4;
+    const maxPanX = Math.max(0, this.worldSize - worldW);
+    const maxPanY = Math.max(0, this.worldSize - worldH);
+    const endPanX = Math.min(maxPanX, Math.max(0, (focusX + 0.5) * this.tileSize - worldW / 2));
+    const endPanY = Math.min(maxPanY, Math.max(0, (focusY + 0.5) * this.tileSize - worldH / 2));
+
+    const tileDist = Math.hypot(endPanX - this.camera.panX, endPanY - this.camera.panY) / this.tileSize;
+    if (tileDist < 0.45) {
+      return Promise.resolve(false);
+    }
+
+    this.cancelCameraTween();
+    const durationMs = Math.round(Math.min(410, Math.max(215, 190 + tileDist * 14)));
+    const resolveAfterMs = Math.max(0, durationMs - 45);
+
+    return new Promise(resolve => {
+      const tw = {
+        startTs: performance.now(),
+        durationMs,
+        resolveAfterMs,
+        curve: 'organic',
+        fromZoom: zoom,
+        toZoom: zoom,
+        fromPanX: this.camera.panX,
+        toPanX: endPanX,
+        fromPanY: this.camera.panY,
+        toPanY: endPanY,
+        resolve,
+        resolved: false,
+        fallbackTimer: null
+      };
+      tw.fallbackTimer = setTimeout(() => {
+        if (this.cameraTween === tw) {
+          this.skipCameraTween();
+        }
+      }, durationMs + 90);
+      this.cameraTween = tw;
+    });
+  }
+
   /**
    * Smoothly glides and zooms the camera to zero in on (gx, gy).
    */
   animateToTile(gx, gy, targetZoom, durationMs = 260) {
+    this.cancelCameraTween();
     const endZoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, targetZoom));
     const { worldW, worldH } = this.getVisibleWorldDims(endZoom);
     const maxPanX = Math.max(0, this.worldSize - worldW);
@@ -283,25 +388,44 @@ export class BattlefieldRenderer {
     this.cameraTween = {
       startTs: performance.now(),
       durationMs,
+      curve: 'easeOut',
       fromZoom: this.camera.zoom,
       toZoom: endZoom,
       fromPanX: this.camera.panX,
       toPanX: endPanX,
       fromPanY: this.camera.panY,
-      toPanY: endPanY
+      toPanY: endPanY,
+      resolve: null,
+      resolved: true,
+      fallbackTimer: null
     };
   }
 
   updateCameraTween(now) {
     if (!this.cameraTween) return false;
     const tw = this.cameraTween;
-    const rawT = Math.min(1, Math.max(0, (now - tw.startTs) / tw.durationMs));
-    const ease = 1 - Math.pow(1 - rawT, 3); // Smooth cubic ease-out
+    const elapsed = Math.max(0, now - tw.startTs);
+    const rawT = Math.min(1, elapsed / tw.durationMs);
+    const ease =
+      tw.curve === 'organic'
+        ? 0.5 - 0.5 * Math.cos(Math.PI * rawT) // Harmonic ease-in-out S-curve (organic acceleration & cushion)
+        : 1 - Math.pow(1 - rawT, 3); // Cubic ease-out
     this.camera.zoom = tw.fromZoom + (tw.toZoom - tw.fromZoom) * ease;
     this.camera.panX = tw.fromPanX + (tw.toPanX - tw.fromPanX) * ease;
     this.camera.panY = tw.fromPanY + (tw.toPanY - tw.fromPanY) * ease;
     this.clampCamera();
-    if (rawT >= 1) this.cameraTween = null;
+    if (tw.resolve && !tw.resolved && elapsed >= (tw.resolveAfterMs ?? tw.durationMs)) {
+      tw.resolved = true;
+      tw.resolve(true);
+    }
+    if (rawT >= 1) {
+      if (tw.fallbackTimer) clearTimeout(tw.fallbackTimer);
+      if (tw.resolve && !tw.resolved) {
+        tw.resolved = true;
+        tw.resolve(true);
+      }
+      this.cameraTween = null;
+    }
     return true;
   }
 
@@ -309,7 +433,7 @@ export class BattlefieldRenderer {
    * Zooms smoothly around a normalized viewport anchor [0..1, 0..1] (e.g. pinch midpoint or cursor).
    */
   zoomAtNormalized(newZoom, normX = 0.5, normY = 0.5) {
-    this.cameraTween = null;
+    this.cancelCameraTween();
     const clampedZoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, newZoom));
     const oldDims = this.getVisibleWorldDims(this.camera.zoom);
     const worldAnchorX = this.camera.panX + normX * oldDims.worldW;
@@ -323,7 +447,7 @@ export class BattlefieldRenderer {
   }
 
   panByCssPixels(deltaCssX, deltaCssY) {
-    this.cameraTween = null;
+    this.cancelCameraTween();
     const { worldW, worldH, cssWidth, cssHeight } = this.getVisibleWorldDims();
     if (cssWidth <= 0 || cssHeight <= 0) return;
     this.camera.panX -= deltaCssX * (worldW / cssWidth);
@@ -580,6 +704,13 @@ export class BattlefieldRenderer {
     }
 
     const { visibleTiles, visibleUnits } = computeVisibility(state, 1);
+    const activeCr = this.vfx.activeCombat?.result;
+    if (activeCr && (activeCr.defenderTeam === 1 || activeCr.attackerTeam === 1)) {
+      visibleTiles.add(`${activeCr.targetX},${activeCr.targetY}`);
+      visibleTiles.add(`${activeCr.fromX},${activeCr.fromY}`);
+      if (!activeCr.isTower && activeCr.attackerId) visibleUnits.add(activeCr.attackerId);
+      if (!activeCr.isBuilding && activeCr.defenderId) visibleUnits.add(activeCr.defenderId);
+    }
 
     // LAYER 1: Tiled Terrain Squares (frustum-culled with 3-variant Prairie, Forest & Water diversity)
     const mapSeed = state.matchConfig?.seed || 1;
