@@ -261,6 +261,7 @@ export function createGameState({
       maxHp: def.hp,
       moved: false,
       acted: false,
+      harvesting: false,
       facing: team === 1 ? 1 : -1,
       cargo: [],
       ...extra
@@ -960,6 +961,9 @@ export function moveUnit(state, unitId, toX, toY) {
     if (occ && occ.team !== unit.team) {
       // Stop right before the hidden unit and end unit's action (classic Advance Wars trap!)
       const [prevX, prevY] = path[i - 1];
+      if ((prevX !== unit.x || prevY !== unit.y) && unit.type === 'villager') {
+        unit.harvesting = false;
+      }
       unit.facing = unit.team === 1 ? 1 : -1;
       unit.x = prevX;
       unit.y = prevY;
@@ -970,6 +974,9 @@ export function moveUnit(state, unitId, toX, toY) {
   }
 
   const movedTile = toX !== unit.x || toY !== unit.y;
+  if (movedTile && unit.type === 'villager') {
+    unit.harvesting = false;
+  }
   unit.facing = unit.team === 1 ? 1 : -1;
 
   const occ = getUnitAt(state, toX, toY);
@@ -1037,6 +1044,9 @@ export function waitUnit(state, unitId) {
   const unit = getUnitById(state, unitId);
   if (!unit || unit.team !== state.activeTeam) return false;
   if (isMandatorySacrificeActive(state, unit.team)) return false;
+  if (unit.type === 'villager') {
+    unit.harvesting = false;
+  }
   unit.moved = true;
   unit.acted = true;
   return true;
@@ -1379,6 +1389,9 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
   if (isTower) {
     attacker.acted = true;
   } else {
+    if (attacker.type === 'villager') {
+      attacker.harvesting = false;
+    }
     attacker.hp = result.attackerEndHp;
     attacker.moved = true;
     attacker.acted = true;
@@ -1399,6 +1412,95 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
   recordTimelineSnapshot(state, combatMilestone);
   checkWinCondition(state);
   return { ok: true, combatResult: result };
+}
+
+/**
+ * Explicit Civilian Harvesting (DEC-033):
+ * Returns the terrain-specific gathering action for a Villager standing on an unbuilt harvestable square:
+ * - Forest (`forest`) -> `Chop Wood` (+1 Wood/turn)
+ * - Flock of Deer (`food_deer`) / Flock of Bunnies (`food_bunnies`) -> `Hunt` (+1 Meat/turn)
+ * - Orchard & Grain (`food`) -> `Harvest` (+1 Meat/turn)
+ * - Gold Mountain (`mountain`) -> `Mine Gold` (+1 Coin/turn)
+ */
+export function getVillagerHarvestOption(state, villagerId) {
+  if (!state) return null;
+  const v = getUnitById(state, villagerId);
+  if (!v || v.type !== 'villager' || v.acted || v.team !== state.activeTeam) return null;
+  if (isMandatorySacrificeActive(state, v.team)) return null;
+  if (getBuildingAt(state, v.x, v.y)) return null;
+
+  const terrainId = state.grid[v.y]?.[v.x];
+  const tDef = TERRAIN_TYPES[terrainId];
+  if (!tDef?.resource) return null;
+
+  const exhaustOn = state.resourceExhaustion !== false;
+  const remainingCharges = exhaustOn ? getTileCharges(state, v.x, v.y) : null;
+
+  if (terrainId === 'forest') {
+    return {
+      actionLabel: 'Chop Wood',
+      icon: '🪓',
+      resource: 'wood',
+      resourceLabel: 'Wood',
+      sprite: 'icon_resource_wood.png',
+      terrainId,
+      terrainName: tDef.name,
+      remainingCharges,
+      alreadyActive: Boolean(v.harvesting)
+    };
+  }
+  if (terrainId === 'mountain') {
+    return {
+      actionLabel: 'Mine Gold',
+      icon: '⛏️',
+      resource: 'coin',
+      resourceLabel: 'Coin',
+      sprite: 'icon_resource_coin.png',
+      terrainId,
+      terrainName: tDef.name,
+      remainingCharges,
+      alreadyActive: Boolean(v.harvesting)
+    };
+  }
+  if (terrainId === 'food_deer' || terrainId === 'food_bunnies') {
+    return {
+      actionLabel: 'Hunt',
+      icon: terrainId === 'food_deer' ? '🦌' : '🐇',
+      resource: 'meat',
+      resourceLabel: 'Meat',
+      sprite: 'icon_resource_meat.png',
+      terrainId,
+      terrainName: tDef.name,
+      remainingCharges,
+      alreadyActive: Boolean(v.harvesting)
+    };
+  }
+  return {
+    actionLabel: 'Harvest',
+    icon: '🌾',
+    resource: 'meat',
+    resourceLabel: 'Meat',
+    sprite: 'icon_resource_meat.png',
+    terrainId,
+    terrainName: tDef.name,
+    remainingCharges,
+    alreadyActive: Boolean(v.harvesting)
+  };
+}
+
+export function startVillagerHarvest(state, villagerId) {
+  const v = getUnitById(state, villagerId);
+  if (v && isMandatorySacrificeActive(state, v.team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+  const option = getVillagerHarvestOption(state, villagerId);
+  if (!option) {
+    return { ok: false, reason: 'No harvestable resource on this square.' };
+  }
+  v.harvesting = true;
+  v.moved = true;
+  v.acted = true;
+  return { ok: true, option };
 }
 
 /**
@@ -1479,6 +1581,7 @@ export function startVillagerBuild(state, villagerId, buildingType) {
     ...(variant ? { variant } : {})
   };
   state.buildings.push(site);
+  v.harvesting = false;
   v.moved = true;
   v.acted = true;
   return { ok: true, building: site, cost, clearedBaby };
@@ -1516,6 +1619,7 @@ export function getRepairableBuildingForVillager(state, villagerId) {
 
   const b = getBuildingAt(state, v.x, v.y);
   if (!b || b.team !== v.team || b.underConstruction || b.underRepair) return null;
+
   const bDef = BUILDING_TYPES[b.type];
   if (!bDef || bDef.impassable || bDef.unrepairable) return null;
 
@@ -1549,6 +1653,7 @@ export function startVillagerRepair(state, villagerId) {
   info.building.underRepair = true;
   info.building.repairTurnsLeft = 1;
   info.building.repairerId = v.id;
+  v.harvesting = false;
   v.moved = true;
   v.acted = true;
   return {
@@ -1821,6 +1926,7 @@ export function spawnUnit(state, team, buildingX, buildingY, unitType) {
     maxHp: uDef.hp,
     moved: true,
     acted: true, // Newly spawned units wait until next turn
+    harvesting: false,
     facing: team === 1 ? 1 : -1,
     cargo: []
   };
@@ -2369,7 +2475,7 @@ export function getUnitTurnHealInfo(state, unit) {
 export function getProjectedIncome(state, team) {
   const income = { meat: 0, wood: 0, coin: 0 };
   for (const u of state.units) {
-    if (u.team !== team || u.type !== 'villager') continue;
+    if (u.team !== team || u.type !== 'villager' || !u.harvesting) continue;
     if (getBuildingAt(state, u.x, u.y)) continue; // Building site overrides resource gathering
     const res = TERRAIN_TYPES[state.grid[u.y][u.x]].resource;
     if (res) income[res] += 1;
@@ -2458,7 +2564,7 @@ export function advanceNatureCycleOnNewDay(state) {
 
         if (getBuildingAt(state, x, y)) continue;
         const occ = getUnitAt(state, x, y);
-        if (occ && occ.type === 'villager') continue;
+        if (occ && occ.type === 'villager' && occ.harvesting) continue;
 
         const curCharges = getTileCharges(state, x, y);
         if (curCharges > 0 && curCharges < MAX_RESOURCE_CHARGES) {
@@ -2490,7 +2596,7 @@ export function advanceNatureCycleOnNewDay(state) {
         if (!tDef?.babyTerrain || tDef.isBaby) continue;
         if (getBuildingAt(state, x, y)) continue;
         const occ = getUnitAt(state, x, y);
-        if (occ && occ.type === 'villager') continue;
+        if (occ && occ.type === 'villager' && occ.harvesting) continue;
         // Ever-harvested tiles (< 10/10) cannot spawn babies until they recover back to 10/10!
         if (getTileCharges(state, x, y) < MAX_RESOURCE_CHARGES) continue;
         parents.push([x, y]);
@@ -2665,57 +2771,64 @@ export function endTurn(state) {
       }
     }
 
-    if (u.type === 'villager' && !bUnder) {
-      const tId = state.grid[u.y][u.x];
-      const tDef = TERRAIN_TYPES[tId];
-      const res = tDef?.resource;
-      if (res) {
-        nextPlayer.resources[res] += 1;
-        if (state.stats && state.stats[nextTeam]) {
-          state.stats[nextTeam].harvested[res] = (state.stats[nextTeam].harvested[res] || 0) + 1;
-        }
+    if (u.type === 'villager') {
+      if (bUnder) {
+        u.harvesting = false;
+      } else if (u.harvesting) {
+        const tId = state.grid[u.y][u.x];
+        const tDef = TERRAIN_TYPES[tId];
+        const res = tDef?.resource;
+        if (!res) {
+          u.harvesting = false;
+        } else {
+          nextPlayer.resources[res] += 1;
+          if (state.stats && state.stats[nextTeam]) {
+            state.stats[nextTeam].harvested[res] = (state.stats[nextTeam].harvested[res] || 0) + 1;
+          }
 
-        if (state.resourceExhaustion !== false) {
-          const curCharges = getTileCharges(state, u.x, u.y);
-          const remaining = Math.max(0, curCharges - 1);
-          state.tileCharges[u.y][u.x] = remaining;
-          state.turnEvents.push({
-            type: 'harvest',
-            team: nextTeam,
-            x: u.x,
-            y: u.y,
-            resource: res,
-            amount: 1,
-            remaining
-          });
-          if (remaining <= 0) {
-            const nextTerrain = tDef.depletesInto || 'prairie';
-            state.grid[u.y][u.x] = nextTerrain;
-            state.tileCharges[u.y][u.x] = 0;
-            if (state.babyTurns?.[u.y]) state.babyTurns[u.y][u.x] = 0;
-            if (nextTerrain === 'prairie') {
-              assignPrairieVariantAt(state, u.x, u.y);
-            }
+          if (state.resourceExhaustion !== false) {
+            const curCharges = getTileCharges(state, u.x, u.y);
+            const remaining = Math.max(0, curCharges - 1);
+            state.tileCharges[u.y][u.x] = remaining;
             state.turnEvents.push({
-              type: 'resource_depleted',
+              type: 'harvest',
               team: nextTeam,
               x: u.x,
               y: u.y,
               resource: res,
-              prevTerrain: tId,
-              newTerrain: nextTerrain
+              amount: 1,
+              remaining
+            });
+            if (remaining <= 0) {
+              const nextTerrain = tDef.depletesInto || 'prairie';
+              state.grid[u.y][u.x] = nextTerrain;
+              state.tileCharges[u.y][u.x] = 0;
+              u.harvesting = false;
+              if (state.babyTurns?.[u.y]) state.babyTurns[u.y][u.x] = 0;
+              if (nextTerrain === 'prairie') {
+                assignPrairieVariantAt(state, u.x, u.y);
+              }
+              state.turnEvents.push({
+                type: 'resource_depleted',
+                team: nextTeam,
+                x: u.x,
+                y: u.y,
+                resource: res,
+                prevTerrain: tId,
+                newTerrain: nextTerrain
+              });
+            }
+          } else {
+            state.turnEvents.push({
+              type: 'harvest',
+              team: nextTeam,
+              x: u.x,
+              y: u.y,
+              resource: res,
+              amount: 1,
+              remaining: null
             });
           }
-        } else {
-          state.turnEvents.push({
-            type: 'harvest',
-            team: nextTeam,
-            x: u.x,
-            y: u.y,
-            resource: res,
-            amount: 1,
-            remaining: null
-          });
         }
       }
     }
@@ -2882,14 +2995,25 @@ export function describeUnitActivity(state, unit) {
     }
     if (!bHere && terrainKey === 'mountain') {
       const left = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
+      if (unit.harvesting) {
+        return {
+          icon: '⛏️',
+          title: 'Mining Gold Mountain',
+          detail: exhaustOn
+            ? `Actively collecting +1 Coin/turn (${left}/${MAX_RESOURCE_CHARGES} ore left)`
+            : 'Actively collecting +1 Coin (Gold) every turn',
+          tone: 'gold',
+          mapBadge: '🪙'
+        };
+      }
       return {
-        icon: '⛏️',
-        title: 'Mining Gold Mountain',
+        icon: '⛰️',
+        title: 'Standing on Gold Mountain (Idle)',
         detail: exhaustOn
-          ? `Actively collecting +1 Coin/turn (${left}/${MAX_RESOURCE_CHARGES} ore left)`
-          : 'Actively collecting +1 Coin (Gold) every turn',
-        tone: 'gold',
-        mapBadge: '🪙'
+          ? `Not mining · Select Mine Gold for +1 Coin/turn (${left}/${MAX_RESOURCE_CHARGES} left)`
+          : 'Not mining · Select Mine Gold for +1 Coin/turn',
+        tone: 'neutral',
+        mapBadge: null
       };
     }
     if (!bHere && terrainKey === 'mountain_plain') {
@@ -2903,33 +3027,62 @@ export function describeUnitActivity(state, unit) {
     }
     if (!bHere && terrainKey === 'forest') {
       const left = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
+      if (unit.harvesting) {
+        return {
+          icon: '🪓',
+          title: 'Chopping Forest',
+          detail: exhaustOn
+            ? `Actively collecting +1 Wood/turn (${left}/${MAX_RESOURCE_CHARGES} wood left)`
+            : 'Actively collecting +1 Wood every turn',
+          tone: 'emerald',
+          mapBadge: '🪵'
+        };
+      }
       return {
-        icon: '🪓',
-        title: 'Chopping Forest',
+        icon: '🌲',
+        title: 'Standing in Forest (Idle)',
         detail: exhaustOn
-          ? `Actively collecting +1 Wood/turn (${left}/${MAX_RESOURCE_CHARGES} wood left)`
-          : 'Actively collecting +1 Wood every turn',
-        tone: 'emerald',
-        mapBadge: '🪵'
+          ? `Not chopping · Select Chop Wood for +1 Wood/turn (${left}/${MAX_RESOURCE_CHARGES} left)`
+          : 'Not chopping · Select Chop Wood for +1 Wood/turn',
+        tone: 'neutral',
+        mapBadge: null
       };
     }
     if (!bHere && tDef && tDef.resource === 'meat') {
       const left = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
-      const foodTitle =
-        terrainKey === 'food_deer'
-          ? 'Hunting Flock of Deer'
-          : terrainKey === 'food_bunnies'
-          ? 'Hunting Flock of Bunnies'
-          : 'Harvesting Orchard & Grain';
       const foodIcon = terrainKey === 'food_deer' ? '🦌' : terrainKey === 'food_bunnies' ? '🐇' : '🌾';
+      if (unit.harvesting) {
+        const foodTitle =
+          terrainKey === 'food_deer'
+            ? 'Hunting Flock of Deer'
+            : terrainKey === 'food_bunnies'
+            ? 'Hunting Flock of Bunnies'
+            : 'Harvesting Orchard & Grain';
+        return {
+          icon: foodIcon,
+          title: foodTitle,
+          detail: exhaustOn
+            ? `Actively collecting +1 Meat/turn (${left}/${MAX_RESOURCE_CHARGES} food left)`
+            : 'Actively collecting +1 Meat (Food) every turn',
+          tone: 'amber',
+          mapBadge: '🥩'
+        };
+      }
+      const idleTitle =
+        terrainKey === 'food_deer'
+          ? 'Standing near Flock of Deer (Idle)'
+          : terrainKey === 'food_bunnies'
+          ? 'Standing near Flock of Bunnies (Idle)'
+          : 'Standing in Orchard & Grain (Idle)';
+      const verbLabel = terrainKey === 'food_deer' || terrainKey === 'food_bunnies' ? 'Hunt' : 'Harvest';
       return {
         icon: foodIcon,
-        title: foodTitle,
+        title: idleTitle,
         detail: exhaustOn
-          ? `Actively collecting +1 Meat/turn (${left}/${MAX_RESOURCE_CHARGES} food left)`
-          : 'Actively collecting +1 Meat (Food) every turn',
-        tone: 'amber',
-        mapBadge: '🥩'
+          ? `Idle · Select ${verbLabel} for +1 Meat/turn (${left}/${MAX_RESOURCE_CHARGES} left)`
+          : `Idle · Select ${verbLabel} for +1 Meat/turn`,
+        tone: 'neutral',
+        mapBadge: null
       };
     }
     if (!bHere && tDef?.isBaby) {
@@ -3250,6 +3403,14 @@ export function deserializeGameState(snapshot) {
     buildings: snapshot.buildings.map(b => ({ ...b })),
     units: snapshot.units.map(u => ({
       ...u,
+      harvesting:
+        typeof u.harvesting === 'boolean'
+          ? u.harvesting
+          : Boolean(
+              u.type === 'villager' &&
+                !snapshot.buildings.some(b => b.x === u.x && b.y === u.y) &&
+                TERRAIN_TYPES[snapshot.grid[u.y]?.[u.x]]?.resource
+            ),
       facing: u.team === 1 ? 1 : -1,
       cargo: Array.isArray(u.cargo)
         ? u.cargo.map(c => ({ ...c, facing: (c.team || u.team) === 1 ? 1 : -1 }))

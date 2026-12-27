@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227l';
+} from './constants.js?v=20261227n';
 import {
   createGameState,
   restartGameState,
@@ -43,6 +43,8 @@ import {
   getAttackTargets,
   previewCombat,
   executeCombat,
+  getVillagerHarvestOption,
+  startVillagerHarvest,
   getBuildableByVillager,
   startVillagerBuild,
   getBuildingRepairCost,
@@ -74,13 +76,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227l';
-import { runAiTurn } from './ai.js?v=20261227l';
-import { VfxManager } from './vfx.js?v=20261227l';
-import { BattlefieldRenderer } from './renderer.js?v=20261227l';
-import { unitAudio } from './audio.js?v=20261227m';
+} from './engine.js?v=20261227n';
+import { runAiTurn } from './ai.js?v=20261227n';
+import { VfxManager } from './vfx.js?v=20261227n';
+import { BattlefieldRenderer } from './renderer.js?v=20261227n';
+import { unitAudio } from './audio.js?v=20261227n';
 
-const BUILD_ASSET_VERSION = '20261227m';
+const BUILD_ASSET_VERSION = '20261227n';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -352,7 +354,7 @@ function getAvailablePlayerUnits(category = 'all') {
     return true;
   };
   return state.units.filter(
-    u => u.team === 1 && !u.moved && !u.acted && !u.buildingTargetId && matchesCategory(u)
+    u => u.team === 1 && !u.moved && !u.acted && !u.buildingTargetId && !u.harvesting && matchesCategory(u)
   );
 }
 
@@ -1109,8 +1111,14 @@ quickPillWaitBtn?.addEventListener('click', e => {
   if (!state || !uiState.selectedUnitId) return;
   const u = getUnitById(state, uiState.selectedUnitId);
   if (!u || u.team !== 1 || u.acted) return;
+  const wasHarvesting = Boolean(u.type === 'villager' && u.harvesting);
   if (waitUnit(state, u.id)) {
-    addLog(`${UNIT_TYPES[u.type].name} waited at [${u.x}, ${u.y}].`);
+    if (wasHarvesting) {
+      vfx.addFloatingText(u.x, u.y, 'Stopped', '#cbd5e1', 0.92);
+      addLog(`Villager stopped gathering and waited at [${u.x}, ${u.y}].`);
+    } else {
+      addLog(`${UNIT_TYPES[u.type].name} waited at [${u.x}, ${u.y}].`);
+    }
     selectTile(u.x, u.y, { activateEntity: false, openPopover: false });
   }
 });
@@ -1743,10 +1751,11 @@ function renderUnitQuickPill(myTurn) {
   if (activeUnit && activeUnit.team === 1 && !activeUnit.acted) {
     const uDef = UNIT_TYPES[activeUnit.type];
     const fObj = FACTIONS[activeUnit.faction];
-    const act = describeUnitActivity(state, activeUnit);
     const bldgHere = getBuildingAt(state, activeUnit.x, activeUnit.y);
     const repairInfo =
       activeUnit.type === 'villager' ? getRepairableBuildingForVillager(state, activeUnit.id) : null;
+    const harvestOpt =
+      activeUnit.type === 'villager' ? getVillagerHarvestOption(state, activeUnit.id) : null;
     const targetsCount = uiState.attackTargets ? uiState.attackTargets.length : 0;
 
     if (quickPillThumbEl) {
@@ -1778,16 +1787,11 @@ function renderUnitQuickPill(myTurn) {
       } else if (repairInfo) {
         subText = `🔧 Repair ${BUILDING_TYPES[repairInfo.building.type].name} (${repairInfo.building.hp}/${repairInfo.maxHp} HP)`;
         subColor = '#7dd3fc';
-      } else if (activeUnit.type === 'villager' && act && act.mapBadge === '🪙') {
-        subText = `⛏️ +1 Coin/turn${chargeSuffix}`;
-      } else if (activeUnit.type === 'villager' && act && state.grid[activeUnit.y][activeUnit.x] === 'forest') {
-        subText = `🪓 +1 Wood/turn${chargeSuffix}`;
-      } else if (
-        activeUnit.type === 'villager' &&
-        act &&
-        TERRAIN_TYPES[state.grid[activeUnit.y][activeUnit.x]]?.resource === 'meat'
-      ) {
-        subText = `🥩 +1 Meat/turn${chargeSuffix}`;
+      } else if (harvestOpt && activeUnit.harvesting) {
+        subText = `${harvestOpt.icon} ${harvestOpt.actionLabel}: +1 ${harvestOpt.resourceLabel}/turn${chargeSuffix} · ✓ Wait stops`;
+      } else if (harvestOpt && !activeUnit.harvesting) {
+        subText = `Idle on ${harvestOpt.terrainName}${chargeSuffix} · Tap ${harvestOpt.actionLabel} ▴`;
+        subColor = '#fde68a';
       } else if (targetsCount > 0) {
         subText = `⚔️ ${targetsCount} target${targetsCount > 1 ? 's' : ''} in range`;
         subColor = '#fca5a5';
@@ -1829,7 +1833,11 @@ function renderUnitQuickPill(myTurn) {
       }
     }
     if (quickPillActionsBtn) {
-      quickPillActionsBtn.textContent = repairInfo ? '🔧 Repair ▴' : 'Actions ▴';
+      quickPillActionsBtn.textContent = repairInfo
+        ? '🔧 Repair ▴'
+        : harvestOpt && !activeUnit.harvesting
+        ? `${harvestOpt.icon} ${harvestOpt.actionLabel} ▴`
+        : 'Actions ▴';
     }
     return;
   }
@@ -2091,9 +2099,19 @@ function renderTilePopover(myTurn) {
     }
 
     const actSummary = act ? `${escapeHtml(act.title)} · ` : '';
-    const actDetailColor = visUnit.type === 'donkey' ? '#fde68a' : '#86efac';
+    const onHarvestSquare = Boolean(
+      visUnit.type === 'villager' &&
+        !bldg &&
+        TERRAIN_TYPES[state.grid[visUnit.y]?.[visUnit.x]]?.resource
+    );
+    const actDetailColor =
+      visUnit.type === 'donkey'
+        ? '#fde68a'
+        : act?.mapBadge
+        ? '#86efac'
+        : '#cbd5e1';
     const actDetailHtml =
-      act && (visUnit.type === 'villager' || visUnit.type === 'donkey') && act.mapBadge
+      act && ((visUnit.type === 'villager' && (act.mapBadge || onHarvestSquare)) || visUnit.type === 'donkey')
         ? `<div style="font-size:0.71rem;color:${actDetailColor};margin-top:2px;font-weight:700;">${act.icon} ${escapeHtml(act.detail)}</div>`
         : '';
 
@@ -2201,6 +2219,30 @@ function renderTilePopover(myTurn) {
               </span>
             </span>
             <span class="cost-tag ${discount ? 'discounted' : ''}">${formatRepairCost(repairInfo.cost)}</span>
+          </button>`);
+      }
+
+      // Explicit Civilian Gathering Action (Chop Wood / Hunt / Harvest / Mine Gold — DEC-033)
+      const harvestOpt = getVillagerHarvestOption(state, visUnit.id);
+      if (harvestOpt) {
+        const stockText =
+          harvestOpt.remainingCharges !== null
+            ? ` · ${harvestOpt.remainingCharges}/${MAX_RESOURCE_CHARGES} left`
+            : '';
+        const harvestSub = harvestOpt.alreadyActive
+          ? `Active (+1 ${harvestOpt.resourceLabel}/turn${stockText}) · Click Wait to stop`
+          : `+1 ${harvestOpt.resourceLabel}/turn${stockText} · Auto-repeats`;
+        const harvestBadge = harvestOpt.alreadyActive ? 'Active' : '+1/d';
+        actionBlocks.push(`
+          <button id="startHarvestBtn" type="button" class="action-item-btn" style="border-color:rgba(74,222,128,0.48);background:rgba(20,83,45,0.34);">
+            <span class="action-item-left">
+              <img src="./assets/sprites/${harvestOpt.sprite}" alt="${escapeHtml(harvestOpt.resourceLabel)}" />
+              <span>
+                <strong style="display:block;font-size:0.8rem;color:#dcfce7;">${harvestOpt.icon} ${escapeHtml(harvestOpt.actionLabel)}</strong>
+                <span style="font-size:0.7rem;color:#bbf7d0;">${escapeHtml(harvestSub)}</span>
+              </span>
+            </span>
+            <span class="cost-tag" style="color:#86efac;border-color:rgba(74,222,128,0.45);background:rgba(20,83,45,0.65);">${harvestBadge}</span>
           </button>`);
       }
 
@@ -2544,6 +2586,22 @@ function renderTilePopover(myTurn) {
     }
   });
 
+  document.getElementById('startHarvestBtn')?.addEventListener('click', () => {
+    if (!visUnit || visUnit.team !== 1 || visUnit.type !== 'villager') return;
+    const res = startVillagerHarvest(state, visUnit.id);
+    if (res.ok) {
+      unitAudio.playUnitVocal(state, visUnit, 'move');
+      vfx.spawnBurst(x, y, 'dust');
+      vfx.addFloatingText(x, y, `${res.option.icon} ${res.option.actionLabel}`, '#86efac', 0.95);
+      addLog(
+        `Villager started ${res.option.actionLabel} at [${x}, ${y}] (+1 ${res.option.resourceLabel}/turn until moved or stopped).`
+      );
+      selectTile(x, y, { activateEntity: false, openPopover: false });
+    } else if (res.reason) {
+      addLog(res.reason);
+    }
+  });
+
   popoverScrollBodyEl.querySelectorAll('[data-vbuild]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (!visUnit) return;
@@ -2570,7 +2628,13 @@ function renderTilePopover(myTurn) {
 
   document.getElementById('waitUnitBtn')?.addEventListener('click', () => {
     if (!visUnit) return;
-    waitUnit(state, visUnit.id);
+    const wasHarvesting = Boolean(visUnit.type === 'villager' && visUnit.harvesting);
+    if (waitUnit(state, visUnit.id)) {
+      if (wasHarvesting) {
+        vfx.addFloatingText(x, y, 'Stopped', '#cbd5e1', 0.92);
+        addLog(`Villager stopped gathering and waited at [${x}, ${y}].`);
+      }
+    }
     selectTile(x, y, { activateEntity: false, openPopover: false });
   });
 

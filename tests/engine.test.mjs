@@ -10,6 +10,9 @@ import {
   unloadWagon,
   executeCombat,
   previewCombat,
+  getVillagerHarvestOption,
+  startVillagerHarvest,
+  getProjectedIncome,
   startVillagerBuild,
   getBuildingRepairCost,
   getRepairableBuildingForVillager,
@@ -93,6 +96,7 @@ test('CRIT-002 & CRIT-003: Non-exhaustible +1 harvesting & 1-turn building const
   s.grid[10][3] = 'mountain';
   s.grid[10][4] = 'food';
   v1.x = 2; v1.y = 10;
+  assert.equal(startVillagerHarvest(s, v1.id).ok, true);
 
   // V2 builds a Barracks on Prairie (3, 12)
   s.grid[12][3] = 'prairie';
@@ -118,6 +122,8 @@ test('CRIT-002 & CRIT-003: Non-exhaustible +1 harvesting & 1-turn building const
   // Harvest Gold & Food on subsequent turns
   v1.x = 3; v1.y = 10;
   v2.x = 4; v2.y = 10;
+  assert.equal(startVillagerHarvest(s, v1.id).ok, true);
+  assert.equal(startVillagerHarvest(s, v2.id).ok, true);
   const prevCoin = s.players[1].resources.coin;
   const prevMeat = s.players[1].resources.meat;
   endTurn(s);
@@ -338,6 +344,11 @@ test('DEC-016: Configurable Map Sizes (16x16, 20x20, 24x24) & describeUnitActivi
   const villager = sLarge.units.find(u => u.team === 1 && u.type === 'villager');
   sLarge.grid[villager.y][villager.x] = 'mountain';
   let act = describeUnitActivity(sLarge, villager);
+  assert.equal(act.title, 'Standing on Gold Mountain (Idle)');
+  assert.equal(act.mapBadge, null);
+
+  villager.harvesting = true;
+  act = describeUnitActivity(sLarge, villager);
   assert.equal(act.title, 'Mining Gold Mountain');
   assert.equal(act.mapBadge, '🪙');
 
@@ -353,6 +364,7 @@ test('DEC-016: Configurable Map Sizes (16x16, 20x20, 24x24) & describeUnitActivi
 
   sLarge.grid[villager.y][villager.x] = 'prairie';
   startVillagerBuild(sLarge, villager.id, 'barracks');
+  assert.equal(villager.harvesting, false);
   act = describeUnitActivity(sLarge, villager);
   assert.equal(act.title, 'Constructing Barracks');
   assert.equal(act.mapBadge, '🔨');
@@ -737,9 +749,9 @@ test('DEC-021: 3-variant Food diversity (Orchard, Deer, Bunnies) & 2:1 Gold Ore 
   testState.grid[6][7] = 'food_bunnies';
   testState.grid[6][8] = 'mountain_plain';
 
-  const vDeer = { id: 1301, x: 6, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
-  const vBun  = { id: 1302, x: 7, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
-  const vRock = { id: 1303, x: 8, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const vDeer = { id: 1301, x: 6, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] };
+  const vBun  = { id: 1302, x: 7, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] };
+  const vRock = { id: 1303, x: 8, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: false, cargo: [] };
   const eDummy = { id: 1304, x: 2, y: 2, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
   testState.units.push(vDeer, vBun, vRock, eDummy);
 
@@ -934,9 +946,10 @@ test('DEC-024 & CRIT-021: Match statistics ledger & Army Value Timeline track ha
   assert.equal(activateCommanderPower(s, 1).ok, true);
   assert.equal(s.stats[1].powersUsed, 1);
 
-  // Station a Villager on Forest and advance full turn to verify harvest & Day 2 timeline entry
+  // Station a Villager on Forest, command Chop Wood, and advance full turn to verify harvest & Day 2 timeline entry
   const v1 = s.units.find(u => u.team === 1 && u.type === 'villager' && !(u.x === p1Hq.x && u.y === p1Hq.y));
   s.grid[v1.y][v1.x] = 'forest';
+  assert.equal(startVillagerHarvest(s, v1.id).ok, true);
   endTurn(s); // AI turn
   endTurn(s); // Back to Player Day 2
   assert.equal(s.day, 2);
@@ -1197,7 +1210,7 @@ test('HQ & Town Healing: +1 HP/turn for orthogonally adjacent friendly units (+2
   const diagTown = { id: 703, x: town.x + 1, y: town.y - 1, team: 1, faction: 'egyptians', type: 'archer', hp: 6, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] };
   // Unit D: wounded Villager harvesting Forest orthogonally adjacent to Town -> heals +1 HP AND gathers +1 Wood
   s.grid[town.y + 1][town.x] = 'forest';
-  const adjVillager = { id: 704, x: town.x, y: town.y + 1, team: 1, faction: 'egyptians', type: 'villager', hp: 7, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] };
+  const adjVillager = { id: 704, x: town.x, y: town.y + 1, team: 1, faction: 'egyptians', type: 'villager', hp: 7, maxHp: 10, moved: false, acted: false, harvesting: true, facing: 1, cargo: [] };
 
   s.units.push(onHq, adjBoth, diagTown, adjVillager);
   assert.equal(getUnitTurnHealInfo(s, onHq)?.amount, 2);
@@ -1532,6 +1545,7 @@ test('DEC-028: Resource Exhaustion (10 harvests), Toggle OFF mode, 1-to-1 Baby R
   sOff.grid[8][8] = 'food_bunnies'; // Untouched nature tile when toggle is OFF
   const vOff = sOff.units.find(u => u.team === 1 && u.type === 'villager');
   vOff.x = 6; vOff.y = 6;
+  assert.equal(startVillagerHarvest(sOff, vOff.id).ok, true);
   for (let i = 0; i < 14; i++) {
     endTurn(sOff); // AI
     endTurn(sOff); // Player
@@ -1561,10 +1575,10 @@ test('DEC-028: Resource Exhaustion (10 harvests), Toggle OFF mode, 1-to-1 Baby R
 
   const p1Hq = sDep.buildings.find(b => b.team === 1 && b.type === 'hq');
   sDep.units = [
-    { id: 1601, x: 5, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
-    { id: 1602, x: 7, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
-    { id: 1603, x: 9, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
-    { id: 1604, x: 14, y: 1, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+    { id: 1601, x: 5, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 1602, x: 7, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 1603, x: 9, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 1604, x: 14, y: 1, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: false, cargo: [] }
   ];
   assert.ok(p1Hq);
 
@@ -1949,3 +1963,121 @@ test('DEC-032: getStandingAttackRange shows current-position range ONLY (Catapul
   assert.equal(waitUnit(s, 905), true);
   assert.equal(v.acted, true);
 });
+
+test('DEC-033: Explicit Terrain-Specific Civilian Harvesting (Chop Wood / Hunt / Harvest / Mine Gold), Wait without Harvesting & Persistent Auto-Repeat until Moved or Stopped', () => {
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 933 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+      s.tileCharges[y][x] = 0;
+    }
+  }
+
+  s.grid[5][4] = 'forest';
+  s.tileCharges[5][4] = 10;
+  s.grid[5][5] = 'mountain';
+  s.tileCharges[5][5] = 10;
+  s.grid[5][6] = 'food_deer';
+  s.tileCharges[5][6] = 10;
+  s.grid[5][7] = 'food_bunnies';
+  s.tileCharges[5][7] = 10;
+  s.grid[5][8] = 'food';
+  s.tileCharges[5][8] = 10;
+  s.grid[5][9] = 'mountain_plain';
+
+  s.units = [
+    { id: 3301, x: 4, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: false, cargo: [] },
+    { id: 3302, x: 14, y: 1, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: false, cargo: [] }
+  ];
+  const v = s.units[0];
+
+  // 1. Exact terrain-specific action labels
+  v.x = 4; v.y = 5;
+  assert.equal(getVillagerHarvestOption(s, v.id)?.actionLabel, 'Chop Wood');
+  v.x = 5; v.y = 5;
+  assert.equal(getVillagerHarvestOption(s, v.id)?.actionLabel, 'Mine Gold');
+  v.x = 6; v.y = 5;
+  assert.equal(getVillagerHarvestOption(s, v.id)?.actionLabel, 'Hunt');
+  v.x = 7; v.y = 5;
+  assert.equal(getVillagerHarvestOption(s, v.id)?.actionLabel, 'Hunt');
+  v.x = 8; v.y = 5;
+  assert.equal(getVillagerHarvestOption(s, v.id)?.actionLabel, 'Harvest');
+  v.x = 9; v.y = 5;
+  assert.equal(getVillagerHarvestOption(s, v.id), null);
+
+  // 2. Moving onto Forest and clicking Wait (or clicking off) does NOT harvest anything!
+  v.x = 4; v.y = 6;
+  assert.equal(moveUnit(s, v.id, 4, 5).ok, true);
+  assert.equal(waitUnit(s, v.id), true);
+  assert.equal(v.harvesting, false);
+  assert.equal(describeUnitActivity(s, v).mapBadge, null);
+  assert.equal(getProjectedIncome(s, 1).wood, 0);
+
+  const woodBeforeIdle = s.players[1].resources.wood;
+  endTurn(s); // AI
+  endTurn(s); // Player Day 2
+  assert.equal(s.players[1].resources.wood, woodBeforeIdle);
+  assert.equal(getTileCharges(s, 4, 5), 10); // Untouched 10/10!
+
+  // Also verify an idle non-harvesting Villager on a partially harvested tile does NOT block +3 nature recovery
+  s.tileCharges[5][4] = 6;
+  s.day = 10;
+  advanceNatureCycleOnNewDay(s);
+  assert.equal(getTileCharges(s, 4, 5), 9);
+
+  // 3. Clicking Chop Wood starts persistent auto-repeating harvesting across multiple turns without repeating
+  const startRes = startVillagerHarvest(s, v.id);
+  assert.equal(startRes.ok, true);
+  assert.equal(startRes.option.actionLabel, 'Chop Wood');
+  assert.equal(v.harvesting, true);
+  assert.equal(v.acted, true);
+  assert.equal(describeUnitActivity(s, v).mapBadge, '🪵');
+  assert.equal(getProjectedIncome(s, 1).wood, 1);
+
+  // Serialization preserves harvesting: true vs false
+  const roundTrip = deserializeGameState(serializeGameState(s));
+  assert.equal(roundTrip.units.find(u => u.id === v.id).harvesting, true);
+  assert.equal(roundTrip.units.find(u => u.id === 3302).harvesting, false);
+
+  // Advance 3 consecutive full turns WITHOUT touching the Villager -> harvests +3 Wood automatically!
+  const woodStart = s.players[1].resources.wood;
+  for (let i = 0; i < 3; i++) {
+    endTurn(s);
+    endTurn(s);
+  }
+  assert.equal(s.players[1].resources.wood, woodStart + 3);
+  assert.equal(getTileCharges(s, 4, 5), 6);
+  assert.equal(v.harvesting, true);
+
+  // 4. Clicking Wait on the Villager stops harvesting while remaining on the Forest square
+  assert.equal(waitUnit(s, v.id), true);
+  assert.equal(v.harvesting, false);
+  const woodAfterStop = s.players[1].resources.wood;
+  endTurn(s);
+  endTurn(s);
+  assert.equal(s.players[1].resources.wood, woodAfterStop);
+  assert.equal(getTileCharges(s, 4, 5), 6);
+
+  // 5. Moving an actively harvesting Villager to another resource square stops the previous harvest until explicitly ordered again
+  assert.equal(startVillagerHarvest(s, v.id).ok, true);
+  assert.equal(v.harvesting, true);
+  endTurn(s);
+  endTurn(s);
+  assert.equal(moveUnit(s, v.id, 5, 5).ok, true); // Move from Forest (4,5) to Gold Mountain (5,5)
+  assert.equal(v.harvesting, false);
+  assert.equal(waitUnit(s, v.id), true);
+  const coinBefore = s.players[1].resources.coin;
+  endTurn(s);
+  endTurn(s);
+  assert.equal(s.players[1].resources.coin, coinBefore); // Sat idle on Gold Mountain!
+
+  // Now command Mine Gold with 1 charge left -> harvests +1 Coin and clears harvesting=false upon 0/10 depletion
+  s.tileCharges[5][5] = 1;
+  assert.equal(startVillagerHarvest(s, v.id).option.actionLabel, 'Mine Gold');
+  endTurn(s);
+  endTurn(s);
+  assert.equal(s.players[1].resources.coin, coinBefore + 1);
+  assert.equal(s.grid[5][5], 'mountain_plain');
+  assert.equal(v.harvesting, false);
+});
+

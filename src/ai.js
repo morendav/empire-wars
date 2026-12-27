@@ -5,7 +5,7 @@ import {
   BUILDING_TYPES,
   AI_DIFFICULTIES,
   AI_PLAYSTYLES
-} from './constants.js?v=20261227h';
+} from './constants.js?v=20261227n';
 import {
   getUnitAt,
   getBuildingAt,
@@ -17,6 +17,8 @@ import {
   getAttackTargets,
   previewCombat,
   executeCombat,
+  getVillagerHarvestOption,
+  startVillagerHarvest,
   getBuildableByVillager,
   startVillagerBuild,
   getBuildingRepairCost,
@@ -36,7 +38,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261227h';
+} from './engine.js?v=20261227n';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
@@ -457,7 +459,7 @@ function handleAiVillager(state, villager, events, style) {
     !(needsHousingUrgently && desiredBuild === 'house') &&
     !urgentHqRepair
   ) {
-    waitUnit(state, villager.id);
+    startVillagerHarvest(state, villager.id);
     return;
   }
 
@@ -502,7 +504,7 @@ function handleAiVillager(state, villager, events, style) {
         !bHere.underRepair &&
         !BUILDING_TYPES[bHere.type]?.impassable &&
         !BUILDING_TYPES[bHere.type]?.unrepairable &&
-        bHere.hp <= (bHere.maxHp || BUILDING_TYPES[bHere.type].hp) * 0.7 &&
+        bHere.hp <= (bHere.maxHp || BUILDING_TYPES[bAt?.type || bHere.type].hp) * 0.7 &&
         canAfford(state, team, getBuildingRepairCost(state, team, bHere))
       ) {
         const repScore = bHere.type === 'hq' ? 115 : 82;
@@ -576,6 +578,10 @@ function handleAiVillager(state, villager, events, style) {
     }
     if (desiredBuild && buildable.includes(desiredBuild)) {
       startVillagerBuild(state, villager.id, desiredBuild);
+      return;
+    }
+    if (getVillagerHarvestOption(state, villager.id)) {
+      startVillagerHarvest(state, villager.id);
       return;
     }
     waitUnit(state, villager.id);
