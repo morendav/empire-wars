@@ -7,13 +7,82 @@ import {
   AI_DIFFICULTIES,
   AI_PLAYSTYLES,
   FACTIONS,
+  MAX_RESOURCE_CHARGES,
+  NATURE_RECOVERY_AMOUNT,
+  NATURE_CYCLE_TURNS,
+  NATURE_BABY_GROW_TURNS,
+  NATURE_SPAWN_CHANCE,
+  NATURE_CROWDING_CAP,
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
   WALL_SHAPES,
-  COMBAT_MATCHUPS
-} from './constants.js?v=20261227g';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227g';
+  COMBAT_MATCHUPS,
+  getTerrainVariantIndex
+} from './constants.js?v=20261227h';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227h';
+
+export function createInitialTileCharges(grid) {
+  return grid.map(row =>
+    row.map(tId => (TERRAIN_TYPES[tId]?.resource ? MAX_RESOURCE_CHARGES : 0))
+  );
+}
+
+export function createEmptyBabyTurns(size) {
+  return Array.from({ length: size }, () => Array(size).fill(0));
+}
+
+function assignPrairieVariantAt(state, x, y) {
+  if (!Array.isArray(state.tileVariants) || !state.tileVariants[y]) return;
+  const count = TERRAIN_TYPES.prairie.sprites?.length || 5;
+  const avoid = new Set();
+  for (const [dx, dy] of [[-1, 0], [1, 0], [0, -1], [0, 1]]) {
+    const nx = x + dx;
+    const ny = y + dy;
+    if (nx >= 0 && nx < state.size && ny >= 0 && ny < state.size && state.grid[ny][nx] === 'prairie') {
+      const nv = state.tileVariants[ny][nx];
+      if (typeof nv === 'number' && nv >= 0) avoid.add(nv % count);
+    }
+  }
+  for (let i = 0; i < count; i++) {
+    const cand = (x * 3 + y * 7 + i) % count;
+    if (!avoid.has(cand)) {
+      state.tileVariants[y][x] = cand;
+      return;
+    }
+  }
+  state.tileVariants[y][x] = (x + y) % count;
+}
+
+export function getTileCharges(state, x, y) {
+  if (!state || y < 0 || y >= state.size || x < 0 || x >= state.size) return 0;
+  const tId = state.grid[y][x];
+  if (!TERRAIN_TYPES[tId]?.resource) return 0;
+  if (!Array.isArray(state.tileCharges) || state.tileCharges.length !== state.size) {
+    state.tileCharges = createInitialTileCharges(state.grid);
+  }
+  const val = state.tileCharges[y][x];
+  if (typeof val !== 'number' || val <= 0) {
+    state.tileCharges[y][x] = MAX_RESOURCE_CHARGES;
+    return MAX_RESOURCE_CHARGES;
+  }
+  return val;
+}
+
+export function getBabyTurnsLeft(state, x, y) {
+  if (!state || y < 0 || y >= state.size || x < 0 || x >= state.size) return 0;
+  const tId = state.grid[y][x];
+  if (!TERRAIN_TYPES[tId]?.isBaby) return 0;
+  if (!Array.isArray(state.babyTurns) || state.babyTurns.length !== state.size) {
+    state.babyTurns = createEmptyBabyTurns(state.size);
+  }
+  const val = state.babyTurns[y][x];
+  if (typeof val !== 'number' || val <= 0) {
+    state.babyTurns[y][x] = NATURE_BABY_GROW_TURNS;
+    return NATURE_BABY_GROW_TURNS;
+  }
+  return val;
+}
 
 function createEmptyTeamStats() {
   return {
@@ -96,6 +165,7 @@ export function createGameState({
   playerFaction = 'egyptians',
   aiFaction = 'greeks',
   fogOfWar = true,
+  resourceExhaustion = true,
   mapSize = 'small',
   mapDensity = 'medium',
   aiDifficulty = 'veteran',
@@ -109,6 +179,7 @@ export function createGameState({
       : (MAP_SIZES[mapSize] ? MAP_SIZES[mapSize].size : GRID_SIZE);
   const resolvedDiff = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
   const resolvedStyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
+  const resolvedExhaustion = resourceExhaustion !== false;
   const mapData = customMap || generateBalancedMap(seed, resolvedSize, mapDensity);
   const initialVariants = Array.isArray(mapData.tileVariants)
     ? mapData.tileVariants.map(row => [...row])
@@ -120,10 +191,12 @@ export function createGameState({
     mapDensity: mapData.density || mapDensity,
     aiDifficulty: resolvedDiff,
     aiPlaystyle: resolvedStyle,
+    resourceExhaustion: resolvedExhaustion,
     matchConfig: {
       playerFaction: FACTIONS[playerFaction] ? playerFaction : 'egyptians',
       aiFaction: FACTIONS[aiFaction] ? aiFaction : 'greeks',
       fogOfWar: Boolean(fogOfWar),
+      resourceExhaustion: resolvedExhaustion,
       mapSize: mapData.size || resolvedSize,
       mapDensity: mapData.density || mapDensity,
       aiDifficulty: resolvedDiff,
@@ -134,12 +207,15 @@ export function createGameState({
     },
     grid: mapData.grid.map(row => [...row]),
     tileVariants: initialVariants.map(row => [...row]),
+    tileCharges: createInitialTileCharges(mapData.grid),
+    babyTurns: createEmptyBabyTurns(mapData.size || resolvedSize),
     day: 1,
     activeTeam: 1, // 1 = Human Player, 2 = AI Opponent
     fogOfWar,
     winner: null,  // null | 1 | 2
     winReason: null,
     nextId: 1,
+    natureRngSeq: 0,
     players: {
       1: createPlayerState(1, playerFaction, 0),
       2: createPlayerState(2, aiFaction, AI_DIFFICULTIES[resolvedDiff].startBonus)
@@ -210,11 +286,18 @@ export function createGameState({
 export function restartGameState(state) {
   if (!state) return createGameState();
   const cfg = state.matchConfig;
+  const resolvedExhaustion =
+    typeof state.resourceExhaustion === 'boolean'
+      ? state.resourceExhaustion
+      : cfg && typeof cfg.resourceExhaustion === 'boolean'
+      ? cfg.resourceExhaustion
+      : true;
   if (cfg && typeof cfg.seed === 'number') {
     const next = createGameState({
       playerFaction: cfg.playerFaction || state.players[1].faction,
       aiFaction: cfg.aiFaction || state.players[2].faction,
       fogOfWar: state.fogOfWar,
+      resourceExhaustion: resolvedExhaustion,
       mapSize: cfg.mapSize || state.size,
       mapDensity: cfg.mapDensity || state.mapDensity || 'medium',
       aiDifficulty: cfg.aiDifficulty || state.aiDifficulty || 'veteran',
@@ -224,6 +307,8 @@ export function restartGameState(state) {
     if (Array.isArray(cfg.initialGrid) && cfg.initialGrid.length === next.size) {
       next.grid = cfg.initialGrid.map(row => [...row]);
       next.matchConfig.initialGrid = cfg.initialGrid.map(row => [...row]);
+      next.tileCharges = createInitialTileCharges(next.grid);
+      next.babyTurns = createEmptyBabyTurns(next.size);
     }
     if (Array.isArray(cfg.initialTileVariants) && cfg.initialTileVariants.length === next.size) {
       next.tileVariants = cfg.initialTileVariants.map(row => [...row]);
@@ -239,6 +324,7 @@ export function restartGameState(state) {
     playerFaction: state.players[1].faction,
     aiFaction: state.players[2].faction,
     fogOfWar: state.fogOfWar,
+    resourceExhaustion: resolvedExhaustion,
     mapSize: N,
     mapDensity: state.mapDensity || 'medium',
     aiDifficulty: state.aiDifficulty || 'veteran',
@@ -1254,8 +1340,11 @@ export function getBuildableByVillager(state, villagerId) {
   if (getBuildingAt(state, v.x, v.y)) return [];
 
   const terrain = state.grid[v.y][v.x];
+  const tDef = TERRAIN_TYPES[terrain];
   if (terrain === 'town_site') return ['town'];
-  if (terrain === 'prairie') return ['house', 'barracks', 'stables', 'workshop', 'tower'];
+  if (terrain === 'prairie' || tDef?.isBaby) {
+    return ['house', 'barracks', 'stables', 'workshop', 'tower'];
+  }
   return [];
 }
 
@@ -1286,6 +1375,15 @@ export function startVillagerBuild(state, villagerId, buildingType) {
 
   spendResources(state, v.team, cost);
 
+  const curTerrain = state.grid[v.y][v.x];
+  const clearedBaby = Boolean(TERRAIN_TYPES[curTerrain]?.isBaby);
+  if (clearedBaby) {
+    state.grid[v.y][v.x] = 'prairie';
+    if (state.tileCharges?.[v.y]) state.tileCharges[v.y][v.x] = 0;
+    if (state.babyTurns?.[v.y]) state.babyTurns[v.y][v.x] = 0;
+    assignPrairieVariantAt(state, v.x, v.y);
+  }
+
   let variant;
   if (buildingType === 'house') {
     const p = state.players[v.team];
@@ -1312,7 +1410,7 @@ export function startVillagerBuild(state, villagerId, buildingType) {
   state.buildings.push(site);
   v.moved = true;
   v.acted = true;
-  return { ok: true, building: site, cost };
+  return { ok: true, building: site, cost, clearedBaby };
 }
 
 /**
@@ -1403,8 +1501,8 @@ export function canPlaceWallAt(state, team, x, y) {
   const tDef = TERRAIN_TYPES[terrain];
   // Walls cannot be built over Water, any Mountain (Gold Ore or Rocky), or Town Sites
   if (!tDef || terrain === 'water' || tDef.isMountain || terrain === 'town_site') return false;
-  // Walls can be built directly on Prairie (Plains) or Forest anywhere in Line of Sight
-  if (terrain === 'prairie' || terrain === 'forest') return true;
+  // Walls can be built directly on Prairie (Plains), Forest, or growing Baby tiles anywhere in Line of Sight
+  if (terrain === 'prairie' || terrain === 'forest' || tDef.isBaby) return true;
 
   // Remaining terrain (Food/Orchard): allowed when orthogonally adjacent to an existing Wall or Gate
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
@@ -1429,10 +1527,15 @@ export function placeWall(state, team, x, y) {
 
   spendResources(state, team, cost);
 
-  // Building a Wall over a Forest permanently clears the Forest into Prairie (Plains)
-  const clearedForest = state.grid[y][x] === 'forest';
-  if (clearedForest) {
+  // Building a Wall over a Forest or Baby tile permanently clears it into Prairie (Plains)
+  const prevTerrain = state.grid[y][x];
+  const clearedForest = prevTerrain === 'forest';
+  const clearedBaby = Boolean(TERRAIN_TYPES[prevTerrain]?.isBaby);
+  if (clearedForest || clearedBaby) {
     state.grid[y][x] = 'prairie';
+    if (state.tileCharges?.[y]) state.tileCharges[y][x] = 0;
+    if (state.babyTurns?.[y]) state.babyTurns[y][x] = 0;
+    assignPrairieVariantAt(state, x, y);
   }
 
   const wall = {
@@ -1455,7 +1558,7 @@ export function placeWall(state, team, x, y) {
     state.stats[team].buildingsBuilt += 1;
   }
   recordTimelineSnapshot(state);
-  return { ok: true, building: wall, cost, clearedForest };
+  return { ok: true, building: wall, cost, clearedForest, clearedBaby };
 }
 
 export function flipWallOrientation(state, team, x, y) {
@@ -2203,6 +2306,188 @@ export function getProjectedIncome(state, team) {
   return income;
 }
 
+function nextNatureRandom(state) {
+  state.natureRngSeq = (Number(state.natureRngSeq) || 0) + 1;
+  const seed = Number(state.matchConfig?.seed) || 1;
+  let h = (seed ^ Math.imul(state.natureRngSeq, 0x85ebca6b) ^ 0x27d4eb2d) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+/**
+ * Global Nature Cycle (runs at the dawn of each new Day when state.resourceExhaustion !== false):
+ * - Daily: ticks growing Baby tiles (-1 day); at 0 days left, matures into exact parent Adult species (10/10 charges).
+ *   (If a Siege unit is parked on Young Saplings when ready to mature into Forest, waits 1 day until vacated.)
+ * - Every 10th Day (Days 10, 20, 30...): partially harvested (< 10/10) renewable Forest/Food tiles left to nature
+ *   recover +3 harvestable inventory (up to 10/10). They cannot spawn babies until back at 10/10.
+ * - Mid-Cycle (Days 5, 15, 25...): untouched/full 10/10 Adult Forest & Food tiles left to nature roll 50% to
+ *   sprout 1 matching Baby onto an adjacent empty Plains square when within crowding caps (Forest <= 4, Food <= 2).
+ */
+export function advanceNatureCycleOnNewDay(state) {
+  if (!state || state.resourceExhaustion === false) return;
+  const N = state.size;
+  if (!Array.isArray(state.tileCharges) || state.tileCharges.length !== N) {
+    state.tileCharges = createInitialTileCharges(state.grid);
+  }
+  if (!Array.isArray(state.babyTurns) || state.babyTurns.length !== N) {
+    state.babyTurns = createEmptyBabyTurns(N);
+  }
+  if (!Array.isArray(state.tileVariants) || state.tileVariants.length !== N) {
+    state.tileVariants = generateTileVariants(state.grid, state.matchConfig?.seed || 1);
+  }
+
+  const maturedToday = new Set();
+
+  // 1. Tick & mature existing Baby tiles
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      const tId = state.grid[y][x];
+      const tDef = TERRAIN_TYPES[tId];
+      if (!tDef?.isBaby) continue;
+
+      const curLeft = state.babyTurns[y][x] > 0 ? state.babyTurns[y][x] : NATURE_BABY_GROW_TURNS;
+      const nextLeft = curLeft - 1;
+      if (nextLeft > 0) {
+        state.babyTurns[y][x] = nextLeft;
+        continue;
+      }
+
+      const adultId = tDef.maturesInto;
+      const occ = getUnitAt(state, x, y);
+      if (adultId === 'forest' && occ && UNIT_TYPES[occ.type]?.unitClass === 'siege') {
+        // Wait 1 day so Siege unit is never trapped on impassable Forest
+        state.babyTurns[y][x] = 1;
+        continue;
+      }
+
+      state.grid[y][x] = adultId;
+      state.babyTurns[y][x] = 0;
+      state.tileCharges[y][x] = MAX_RESOURCE_CHARGES;
+      maturedToday.add(`${x},${y}`);
+      state.turnEvents.push({
+        type: 'nature_mature',
+        x,
+        y,
+        babyTerrain: tId,
+        adultTerrain: adultId
+      });
+    }
+  }
+
+  // 2. Every 10th Day (Days 10, 20, 30...): partially harvested (< 10/10) renewable tiles left to nature recover +3
+  if (state.day > 1 && state.day % NATURE_CYCLE_TURNS === 0) {
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        if (maturedToday.has(`${x},${y}`)) continue;
+        const tId = state.grid[y][x];
+        const tDef = TERRAIN_TYPES[tId];
+        if (!tDef || tDef.isBaby || !tDef.natureCategory || !tDef.resource) continue;
+
+        if (getBuildingAt(state, x, y)) continue;
+        const occ = getUnitAt(state, x, y);
+        if (occ && occ.type === 'villager') continue;
+
+        const curCharges = getTileCharges(state, x, y);
+        if (curCharges > 0 && curCharges < MAX_RESOURCE_CHARGES) {
+          const nextCharges = Math.min(MAX_RESOURCE_CHARGES, curCharges + NATURE_RECOVERY_AMOUNT);
+          const gained = nextCharges - curCharges;
+          state.tileCharges[y][x] = nextCharges;
+          if (gained > 0) {
+            state.turnEvents.push({
+              type: 'nature_recover',
+              x,
+              y,
+              terrain: tId,
+              amount: gained,
+              charges: nextCharges
+            });
+          }
+        }
+      }
+    }
+  }
+
+  // 3. Mid-Cycle Sprouting (Days 5, 15, 25...): full 10/10 unworked Adult Forest & Food tiles roll 50% to spawn Babies
+  if (state.day >= NATURE_BABY_GROW_TURNS && state.day % NATURE_CYCLE_TURNS === NATURE_BABY_GROW_TURNS) {
+    const parents = [];
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const tId = state.grid[y][x];
+        const tDef = TERRAIN_TYPES[tId];
+        if (!tDef?.babyTerrain || tDef.isBaby) continue;
+        if (getBuildingAt(state, x, y)) continue;
+        const occ = getUnitAt(state, x, y);
+        if (occ && occ.type === 'villager') continue;
+        // Ever-harvested tiles (< 10/10) cannot spawn babies until they recover back to 10/10!
+        if (getTileCharges(state, x, y) < MAX_RESOURCE_CHARGES) continue;
+        parents.push([x, y]);
+      }
+    }
+
+    for (let i = parents.length - 1; i > 0; i--) {
+      const j = Math.floor(nextNatureRandom(state) * (i + 1));
+      [parents[i], parents[j]] = [parents[j], parents[i]];
+    }
+
+    const seed = state.matchConfig?.seed || 1;
+    const forestVariantCount = TERRAIN_TYPES.forest.sprites?.length || 5;
+
+    for (const [px, py] of parents) {
+      const pId = state.grid[py][px];
+      const pDef = TERRAIN_TYPES[pId];
+      if (!pDef?.babyTerrain) continue;
+
+      let sameCatNeighbors = 0;
+      const openPlains = [];
+
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = px + dx;
+          const ny = py + dy;
+          if (nx < 0 || nx >= N || ny < 0 || ny >= N) continue;
+
+          const nId = state.grid[ny][nx];
+          const nDef = TERRAIN_TYPES[nId];
+          if (nDef?.natureCategory === pDef.natureCategory) {
+            sameCatNeighbors++;
+          } else if (nId === 'prairie' && !getBuildingAt(state, nx, ny) && !getUnitAt(state, nx, ny)) {
+            openPlains.push([nx, ny]);
+          }
+        }
+      }
+
+      const maxNeighbors = NATURE_CROWDING_CAP[pDef.natureCategory] ?? 2;
+      if (sameCatNeighbors > maxNeighbors || openPlains.length === 0) continue;
+      if (nextNatureRandom(state) >= NATURE_SPAWN_CHANCE) continue;
+
+      const [bx, by] = openPlains[Math.floor(nextNatureRandom(state) * openPlains.length)];
+      state.grid[by][bx] = pDef.babyTerrain;
+      state.tileCharges[by][bx] = 0;
+      state.babyTurns[by][bx] = NATURE_BABY_GROW_TURNS;
+      if (pDef.babyTerrain === 'forest_baby') {
+        state.tileVariants[by][bx] = getTerrainVariantIndex(
+          seed,
+          px,
+          py,
+          forestVariantCount,
+          state.tileVariants
+        );
+      }
+      state.turnEvents.push({
+        type: 'nature_sprout',
+        x: bx,
+        y: by,
+        parentX: px,
+        parentY: py,
+        babyTerrain: pDef.babyTerrain
+      });
+    }
+  }
+}
+
 export function endTurn(state) {
   if (state.winner) return state;
   if (!canEndTurn(state, state.activeTeam).ok) return state;
@@ -2214,13 +2499,19 @@ export function endTurn(state) {
 
   // Switch active player
   state.activeTeam = state.activeTeam === 1 ? 2 : 1;
-  if (state.activeTeam === 1) {
+  const isNewDay = state.activeTeam === 1;
+  if (isNewDay) {
     state.day += 1;
   }
 
   const nextTeam = state.activeTeam;
   const nextPlayer = state.players[nextTeam];
   state.turnEvents = [];
+
+  // 0. Advance Global Nature Cycle at the dawn of each new Day (baby maturation, +3 recovery & mid-cycle baby sprouting)
+  if (isNewDay) {
+    advanceNatureCycleOnNewDay(state);
+  }
 
   // 1. Tick 7-turn Commander Power cooldown
   if (nextPlayer.powerCooldown > 0) {
@@ -2304,13 +2595,57 @@ export function endTurn(state) {
     }
 
     if (u.type === 'villager' && !bUnder) {
-      const res = TERRAIN_TYPES[state.grid[u.y][u.x]].resource;
+      const tId = state.grid[u.y][u.x];
+      const tDef = TERRAIN_TYPES[tId];
+      const res = tDef?.resource;
       if (res) {
         nextPlayer.resources[res] += 1;
         if (state.stats && state.stats[nextTeam]) {
           state.stats[nextTeam].harvested[res] = (state.stats[nextTeam].harvested[res] || 0) + 1;
         }
-        state.turnEvents.push({ type: 'harvest', x: u.x, y: u.y, resource: res, amount: 1 });
+
+        if (state.resourceExhaustion !== false) {
+          const curCharges = getTileCharges(state, u.x, u.y);
+          const remaining = Math.max(0, curCharges - 1);
+          state.tileCharges[u.y][u.x] = remaining;
+          state.turnEvents.push({
+            type: 'harvest',
+            team: nextTeam,
+            x: u.x,
+            y: u.y,
+            resource: res,
+            amount: 1,
+            remaining
+          });
+          if (remaining <= 0) {
+            const nextTerrain = tDef.depletesInto || 'prairie';
+            state.grid[u.y][u.x] = nextTerrain;
+            state.tileCharges[u.y][u.x] = 0;
+            if (state.babyTurns?.[u.y]) state.babyTurns[u.y][u.x] = 0;
+            if (nextTerrain === 'prairie') {
+              assignPrairieVariantAt(state, u.x, u.y);
+            }
+            state.turnEvents.push({
+              type: 'resource_depleted',
+              team: nextTeam,
+              x: u.x,
+              y: u.y,
+              resource: res,
+              prevTerrain: tId,
+              newTerrain: nextTerrain
+            });
+          }
+        } else {
+          state.turnEvents.push({
+            type: 'harvest',
+            team: nextTeam,
+            x: u.x,
+            y: u.y,
+            resource: res,
+            amount: 1,
+            remaining: null
+          });
+        }
       }
     }
   }
@@ -2397,6 +2732,7 @@ export function describeUnitActivity(state, unit) {
   const tDef = TERRAIN_TYPES[terrainKey];
   const bHere = getBuildingAt(state, unit.x, unit.y);
   const healInfo = unit.hp < unit.maxHp ? getUnitTurnHealInfo(state, unit) : null;
+  const exhaustOn = state.resourceExhaustion !== false;
 
   if (unit.type === 'donkey') {
     const targetHub = unit.targetHubId ? getBuildingById(state, unit.targetHubId) : null;
@@ -2474,10 +2810,13 @@ export function describeUnitActivity(state, unit) {
       };
     }
     if (!bHere && terrainKey === 'mountain') {
+      const left = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
       return {
         icon: '⛏️',
         title: 'Mining Gold Mountain',
-        detail: 'Actively collecting +1 Coin (Gold) every turn',
+        detail: exhaustOn
+          ? `Actively collecting +1 Coin/turn (${left}/${MAX_RESOURCE_CHARGES} ore left)`
+          : 'Actively collecting +1 Coin (Gold) every turn',
         tone: 'gold',
         mapBadge: '🪙'
       };
@@ -2492,15 +2831,19 @@ export function describeUnitActivity(state, unit) {
       };
     }
     if (!bHere && terrainKey === 'forest') {
+      const left = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
       return {
         icon: '🪓',
         title: 'Chopping Forest',
-        detail: 'Actively collecting +1 Wood every turn',
+        detail: exhaustOn
+          ? `Actively collecting +1 Wood/turn (${left}/${MAX_RESOURCE_CHARGES} wood left)`
+          : 'Actively collecting +1 Wood every turn',
         tone: 'emerald',
         mapBadge: '🪵'
       };
     }
     if (!bHere && tDef && tDef.resource === 'meat') {
+      const left = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
       const foodTitle =
         terrainKey === 'food_deer'
           ? 'Hunting Flock of Deer'
@@ -2511,9 +2854,22 @@ export function describeUnitActivity(state, unit) {
       return {
         icon: foodIcon,
         title: foodTitle,
-        detail: 'Actively collecting +1 Meat (Food) every turn',
+        detail: exhaustOn
+          ? `Actively collecting +1 Meat/turn (${left}/${MAX_RESOURCE_CHARGES} food left)`
+          : 'Actively collecting +1 Meat (Food) every turn',
         tone: 'amber',
         mapBadge: '🥩'
+      };
+    }
+    if (!bHere && tDef?.isBaby) {
+      const daysLeft = getBabyTurnsLeft(state, unit.x, unit.y);
+      const adultName = TERRAIN_TYPES[tDef.maturesInto]?.name || 'Mature Resource';
+      return {
+        icon: '🌱',
+        title: `On ${tDef.name} (Matures in ${daysLeft}d)`,
+        detail: `Grows into ${adultName} in ${daysLeft} day${daysLeft === 1 ? '' : 's'} (or build here to clear to Plains)`,
+        tone: 'emerald',
+        mapBadge: null
       };
     }
     if (!bHere && terrainKey === 'town_site') {
@@ -2616,9 +2972,14 @@ export function serializeGameState(state) {
     mapDensity: state.mapDensity || 'medium',
     aiDifficulty: state.aiDifficulty || 'veteran',
     aiPlaystyle: state.aiPlaystyle || 'balanced',
+    resourceExhaustion: state.resourceExhaustion !== false,
     matchConfig: state.matchConfig
       ? {
           ...state.matchConfig,
+          resourceExhaustion:
+            typeof state.matchConfig.resourceExhaustion === 'boolean'
+              ? state.matchConfig.resourceExhaustion
+              : state.resourceExhaustion !== false,
           initialGrid: Array.isArray(state.matchConfig.initialGrid)
             ? state.matchConfig.initialGrid.map(row => [...row])
             : undefined,
@@ -2631,6 +2992,12 @@ export function serializeGameState(state) {
     tileVariants: Array.isArray(state.tileVariants)
       ? state.tileVariants.map(row => [...row])
       : undefined,
+    tileCharges: Array.isArray(state.tileCharges)
+      ? state.tileCharges.map(row => [...row])
+      : undefined,
+    babyTurns: Array.isArray(state.babyTurns)
+      ? state.babyTurns.map(row => [...row])
+      : undefined,
     day: state.day,
     activeTeam: state.activeTeam,
     fogOfWar: Boolean(state.fogOfWar),
@@ -2638,6 +3005,7 @@ export function serializeGameState(state) {
     winReason: state.winReason ?? null,
     nextId: state.nextId,
     donkeyRngSeq: Number(state.donkeyRngSeq) || 0,
+    natureRngSeq: Number(state.natureRngSeq) || 0,
     players: {
       1: {
         ...state.players[1],
@@ -2696,21 +3064,40 @@ export function deserializeGameState(snapshot) {
 
   const resolvedDiff = AI_DIFFICULTIES[snapshot.aiDifficulty] ? snapshot.aiDifficulty : 'veteran';
   const resolvedStyle = AI_PLAYSTYLES[snapshot.aiPlaystyle] ? snapshot.aiPlaystyle : 'balanced';
+  const resolvedExhaustion =
+    typeof snapshot.resourceExhaustion === 'boolean'
+      ? snapshot.resourceExhaustion
+      : snapshot.matchConfig && typeof snapshot.matchConfig.resourceExhaustion === 'boolean'
+      ? snapshot.matchConfig.resourceExhaustion
+      : true;
   const rawStats = snapshot.stats || createInitialStats();
   const fallbackSeed = (snapshot.matchConfig && snapshot.matchConfig.seed) || 1;
   const hydratedVariants =
     Array.isArray(snapshot.tileVariants) && snapshot.tileVariants.length === snapshot.size
       ? snapshot.tileVariants.map(row => [...row])
       : generateTileVariants(snapshot.grid, fallbackSeed);
+  const hydratedCharges =
+    Array.isArray(snapshot.tileCharges) && snapshot.tileCharges.length === snapshot.size
+      ? snapshot.tileCharges.map(row => [...row])
+      : createInitialTileCharges(snapshot.grid);
+  const hydratedBabyTurns =
+    Array.isArray(snapshot.babyTurns) && snapshot.babyTurns.length === snapshot.size
+      ? snapshot.babyTurns.map(row => [...row])
+      : createEmptyBabyTurns(snapshot.size);
 
   const hydrated = {
     size: snapshot.size,
     mapDensity: snapshot.mapDensity || 'medium',
     aiDifficulty: resolvedDiff,
     aiPlaystyle: resolvedStyle,
+    resourceExhaustion: resolvedExhaustion,
     matchConfig: snapshot.matchConfig
       ? {
           ...snapshot.matchConfig,
+          resourceExhaustion:
+            typeof snapshot.matchConfig.resourceExhaustion === 'boolean'
+              ? snapshot.matchConfig.resourceExhaustion
+              : resolvedExhaustion,
           aiDifficulty: snapshot.matchConfig.aiDifficulty || resolvedDiff,
           aiPlaystyle: snapshot.matchConfig.aiPlaystyle || resolvedStyle,
           initialGrid: Array.isArray(snapshot.matchConfig.initialGrid)
@@ -2723,6 +3110,8 @@ export function deserializeGameState(snapshot) {
       : null,
     grid: snapshot.grid.map(row => [...row]),
     tileVariants: hydratedVariants,
+    tileCharges: hydratedCharges,
+    babyTurns: hydratedBabyTurns,
     day: Math.max(1, Number(snapshot.day) || 1),
     activeTeam: snapshot.activeTeam === 2 ? 2 : 1,
     fogOfWar: Boolean(snapshot.fogOfWar),
@@ -2730,6 +3119,7 @@ export function deserializeGameState(snapshot) {
     winReason: snapshot.winReason ?? null,
     nextId: Math.max(1, Number(snapshot.nextId) || 100),
     donkeyRngSeq: Number(snapshot.donkeyRngSeq) || 0,
+    natureRngSeq: Number(snapshot.natureRngSeq) || 0,
     players: {
       1: {
         team: 1,

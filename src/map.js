@@ -1,5 +1,5 @@
 // Symmetric balanced procedural map generator supporting Small/Medium/Large sizes & Low/Medium/High density caps
-import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS, TERRAIN_TYPES } from './constants.js?v=20261227g';
+import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS, TERRAIN_TYPES } from './constants.js?v=20261227h';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -48,10 +48,10 @@ function createDiverseBag(variantCount, rng) {
 }
 
 /**
- * Assigns randomized, evenly distributed visual variants for Prairie (0..4), Forest (0..2), and Water (0..2):
+ * Assigns randomized, evenly distributed visual variants for Prairie (0..4), Forest (0..4), and Water (0..2):
  * - Prairie deals from a 5-variant shuffled bag while avoiding orthogonal left/top Plains neighbors.
- * - Forest and Water deal from shuffled 3-bags ordered outward from Player 1's base so all 3 icons
- *   appear immediately in the starting neighborhood as well as across the full map.
+ * - Forest (5 variants) and Water (3 variants) deal from shuffled bags ordered outward from Player 1's base
+ *   so all variants appear immediately in the starting neighborhood as well as across the full map.
  */
 export function generateTileVariants(grid, seedOrRng = 1) {
   const N = grid.length;
@@ -83,7 +83,7 @@ export function generateTileVariants(grid, seedOrRng = 1) {
         if (grid[y][x] === terrainType) coords.push([x, y]);
       }
     }
-    // Order outward from Player 1's HQ so the very first 3 forests and first 3 waters near base show all 3 icons
+    // Order outward from Player 1's HQ so the very first forests and waters near base showcase every icon
     coords.sort(
       (a, b) =>
         Math.abs(a[0] - p1BaseX) +
@@ -91,7 +91,8 @@ export function generateTileVariants(grid, seedOrRng = 1) {
         (Math.abs(b[0] - p1BaseX) + Math.abs(b[1] - p1BaseY))
     );
 
-    const pickFeature = createDiverseBag(3, rng);
+    const featureCount = TERRAIN_TYPES[terrainType]?.sprites?.length || 3;
+    const pickFeature = createDiverseBag(featureCount, rng);
     for (const [fx, fy] of coords) {
       const avoid = new Set();
       for (let dy = -1; dy <= 1; dy++) {

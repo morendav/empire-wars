@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261227g" />
+  <link rel="stylesheet" href="./styles.css?v=20261227h" />
 </head>
 <body>
   <div class="app-shell">
@@ -247,9 +247,10 @@
           </section>
 
           <section class="parchment-section">
-            <h3>II. Economy, Harvesting, Trade Donkey &amp; Market</h3>
+            <h3>II. Economy, Exhaustion, Natural Regrowth &amp; Trade Donkey</h3>
             <ul>
-              <li><strong>Non-Exhaustible Gathering:</strong> Station a <strong>Villager</strong> on a <strong>Forest</strong> (<code>+1 Wood/day</code>), <strong>Gold Mountain</strong> (<code>+1 Coin/day</code>), or <strong>Food square</strong>—Orchards, Deer, or Bunnies (<code>+1 Meat/day</code>). Rocky Mountains offer high-ground defense without Gold Ore.</li>
+              <li><strong>Resource Gathering &amp; Exhaustion (Default ON):</strong> Station a <strong>Villager</strong> on a <strong>Forest</strong> (<code>+1 Wood/day</code>), <strong>Gold Mountain</strong> (<code>+1 Coin/day</code>), or <strong>Food square</strong>—Orchards, Deer, or Bunnies (<code>+1 Meat/day</code>). Each tile holds <code>10</code> harvests: depleted Forests &amp; Food turn into Plains, while depleted Gold Mountains become non-mineable <strong>Rocky Mountains</strong>. (You can toggle exhaustion OFF in <strong>Start New Campaign</strong>.)</li>
+              <li><strong>Nature Cycle &amp; Baby Regrowth:</strong> Every <code>10</code> days, untouched <code>10/10</code> Forests &amp; Food squares left to nature have a <code>50%</code> chance at mid-cycle (Days <code>5, 15, 25...</code>) to sprout a matching <strong>Baby tile</strong> onto an adjacent Plains square (up to <code>4</code> neighbors for Forests, <code>2</code> for Food), maturing into a full <code>10/10</code> adult <code>5</code> days later (Days <code>10, 20, 30...</code>). Any partially harvested (<code>&lt; 10/10</code>) Forest or Food tile stops spawning babies and instead recovers <code>+3</code> inventory every <code>10</code> days when left alone until back at <code>10/10</code>.</li>
               <li><strong>Kingdom Trade Donkey:</strong> Once you hold <code>N</code> completed <strong>Towns</strong> (~35% of the map's Towns: <code>2</code> on Small, <code>3</code> on Medium, <code>4</code> on Large), your <strong>HQ</strong> can spawn up to <strong>1 Trade Donkey</strong> (takes <code>2 days</code>, uses <code>1 Pop</code>, <code>5 HP</code>, <code>0 Armor</code>, <code>0 Attack</code>). It automatically follows the shortest path between your HQ and Towns at random, earning distance-scaled <code>M</code> Coin on each completed route—or yielding those <code>M</code> Coins to the enemy if destroyed!</li>
               <li><strong>Resource Roles &amp; Market:</strong> All <strong>Units</strong> cost <code>Meat + Coin</code>; all <strong>Buildings &amp; Walls</strong> cost <code>Wood + Coin</code>. Tap your <strong>HQ</strong> or any owned <strong>Town</strong> to exchange resources at the <strong>Market</strong>.</li>
             </ul>
@@ -343,6 +344,24 @@
           5. AI Commander Playstyle
         </div>
         <div id="aiPlaystyleCards" class="size-cards"></div>
+
+        <div id="setupEcosystemSection">
+          <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:12px;">
+            6. Natural Resource Exhaustion &amp; Regrowth
+          </div>
+          <div class="density-slider-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:6px;">
+            <div>
+              <div style="font-weight:800;font-size:0.83rem;color:var(--text-ivory);">Exhaustible Tiles &amp; Baby Regrowth</div>
+              <div id="setupExhaustionDesc" style="font-size:0.71rem;color:var(--text-sand);margin-top:2px;line-height:1.34;">
+                ON: Tiles hold 10 harvests; untouched nature sprouts babies every 5–10 days (+3 recovery if harvested).
+              </div>
+            </div>
+            <button id="setupExhaustionSwitch" type="button" class="pill-switch on" role="switch" aria-checked="true" style="flex-shrink:0;">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="modal-footer-bar">
@@ -358,6 +377,10 @@
           <label style="font-size:0.78rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:4px;cursor:pointer;">
             <input id="setupFogCheckbox" type="checkbox" checked />
             Fog
+          </label>
+          <label id="setupExhaustionFooterLabel" style="font-size:0.78rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:4px;cursor:pointer;" title="Toggle 10-harvest resource exhaustion &amp; baby regrowth">
+            <input id="setupExhaustionCheckbox" type="checkbox" checked />
+            Exhaustion
           </label>
         </div>
         <button id="startMatchBtn" type="button" class="btn btn-gold" style="padding:9px 18px;font-size:0.86rem;">
@@ -430,6 +453,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261227g"></script>
+  <script type="module" src="./src/main.js?v=20261227h"></script>
 </body>
 </html>

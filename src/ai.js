@@ -5,10 +5,11 @@ import {
   BUILDING_TYPES,
   AI_DIFFICULTIES,
   AI_PLAYSTYLES
-} from './constants.js?v=20261227g';
+} from './constants.js?v=20261227h';
 import {
   getUnitAt,
   getBuildingAt,
+  getTileCharges,
   getReachableTiles,
   buildPath,
   moveUnit,
@@ -35,7 +36,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261227g';
+} from './engine.js?v=20261227h';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
@@ -514,28 +515,31 @@ function handleAiVillager(state, villager, events, style) {
     }
 
     const t = state.grid[ty][tx];
+    const tDef = TERRAIN_TYPES[t];
     let score = 0;
     if (t === 'town_site' && canAffordTown) {
       score += 100;
-    } else if (desiredBuild && t === 'prairie') {
+    } else if (desiredBuild && (t === 'prairie' || tDef?.isBaby)) {
       const dHq = Math.abs(tx - myHq.x) + Math.abs(ty - myHq.y);
+      const babyPenalty = tDef?.isBaby ? 4 : 0;
       if (desiredBuild === 'house') {
-        score += 92 - Math.min(8, dHq) * 2;
+        score += 92 - Math.min(8, dHq) * 2 - babyPenalty;
       } else if (desiredBuild === 'tower') {
         // Place Guard Towers slightly forward of HQ toward map center
         const mid = Math.floor(state.size / 2);
         const towardCenter =
           Math.abs(myHq.x - mid) + Math.abs(myHq.y - mid) - (Math.abs(tx - mid) + Math.abs(ty - mid));
         if (dHq >= 2 && dHq <= 6) {
-          score += 80 + towardCenter * 2;
+          score += 80 + towardCenter * 2 - babyPenalty;
         }
       } else if (dHq >= 2 && dHq <= 5) {
-        score += 75 - dHq * 3;
+        score += 75 - dHq * 3 - babyPenalty;
       }
     }
 
-    if (TERRAIN_TYPES[t].resource) {
-      score += 65;
+    if (tDef?.resource) {
+      const chargeBonus = state.resourceExhaustion !== false ? getTileCharges(state, tx, ty) * 0.4 : 0;
+      score += 65 + chargeBonus;
     } else if (goals.length > 0) {
       let minD = Infinity;
       for (const g of goals) {

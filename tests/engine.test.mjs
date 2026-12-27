@@ -45,9 +45,18 @@ import {
   computeDonkeyRouteReward,
   getDonkeySpawnStatus,
   startDonkeySpawn,
+  getTileCharges,
+  getBabyTurnsLeft,
+  advanceNatureCycleOnNewDay,
   endTurn
 } from '../src/engine.js';
-import { BUILDING_TYPES, UNIT_TYPES } from '../src/constants.js';
+import {
+  BUILDING_TYPES,
+  UNIT_TYPES,
+  TERRAIN_TYPES,
+  MAX_RESOURCE_CHARGES,
+  getTerrainSpriteFilename
+} from '../src/constants.js';
 import { runAiTurn } from '../src/ai.js';
 
 test('CRIT-003 & CRIT-008: Starting state, 16x16 grid, orthogonal movement & Siege restrictions', () => {
@@ -1020,10 +1029,9 @@ test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish/Veteran/Emperor) & Plays
   }
 });
 
-test('Terrain Diversity: Shuffled-bag map gen guarantees all 5 Prairie & all 3 Forest/Water variants locally with anti-clumping', async () => {
-  const { TERRAIN_TYPES, getTerrainSpriteFilename } = await import('../src/constants.js');
+test('Terrain Diversity: Shuffled-bag map gen guarantees all 5 Prairie, 5 Forest & 3 Water variants locally with anti-clumping', async () => {
   assert.equal(TERRAIN_TYPES.prairie.sprites.length, 5);
-  assert.equal(TERRAIN_TYPES.forest.sprites.length, 3);
+  assert.equal(TERRAIN_TYPES.forest.sprites.length, 5);
   assert.equal(TERRAIN_TYPES.water.sprites.length, 3);
 
   for (const seed of [42, 999, 20261227, 1798351007919, 1798351031676]) {
@@ -1058,15 +1066,15 @@ test('Terrain Diversity: Shuffled-bag map gen guarantees all 5 Prairie & all 3 F
     }
 
     assert.equal(seenAll.prairie.size, 5, `Seed ${seed}: All 5 Prairie variants must appear`);
-    assert.equal(seenAll.forest.size, 3, `Seed ${seed}: All 3 Forest variants must appear`);
+    assert.equal(seenAll.forest.size, 5, `Seed ${seed}: All 5 Forest variants must appear`);
     assert.equal(seenAll.water.size, 3, `Seed ${seed}: All 3 Water variants must appear`);
 
     nearestForests.sort((a, b) => a.d - b.d);
     nearestWaters.sort((a, b) => a.d - b.d);
     assert.equal(
-      new Set(nearestForests.slice(0, 3).map(item => item.sp)).size,
-      3,
-      `Seed ${seed}: Nearest 3 Forests around Player HQ should showcase all 3 Forest icons`
+      new Set(nearestForests.slice(0, 6).map(item => item.sp)).size,
+      5,
+      `Seed ${seed}: Nearest Forests around Player HQ should showcase all 5 Forest icons`
     );
     assert.equal(
       new Set(nearestWaters.slice(0, 3).map(item => item.sp)).size,
@@ -1506,4 +1514,369 @@ test('DEC-027: Wall 1W+2C cost & unrepairable Gates/Walls, Guard Tower +1 Pop us
   assert.equal(ambush.combatResult.lootedCoins, plunderM);
   assert.equal(sd.players[2].resources.coin, aiCoinBefore + plunderM);
   assert.equal(sd.units.some(u => u.id === donkey.id), false);
+});
+
+test('DEC-028: Resource Exhaustion (10 harvests), Toggle OFF mode, 1-to-1 Baby Regrowth, +3 Recovery & 2 vs 4 Crowding Caps', () => {
+  // 1. Default ON vs. Toggle OFF (infinite harvest + no baby sprouting)
+  const sDefault = createGameState({ seed: 601 });
+  assert.equal(sDefault.resourceExhaustion, true);
+
+  const sOff = createGameState({ resourceExhaustion: false, mapSize: 'small', seed: 602 });
+  assert.equal(sOff.resourceExhaustion, false);
+  for (let y = 0; y < sOff.size; y++) {
+    for (let x = 0; x < sOff.size; x++) sOff.grid[y][x] = 'prairie';
+  }
+  sOff.grid[6][6] = 'forest';
+  sOff.grid[8][8] = 'food_bunnies'; // Untouched nature tile when toggle is OFF
+  const vOff = sOff.units.find(u => u.team === 1 && u.type === 'villager');
+  vOff.x = 6; vOff.y = 6;
+  for (let i = 0; i < 14; i++) {
+    endTurn(sOff); // AI
+    endTurn(sOff); // Player
+  }
+  assert.equal(sOff.grid[6][6], 'forest'); // Never exhausts when OFF!
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      assert.equal(sOff.grid[8 + dy][8 + dx], 'prairie'); // Zero baby tiles spawned when OFF!
+    }
+  }
+
+  // 2. Exact 10-Harvest Depletion: Forest & Food -> Prairie, Gold Mountain -> Rocky Mountain (mountain_plain)
+  const sDep = createGameState({ fogOfWar: false, mapSize: 'small', seed: 603 });
+  for (let y = 0; y < sDep.size; y++) {
+    for (let x = 0; x < sDep.size; x++) {
+      sDep.grid[y][x] = 'prairie';
+      sDep.tileCharges[y][x] = 0;
+    }
+  }
+  sDep.grid[5][5] = 'forest';
+  sDep.tileCharges[5][5] = 10;
+  sDep.grid[5][7] = 'mountain';
+  sDep.tileCharges[5][7] = 10;
+  sDep.grid[5][9] = 'food_deer';
+  sDep.tileCharges[5][9] = 10;
+
+  const p1Hq = sDep.buildings.find(b => b.team === 1 && b.type === 'hq');
+  sDep.units = [
+    { id: 1601, x: 5, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 1602, x: 7, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 1603, x: 9, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 1604, x: 14, y: 1, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  ];
+  assert.ok(p1Hq);
+
+  // Harvest 9 times -> charges drop from 10 to 1, tiles still intact
+  for (let turn = 1; turn <= 9; turn++) {
+    endTurn(sDep);
+    endTurn(sDep);
+  }
+  assert.equal(getTileCharges(sDep, 5, 5), 1);
+  assert.equal(getTileCharges(sDep, 7, 5), 1);
+  assert.equal(getTileCharges(sDep, 9, 5), 1);
+  assert.equal(sDep.grid[5][5], 'forest');
+  assert.equal(sDep.grid[5][7], 'mountain');
+  assert.equal(sDep.grid[5][9], 'food_deer');
+
+  // 10th harvest depletes all three: Forest -> Prairie, Gold Mountain -> Rocky Mountain, Deer -> Prairie!
+  endTurn(sDep);
+  endTurn(sDep);
+  assert.equal(sDep.grid[5][5], 'prairie');
+  assert.equal(sDep.grid[5][7], 'mountain_plain');
+  assert.equal(sDep.grid[5][9], 'prairie');
+  assert.equal(sDep.turnEvents.filter(ev => ev.type === 'resource_depleted').length, 3);
+
+  // 3. 1-to-1 Species Inheritance (Bunnies -> Baby Bunnies -> Bunnies; Deer -> Fawns -> Deer; Orchard -> Young Orchard -> Orchard;
+  //    Forest variant 3 [golden birch] -> Young Saplings variant 3 -> Forest variant 3!)
+  const sNat = createGameState({ fogOfWar: false, mapSize: 'medium', seed: 604 });
+  for (let y = 0; y < sNat.size; y++) {
+    for (let x = 0; x < sNat.size; x++) {
+      sNat.grid[y][x] = 'prairie';
+      sNat.tileCharges[y][x] = 0;
+      sNat.babyTurns[y][x] = 0;
+    }
+  }
+  sNat.units = [
+    { id: 1701, x: 1, y: 18, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 1702, x: 18, y: 1, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  ];
+
+  // Place isolated untouched 10/10 parents across the map so multiple 50% rolls succeed on Day 5/15
+  const parentSetups = [
+    { x: 4, y: 4, type: 'food_bunnies', expectedBaby: 'food_bunnies_baby', expectedAdult: 'food_bunnies' },
+    { x: 9, y: 4, type: 'food_deer', expectedBaby: 'food_deer_baby', expectedAdult: 'food_deer' },
+    { x: 14, y: 4, type: 'food', expectedBaby: 'food_baby', expectedAdult: 'food' },
+    { x: 4, y: 10, type: 'forest', variant: 3, expectedBaby: 'forest_baby', expectedAdult: 'forest' },
+    { x: 14, y: 10, type: 'forest', variant: 4, expectedBaby: 'forest_baby', expectedAdult: 'forest' }
+  ];
+  for (const p of parentSetups) {
+    sNat.grid[p.y][p.x] = p.type;
+    sNat.tileCharges[p.y][p.x] = MAX_RESOURCE_CHARGES;
+    if (typeof p.variant === 'number') {
+      sNat.tileVariants[p.y][p.x] = p.variant;
+    }
+  }
+  // Also verify Gold Mountains & Water NEVER spawn babies
+  sNat.grid[15][9] = 'mountain';
+  sNat.tileCharges[15][9] = MAX_RESOURCE_CHARGES;
+  sNat.grid[15][14] = 'water';
+
+  // Step through Days 2..5 (Sprout #1 on Day 5) and if any species skipped the 50% coin flip, try extra sprout cycles
+  // Verify every sprouted baby strictly matches its exact parent species AND matures 5 days later into that exact adult!
+  const verifiedSpecies = new Set();
+  for (const cycleSeed of [604, 605, 606, 607, 608, 609]) {
+    sNat.matchConfig.seed = cycleSeed;
+    sNat.natureRngSeq = 0;
+    for (let y = 0; y < sNat.size; y++) {
+      for (let x = 0; x < sNat.size; x++) {
+        sNat.grid[y][x] = 'prairie';
+        sNat.tileCharges[y][x] = 0;
+        sNat.babyTurns[y][x] = 0;
+      }
+    }
+    for (const p of parentSetups) {
+      sNat.grid[p.y][p.x] = p.type;
+      sNat.tileCharges[p.y][p.x] = MAX_RESOURCE_CHARGES;
+      if (typeof p.variant === 'number') sNat.tileVariants[p.y][p.x] = p.variant;
+    }
+    sNat.grid[15][9] = 'mountain';
+    sNat.tileCharges[15][9] = MAX_RESOURCE_CHARGES;
+    sNat.grid[15][14] = 'water';
+
+    sNat.day = 5;
+    sNat.turnEvents = [];
+    advanceNatureCycleOnNewDay(sNat);
+
+    // Mountain (x=9,y=15) and Water (x=14,y=15) must NEVER spawn any babies around them
+    for (const [cx, cy] of [[9, 15], [14, 15]]) {
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          assert.equal(sNat.grid[cy + dy][cx + dx], 'prairie');
+        }
+      }
+    }
+
+    const sprouted = [...sNat.turnEvents.filter(ev => ev.type === 'nature_sprout')];
+    for (const sp of sprouted) {
+      const parentCfg = parentSetups.find(p => p.x === sp.parentX && p.y === sp.parentY);
+      assert.ok(parentCfg);
+      assert.equal(sNat.grid[sp.y][sp.x], parentCfg.expectedBaby);
+      assert.equal(getBabyTurnsLeft(sNat, sp.x, sp.y), 5);
+      if (parentCfg.type === 'forest') {
+        assert.equal(sNat.tileVariants[sp.y][sp.x], parentCfg.variant);
+        assert.equal(
+          getTerrainSpriteFilename('forest_baby', cycleSeed, sp.x, sp.y, sNat.tileVariants),
+          `terrain_forest_${parentCfg.variant + 1}_baby.jpg`
+        );
+      }
+    }
+
+    // Advance 5 days (Days 6, 7, 8, 9, 10) -> all sprouted babies must mature on Day 10 into exact parent Adult + variant!
+    for (let d = 6; d <= 10; d++) {
+      sNat.day = d;
+      sNat.turnEvents = [];
+      advanceNatureCycleOnNewDay(sNat);
+    }
+    for (const sp of sprouted) {
+      const parentCfg = parentSetups.find(p => p.x === sp.parentX && p.y === sp.parentY);
+      assert.equal(sNat.grid[sp.y][sp.x], parentCfg.expectedAdult);
+      assert.equal(getTileCharges(sNat, sp.x, sp.y), 10);
+      if (parentCfg.type === 'forest') {
+        assert.equal(sNat.tileVariants[sp.y][sp.x], parentCfg.variant);
+        verifiedSpecies.add(`forest_${parentCfg.variant}`);
+      } else {
+        verifiedSpecies.add(parentCfg.type);
+      }
+    }
+  }
+  assert.equal(verifiedSpecies.has('food_bunnies'), true);
+  assert.equal(verifiedSpecies.has('food_deer'), true);
+  assert.equal(verifiedSpecies.has('food'), true);
+  assert.equal(verifiedSpecies.has('forest_3'), true);
+  assert.equal(verifiedSpecies.has('forest_4'), true);
+
+  // 4. Ever-Harvested (< 10/10) Rule & +3 Recovery Every 10 Days:
+  //    A harvested tile at 6/10 NEVER spawns babies on Day 5 (across 20 seeds), recovers +3 -> 9/10 on Day 10,
+  //    still NEVER spawns babies on Day 15 (9/10 < 10/10), recovers +1 -> 10/10 on Day 20, and CAN spawn again on Day 25!
+  const sRec = createGameState({ fogOfWar: false, mapSize: 'small', seed: 700 });
+  for (let y = 0; y < sRec.size; y++) {
+    for (let x = 0; x < sRec.size; x++) {
+      sRec.grid[y][x] = 'prairie';
+      sRec.tileCharges[y][x] = 0;
+    }
+  }
+  sRec.units = [];
+  sRec.grid[7][7] = 'forest';
+  sRec.tileCharges[7][7] = 6; // Previously harvested 4 times
+
+  for (let testSeed = 1; testSeed <= 20; testSeed++) {
+    sRec.matchConfig.seed = testSeed;
+    sRec.natureRngSeq = 0;
+    sRec.day = 5;
+    sRec.turnEvents = [];
+    advanceNatureCycleOnNewDay(sRec);
+    assert.equal(sRec.turnEvents.some(ev => ev.type === 'nature_sprout'), false);
+  }
+
+  // Day 10: recovers +3 (6 -> 9/10)
+  sRec.day = 10;
+  sRec.turnEvents = [];
+  advanceNatureCycleOnNewDay(sRec);
+  assert.equal(getTileCharges(sRec, 7, 7), 9);
+
+  // Day 15: at 9/10 (< 10/10), STILL cannot spawn babies!
+  for (let testSeed = 1; testSeed <= 20; testSeed++) {
+    sRec.matchConfig.seed = testSeed;
+    sRec.natureRngSeq = 0;
+    sRec.day = 15;
+    sRec.turnEvents = [];
+    advanceNatureCycleOnNewDay(sRec);
+    assert.equal(sRec.turnEvents.some(ev => ev.type === 'nature_sprout'), false);
+  }
+
+  // Day 20: recovers back to full 10/10!
+  sRec.day = 20;
+  advanceNatureCycleOnNewDay(sRec);
+  assert.equal(getTileCharges(sRec, 7, 7), 10);
+
+  // Day 25: back at 10/10 -> regains ability to sprout babies!
+  let sproutedAfterFullRecovery = false;
+  for (let testSeed = 1; testSeed <= 20; testSeed++) {
+    sRec.matchConfig.seed = testSeed;
+    sRec.natureRngSeq = 0;
+    sRec.day = 25;
+    sRec.turnEvents = [];
+    advanceNatureCycleOnNewDay(sRec);
+    if (sRec.turnEvents.some(ev => ev.type === 'nature_sprout')) {
+      sproutedAfterFullRecovery = true;
+      break;
+    }
+  }
+  assert.equal(sproutedAfterFullRecovery, true);
+
+  // 5. Crowding Caps (Food <= 2 neighbors vs. Forest <= 4 neighbors), Siege Safety & Building/Wall Clearing on Baby Tiles
+  const sCrowd = createGameState({ fogOfWar: false, mapSize: 'small', seed: 800 });
+  sCrowd.players[1].resources = { meat: 20, wood: 20, coin: 20 };
+  const resetCrowdGrid = () => {
+    for (let y = 0; y < sCrowd.size; y++) {
+      for (let x = 0; x < sCrowd.size; x++) {
+        sCrowd.grid[y][x] = 'prairie';
+        sCrowd.tileCharges[y][x] = 0;
+        sCrowd.babyTurns[y][x] = 0;
+      }
+    }
+    sCrowd.units = [];
+  };
+
+  // Food center at (4,4) with 3 food neighbors (> 2) -> blocked across all seeds!
+  // Forest center at (10,10) with 4 forest neighbors (<= 4) -> allowed! With 5 forest neighbors (> 4) -> blocked!
+  let forestWith4Sprouted = false;
+  for (let testSeed = 1; testSeed <= 25; testSeed++) {
+    resetCrowdGrid();
+    sCrowd.matchConfig.seed = testSeed;
+    sCrowd.natureRngSeq = 0;
+
+    // Food center (4,4) + 3 neighbors (3,4), (5,4), (4,3)
+    for (const [fx, fy] of [[4, 4], [3, 4], [5, 4], [4, 3]]) {
+      sCrowd.grid[fy][fx] = 'food_deer';
+      sCrowd.tileCharges[fy][fx] = 10;
+    }
+    // Forest center (10,10) + 4 neighbors (9,10), (11,10), (10,9), (10,11)
+    for (const [tx, ty] of [[10, 10], [9, 10], [11, 10], [10, 9], [10, 11]]) {
+      sCrowd.grid[ty][tx] = 'forest';
+      sCrowd.tileCharges[ty][tx] = 10;
+    }
+
+    sCrowd.day = 5;
+    sCrowd.turnEvents = [];
+    advanceNatureCycleOnNewDay(sCrowd);
+
+    // Center Food (4,4) has 3 food neighbors -> must NEVER be parent of a sprout!
+    assert.equal(
+      sCrowd.turnEvents.some(ev => ev.type === 'nature_sprout' && ev.parentX === 4 && ev.parentY === 4),
+      false
+    );
+    if (sCrowd.turnEvents.some(ev => ev.type === 'nature_sprout' && ev.parentX === 10 && ev.parentY === 10)) {
+      forestWith4Sprouted = true;
+    }
+  }
+  assert.equal(forestWith4Sprouted, true, 'Forest with 4 neighbors (<= 4 cap) must be allowed to grow');
+
+  // Forest center (10,10) with 5 neighbors (> 4 cap) -> must NEVER sprout!
+  for (let testSeed = 1; testSeed <= 25; testSeed++) {
+    resetCrowdGrid();
+    sCrowd.matchConfig.seed = testSeed;
+    sCrowd.natureRngSeq = 0;
+    for (const [tx, ty] of [[10, 10], [9, 10], [11, 10], [10, 9], [10, 11], [9, 9]]) {
+      sCrowd.grid[ty][tx] = 'forest';
+      sCrowd.tileCharges[ty][tx] = 10;
+    }
+    sCrowd.day = 5;
+    sCrowd.turnEvents = [];
+    advanceNatureCycleOnNewDay(sCrowd);
+    assert.equal(
+      sCrowd.turnEvents.some(ev => ev.type === 'nature_sprout' && ev.parentX === 10 && ev.parentY === 10),
+      false
+    );
+  }
+
+  // Siege unit parked on maturing forest_baby delays maturation by 1 day until moved; Walls & Houses clear baby tiles to Prairie
+  resetCrowdGrid();
+  sCrowd.grid[6][6] = 'forest_baby';
+  sCrowd.babyTurns[6][6] = 1;
+  sCrowd.units.push({
+    id: 1801,
+    x: 6,
+    y: 6,
+    team: 1,
+    faction: 'egyptians',
+    type: 'catapult',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+  sCrowd.day = 10;
+  advanceNatureCycleOnNewDay(sCrowd);
+  assert.equal(sCrowd.grid[6][6], 'forest_baby'); // Waits while Catapult occupies square!
+  sCrowd.units = [];
+  sCrowd.day = 11;
+  advanceNatureCycleOnNewDay(sCrowd);
+  assert.equal(sCrowd.grid[6][6], 'forest'); // Matures as soon as Catapult vacates!
+
+  // Building a Wall or House on a Baby tile clears it cleanly to Prairie
+  sCrowd.grid[8][8] = 'food_bunnies_baby';
+  sCrowd.babyTurns[8][8] = 4;
+  assert.equal(canPlaceWallAt(sCrowd, 1, 8, 8), true);
+  assert.equal(placeWall(sCrowd, 1, 8, 8).ok, true);
+  assert.equal(sCrowd.grid[8][8], 'prairie');
+
+  sCrowd.grid[8][9] = 'food_deer_baby';
+  sCrowd.babyTurns[8][9] = 3;
+  sCrowd.units.push({
+    id: 1802,
+    x: 9,
+    y: 8,
+    team: 1,
+    faction: 'egyptians',
+    type: 'villager',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+  assert.equal(getBuildableByVillager(sCrowd, 1802).includes('house'), true);
+  assert.equal(startVillagerBuild(sCrowd, 1802, 'house').ok, true);
+  assert.equal(sCrowd.grid[8][9], 'prairie');
+
+  // Round-trip through serialize/deserialize preserves resourceExhaustion, tileCharges & babyTurns
+  sCrowd.grid[3][3] = 'forest_baby';
+  sCrowd.babyTurns[3][3] = 3;
+  const restored = deserializeGameState(JSON.parse(JSON.stringify(serializeGameState(sCrowd))));
+  assert.equal(restored.resourceExhaustion, true);
+  assert.equal(restored.grid[3][3], 'forest_baby');
+  assert.equal(getBabyTurnsLeft(restored, 3, 3), 3);
 });

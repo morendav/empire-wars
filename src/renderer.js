@@ -6,21 +6,25 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227g';
+} from './constants.js?v=20261227h';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227g';
+} from './engine.js?v=20261227h';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
   food: '#a3e635',
   food_deer: '#84cc16',
   food_bunnies: '#a3e635',
+  food_baby: '#a3e635',
+  food_deer_baby: '#a3e635',
+  food_bunnies_baby: '#a3e635',
   forest: '#15803d',
+  forest_baby: '#65a30d',
   water: '#0284c7',
   mountain: '#a16207',
   mountain_plain: '#78716c',
@@ -155,7 +159,7 @@ export class BattlefieldRenderer {
             }
           };
           const bust = attempt > 0 ? `&retry=${attempt}` : '';
-          img.src = `${basePath}/${file}?v=20261227g${bust}`;
+          img.src = `${basePath}/${file}?v=20261227h${bust}`;
         };
         tryLoad();
       });
@@ -1152,7 +1156,11 @@ export class BattlefieldRenderer {
       food: '#92be2a',
       food_deer: '#8db929',
       food_bunnies: '#95c12e',
+      food_baby: '#7db129',
+      food_deer_baby: '#7db129',
+      food_bunnies_baby: '#7db129',
       forest: '#2b6320',
+      forest_baby: '#4d8728',
       water: '#2382c4',
       mountain: '#c6922c',
       mountain_plain: '#7a756c',

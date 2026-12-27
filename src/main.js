@@ -8,6 +8,7 @@ import {
   AI_DIFFICULTY_ORDER,
   AI_PLAYSTYLES,
   AI_PLAYSTYLE_ORDER,
+  MAX_RESOURCE_CHARGES,
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
@@ -16,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227g';
+} from './constants.js?v=20261227h';
 import {
   createGameState,
   restartGameState,
@@ -24,6 +25,8 @@ import {
   getBuildingAt,
   getUnitById,
   getBuildingById,
+  getTileCharges,
+  getBabyTurnsLeft,
   getEffectiveCost,
   canAfford,
   computeVisibility,
@@ -70,16 +73,16 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227g';
-import { runAiTurn } from './ai.js?v=20261227g';
-import { VfxManager } from './vfx.js?v=20261227g';
-import { BattlefieldRenderer } from './renderer.js?v=20261227g';
+} from './engine.js?v=20261227h';
+import { runAiTurn } from './ai.js?v=20261227h';
+import { VfxManager } from './vfx.js?v=20261227h';
+import { BattlefieldRenderer } from './renderer.js?v=20261227h';
 
-const BUILD_ASSET_VERSION = '20261227g';
+const BUILD_ASSET_VERSION = '20261227h';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
- * so the 4-button equal-width bottom bar (`Next Civilian` + `Next Military`) and fresh CSS always appear immediately.
+ * so the 4-button equal-width bottom bar, campaign ecosystem toggle, and fresh CSS always appear immediately.
  */
 (function ensureLatestHudDom() {
   const cssLink = document.querySelector('link[rel="stylesheet"][href*="styles.css"]');
@@ -110,6 +113,44 @@ const BUILD_ASSET_VERSION = '20261227g';
       milBtn.textContent = 'Next Military (0)';
 
       legacyNextBtn.replaceWith(civBtn, milBtn);
+    }
+  }
+
+  const playstyleCards = document.getElementById('aiPlaystyleCards');
+  if (playstyleCards && !document.getElementById('setupEcosystemSection')) {
+    const sec = document.createElement('div');
+    sec.id = 'setupEcosystemSection';
+    sec.innerHTML = `
+      <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:12px;">
+        6. Natural Resource Exhaustion &amp; Regrowth
+      </div>
+      <div class="density-slider-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:6px;">
+        <div>
+          <div style="font-weight:800;font-size:0.83rem;color:var(--text-ivory);">Exhaustible Tiles &amp; Baby Regrowth</div>
+          <div id="setupExhaustionDesc" style="font-size:0.71rem;color:var(--text-sand);margin-top:2px;line-height:1.34;">
+            ON: Tiles hold 10 harvests; untouched nature sprouts babies every 5–10 days (+3 recovery if harvested).
+          </div>
+        </div>
+        <button id="setupExhaustionSwitch" type="button" class="pill-switch on" role="switch" aria-checked="true" style="flex-shrink:0;">
+          <span class="pill-switch-text">ON</span>
+          <span class="pill-switch-knob"></span>
+        </button>
+      </div>
+    `;
+    playstyleCards.insertAdjacentElement('afterend', sec);
+  }
+
+  const fogCheckbox = document.getElementById('setupFogCheckbox');
+  if (fogCheckbox && !document.getElementById('setupExhaustionCheckbox')) {
+    const fogLabel = fogCheckbox.closest('label');
+    if (fogLabel) {
+      const exhLabel = document.createElement('label');
+      exhLabel.id = 'setupExhaustionFooterLabel';
+      exhLabel.style.cssText =
+        'font-size:0.78rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:4px;cursor:pointer;';
+      exhLabel.title = 'Toggle 10-harvest resource exhaustion & baby regrowth';
+      exhLabel.innerHTML = `<input id="setupExhaustionCheckbox" type="checkbox" checked /> Exhaustion`;
+      fogLabel.insertAdjacentElement('afterend', exhLabel);
     }
   }
 })();
@@ -166,6 +207,7 @@ let chosenMapSize = 'medium';       // Default Medium (20×20)
 let chosenMapDensity = 'medium';    // Default Medium density
 let chosenAiDifficulty = 'veteran'; // Skirmish | Veteran | Emperor
 let chosenAiPlaystyle = 'balanced'; // Balanced | Aggressive | Defensive
+let chosenResourceExhaustion = true; // Default ON: 10-harvest exhaustion & 5+5 day baby regrowth
 let showRadar = true;
 let radarCollapsed = false;
 let aiPlaybackRunning = false;
@@ -703,6 +745,7 @@ function startNewMatch({
   playerFaction = 'egyptians',
   aiFaction = 'greeks',
   fogOfWar = true,
+  resourceExhaustion = chosenResourceExhaustion,
   mapSize = chosenMapSize,
   mapDensity = chosenMapDensity,
   aiDifficulty = chosenAiDifficulty,
@@ -712,10 +755,12 @@ function startNewMatch({
   chosenMapDensity = MAP_DENSITIES[mapDensity] ? mapDensity : 'medium';
   chosenAiDifficulty = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
   chosenAiPlaystyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
+  chosenResourceExhaustion = resourceExhaustion !== false;
   state = createGameState({
     playerFaction,
     aiFaction,
     fogOfWar,
+    resourceExhaustion: chosenResourceExhaustion,
     mapSize: chosenMapSize,
     mapDensity: chosenMapDensity,
     aiDifficulty: chosenAiDifficulty,
@@ -736,7 +781,9 @@ function startNewMatch({
   const p1FirstVillager = focusCameraOnStartingBase();
 
   addLog(
-    `Campaign started (${state.size}×${state.size}, ${MAP_DENSITIES[chosenMapDensity].label} density, ${AI_DIFFICULTIES[chosenAiDifficulty].label} · ${AI_PLAYSTYLES[chosenAiPlaystyle].label} AI): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`
+    `Campaign started (${state.size}×${state.size}, ${MAP_DENSITIES[chosenMapDensity].label} density, ${
+      state.resourceExhaustion ? 'Exhaustion & Regrowth ON' : 'Infinite Resources'
+    }, ${AI_DIFFICULTIES[chosenAiDifficulty].label} · ${AI_PLAYSTYLES[chosenAiPlaystyle].label} AI): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`
   );
   showTurnBanner(state.day);
   selectTile(p1FirstVillager.x, p1FirstVillager.y, { activateEntity: false, openPopover: false });
@@ -1470,17 +1517,28 @@ function renderTopTerrainBar() {
   const tDef = TERRAIN_TYPES[state.grid[y][x]] || TERRAIN_TYPES.prairie;
   const { visibleTiles } = computeVisibility(state, 1);
   const vis = visibleTiles.has(`${x},${y}`);
+  const exhaustOn = state.resourceExhaustion !== false;
 
   const coordsEl = document.getElementById('tileCoordsLabel');
   if (coordsEl) {
     coordsEl.textContent = `[${x}, ${y}] · ${vis ? 'In Sight' : 'Fogged'}`;
   }
 
-  const resTag = tDef.resource
-    ? `<span class="stat-pill" style="color:#86efac;">+1 ${tDef.resource.toUpperCase()}/d</span>`
-    : tDef.id === 'mountain_plain'
-    ? `<span class="stat-pill">No Ore</span>`
-    : '';
+  let resTag = '';
+  if (tDef.resource) {
+    if (exhaustOn) {
+      const left = getTileCharges(state, x, y);
+      const pillColor = left <= 3 ? '#fde047' : '#86efac';
+      resTag = `<span class="stat-pill" style="color:${pillColor};">+1 ${tDef.resource.toUpperCase()}/d (${left}/${MAX_RESOURCE_CHARGES})</span>`;
+    } else {
+      resTag = `<span class="stat-pill" style="color:#86efac;">+1 ${tDef.resource.toUpperCase()}/d</span>`;
+    }
+  } else if (tDef.isBaby) {
+    const daysLeft = getBabyTurnsLeft(state, x, y);
+    resTag = `<span class="stat-pill" style="color:#bef264;">🌱 Matures in ${daysLeft}d</span>`;
+  } else if (tDef.id === 'mountain_plain') {
+    resTag = `<span class="stat-pill">No Ore</span>`;
+  }
   const visionTag =
     tDef.visionBonus > 0
       ? `<span class="stat-pill" style="color:var(--accent-gold-bright);">+${tDef.visionBonus} Sight</span>`
@@ -1531,19 +1589,24 @@ function renderUnitQuickPill(myTurn) {
       quickPillTitleEl.textContent = `${uDef.name} · ${activeUnit.hp} HP`;
     }
     if (quickPillSubEl) {
+      const exhaustOn = state.resourceExhaustion !== false;
+      const chargeSuffix =
+        exhaustOn && TERRAIN_TYPES[state.grid[activeUnit.y][activeUnit.x]]?.resource
+          ? ` (${getTileCharges(state, activeUnit.x, activeUnit.y)}/${MAX_RESOURCE_CHARGES})`
+          : '';
       let subText = '';
       if (repairInfo) {
         subText = `🔧 Repair ${BUILDING_TYPES[repairInfo.building.type].name} (${repairInfo.building.hp}/${repairInfo.maxHp} HP)`;
       } else if (activeUnit.type === 'villager' && act && act.mapBadge === '🪙') {
-        subText = '⛏️ +1 Coin/turn';
+        subText = `⛏️ +1 Coin/turn${chargeSuffix}`;
       } else if (activeUnit.type === 'villager' && act && state.grid[activeUnit.y][activeUnit.x] === 'forest') {
-        subText = '🪓 +1 Wood/turn';
+        subText = `🪓 +1 Wood/turn${chargeSuffix}`;
       } else if (
         activeUnit.type === 'villager' &&
         act &&
         TERRAIN_TYPES[state.grid[activeUnit.y][activeUnit.x]]?.resource === 'meat'
       ) {
-        subText = '🥩 +1 Meat/turn';
+        subText = `🥩 +1 Meat/turn${chargeSuffix}`;
       } else if (targetsCount > 0) {
         subText = `⚔️ ${targetsCount} target${targetsCount > 1 ? 's' : ''} in range`;
       } else if (activeUnit.type === 'wagon' && activeUnit.cargo.length > 0) {
@@ -2580,10 +2643,37 @@ function checkAndShowVictory() {
 }
 
 function showTurnStartPopups(team) {
+  const { visibleTiles } = computeVisibility(state, 1);
+  let sproutCount = 0;
+  let matureCount = 0;
+  let recoverCount = 0;
+
   for (const ev of state.turnEvents) {
     if (ev.type === 'harvest') {
       const icon = ev.resource === 'meat' ? '🥩' : ev.resource === 'wood' ? '🪵' : '🪙';
       if (team === 1) vfx.addFloatingText(ev.x, ev.y, `+1 ${icon}`, '#4ade80', 0.9);
+    } else if (ev.type === 'resource_depleted' && team === 1) {
+      vfx.spawnBurst(ev.x, ev.y, 'dust');
+      vfx.addFloatingText(ev.x, Math.max(0, ev.y - 0.32), 'Depleted!', '#fb923c', 1.0);
+      const prevName = TERRAIN_TYPES[ev.prevTerrain]?.name || 'Resource';
+      const nextName = TERRAIN_TYPES[ev.newTerrain]?.name || 'Prairie';
+      addLog(`⛏️ ${prevName} at [${ev.x}, ${ev.y}] exhausted and became ${nextName}.`);
+    } else if (ev.type === 'nature_sprout' && team === 1) {
+      sproutCount++;
+      if (!state.fogOfWar || visibleTiles.has(`${ev.x},${ev.y}`)) {
+        vfx.addFloatingText(ev.x, ev.y, '🌱 Sprouted', '#bef264', 0.85);
+      }
+    } else if (ev.type === 'nature_mature' && team === 1) {
+      matureCount++;
+      if (!state.fogOfWar || visibleTiles.has(`${ev.x},${ev.y}`)) {
+        vfx.spawnBurst(ev.x, ev.y, 'sparks');
+        vfx.addFloatingText(ev.x, ev.y, '🌿 Matured!', '#86efac', 0.95);
+      }
+    } else if (ev.type === 'nature_recover' && team === 1) {
+      recoverCount++;
+      if (!state.fogOfWar || visibleTiles.has(`${ev.x},${ev.y}`)) {
+        vfx.addFloatingText(ev.x, ev.y, `+${ev.amount} 🌿`, '#86efac', 0.85);
+      }
     } else if (ev.type === 'heal') {
       if (team === 1) vfx.addFloatingText(ev.x, ev.y, `+${ev.amount} HP`, '#38bdf8', 0.9);
     } else if (ev.type === 'build_complete') {
@@ -2611,6 +2701,14 @@ function showTurnStartPopups(team) {
     } else if (ev.type === 'must_sacrifice' && team === 1) {
       addLog(`🔥 Over-capacity grace expired (${ev.current}/${ev.cap})! Sacrifice ${ev.deficit} unit${ev.deficit === 1 ? '' : 's'} to begin your turn.`);
     }
+  }
+
+  if (team === 1 && (sproutCount > 0 || matureCount > 0 || recoverCount > 0)) {
+    const notes = [];
+    if (sproutCount > 0) notes.push(`${sproutCount} baby tile${sproutCount === 1 ? '' : 's'} sprouted`);
+    if (matureCount > 0) notes.push(`${matureCount} matured to full 10/10 yield`);
+    if (recoverCount > 0) notes.push(`${recoverCount} harvested grove${recoverCount === 1 ? '' : 's'} recovered +3`);
+    addLog(`🌿 Nature Cycle: ${notes.join(' · ')}.`);
   }
 }
 
@@ -3211,8 +3309,32 @@ function populateSetupModal() {
     });
   }
 
+  syncSetupExhaustionToggleUI();
   updateDensityReadoutUI();
 }
+
+function syncSetupExhaustionToggleUI() {
+  const sw = document.getElementById('setupExhaustionSwitch');
+  const cb = document.getElementById('setupExhaustionCheckbox');
+  const desc = document.getElementById('setupExhaustionDesc');
+  syncSwitchUI(sw, chosenResourceExhaustion);
+  if (cb) cb.checked = chosenResourceExhaustion;
+  if (desc) {
+    desc.textContent = chosenResourceExhaustion
+      ? 'ON: Tiles hold 10 harvests; untouched nature sprouts babies every 5–10 days (+3 recovery if harvested).'
+      : 'OFF: Classic infinite resource tiles; nature does not exhaust or spawn baby tiles.';
+  }
+}
+
+document.getElementById('setupExhaustionSwitch')?.addEventListener('click', () => {
+  chosenResourceExhaustion = !chosenResourceExhaustion;
+  syncSetupExhaustionToggleUI();
+});
+
+document.getElementById('setupExhaustionCheckbox')?.addEventListener('change', e => {
+  chosenResourceExhaustion = Boolean(e.target.checked);
+  syncSetupExhaustionToggleUI();
+});
 
 const handleViewportResize = () => {
   if (!state) return;
@@ -3228,6 +3350,9 @@ if (typeof ResizeObserver !== 'undefined' && canvasStage) {
 
 document.getElementById('newMatchBtn').addEventListener('click', () => {
   closeMenuDrawer();
+  if (state && typeof state.resourceExhaustion === 'boolean') {
+    chosenResourceExhaustion = state.resourceExhaustion;
+  }
   populateSetupModal();
   document.getElementById('setupModal').classList.add('open');
 });
@@ -3236,16 +3361,22 @@ document.getElementById('closeSetupBtn').addEventListener('click', () => {
 });
 document.getElementById('playAgainBtn').addEventListener('click', () => {
   document.getElementById('victoryModal').classList.remove('open');
+  if (state && typeof state.resourceExhaustion === 'boolean') {
+    chosenResourceExhaustion = state.resourceExhaustion;
+  }
   populateSetupModal();
   document.getElementById('setupModal').classList.add('open');
 });
 document.getElementById('startMatchBtn').addEventListener('click', () => {
   const aiFaction = document.getElementById('aiFactionSelect').value;
   const fogOfWar = document.getElementById('setupFogCheckbox').checked;
+  const exhCb = document.getElementById('setupExhaustionCheckbox');
+  const resourceExhaustion = exhCb ? exhCb.checked : chosenResourceExhaustion;
   startNewMatch({
     playerFaction: chosenPlayerFaction,
     aiFaction,
     fogOfWar,
+    resourceExhaustion,
     mapSize: chosenMapSize,
     mapDensity: chosenMapDensity,
     aiDifficulty: chosenAiDifficulty,
@@ -3282,6 +3413,7 @@ startNewMatch({
   playerFaction: 'egyptians',
   aiFaction: 'greeks',
   fogOfWar: true,
+  resourceExhaustion: true,
   mapSize: 'medium',
   mapDensity: 'medium',
   aiDifficulty: 'veteran',

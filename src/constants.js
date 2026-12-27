@@ -128,6 +128,16 @@ export const FACTIONS = {
   }
 };
 
+export const MAX_RESOURCE_CHARGES = 10;
+export const NATURE_RECOVERY_AMOUNT = 3;
+export const NATURE_CYCLE_TURNS = 10;
+export const NATURE_BABY_GROW_TURNS = 5;
+export const NATURE_SPAWN_CHANCE = 0.5;
+export const NATURE_CROWDING_CAP = {
+  forest: 4,
+  food: 2
+};
+
 export const TERRAIN_TYPES = {
   prairie: {
     id: 'prairie',
@@ -152,6 +162,9 @@ export const TERRAIN_TYPES = {
     stars: 1,
     moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
     resource: 'meat',
+    depletesInto: 'prairie',
+    natureCategory: 'food',
+    babyTerrain: 'food_baby',
     visionBonus: 0
   },
   food_deer: {
@@ -161,6 +174,9 @@ export const TERRAIN_TYPES = {
     stars: 1,
     moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
     resource: 'meat',
+    depletesInto: 'prairie',
+    natureCategory: 'food',
+    babyTerrain: 'food_deer_baby',
     visionBonus: 0
   },
   food_bunnies: {
@@ -170,17 +186,84 @@ export const TERRAIN_TYPES = {
     stars: 1,
     moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
     resource: 'meat',
+    depletesInto: 'prairie',
+    natureCategory: 'food',
+    babyTerrain: 'food_bunnies_baby',
+    visionBonus: 0
+  },
+  food_baby: {
+    id: 'food_baby',
+    name: 'Young Orchard',
+    sprite: 'terrain_food_orchard_baby.jpg',
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: null,
+    isBaby: true,
+    maturesInto: 'food',
+    natureCategory: 'food',
+    visionBonus: 0
+  },
+  food_deer_baby: {
+    id: 'food_deer_baby',
+    name: 'Young Fawns',
+    sprite: 'terrain_food_deer_baby.jpg',
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: null,
+    isBaby: true,
+    maturesInto: 'food_deer',
+    natureCategory: 'food',
+    visionBonus: 0
+  },
+  food_bunnies_baby: {
+    id: 'food_bunnies_baby',
+    name: 'Baby Bunnies',
+    sprite: 'terrain_food_bunnies_baby.jpg',
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: null,
+    isBaby: true,
+    maturesInto: 'food_bunnies',
+    natureCategory: 'food',
     visionBonus: 0
   },
   forest: {
     id: 'forest',
     name: 'Forest',
     sprite: 'terrain_forest.jpg',
-    sprites: ['terrain_forest.jpg', 'terrain_forest_2.jpg', 'terrain_forest_3.jpg'],
+    sprites: [
+      'terrain_forest.jpg',
+      'terrain_forest_2.jpg',
+      'terrain_forest_3.jpg',
+      'terrain_forest_4.jpg',
+      'terrain_forest_5.jpg'
+    ],
     stars: 2,
     moveCost: { civilian: 1, soldier: 1, stable: 2, siege: Infinity },
     resource: 'wood',
+    depletesInto: 'prairie',
+    natureCategory: 'forest',
+    babyTerrain: 'forest_baby',
     stealth: true,
+    visionBonus: 0
+  },
+  forest_baby: {
+    id: 'forest_baby',
+    name: 'Young Saplings',
+    sprite: 'terrain_forest_1_baby.jpg',
+    sprites: [
+      'terrain_forest_1_baby.jpg',
+      'terrain_forest_2_baby.jpg',
+      'terrain_forest_3_baby.jpg',
+      'terrain_forest_4_baby.jpg',
+      'terrain_forest_5_baby.jpg'
+    ],
+    stars: 1,
+    moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
+    resource: null,
+    isBaby: true,
+    maturesInto: 'forest',
+    natureCategory: 'forest',
     visionBonus: 0
   },
   water: {
@@ -200,6 +283,7 @@ export const TERRAIN_TYPES = {
     stars: 4,
     moveCost: { civilian: 2, soldier: 2, stable: 3, siege: Infinity },
     resource: 'coin',
+    depletesInto: 'mountain_plain',
     visionBonus: 1,
     isMountain: true
   },
