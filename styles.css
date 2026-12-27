@@ -277,7 +277,130 @@ html, body {
   border-color: var(--accent-gold);
 }
 
-/* ==================== 3. QUADRANT-SMART FLOATING TILE POPOVER ==================== */
+/* ==================== 3. COMPACT QUICK PILL & QUADRANT-SMART FLOATING POPOVER ==================== */
+.unit-quick-pill {
+  position: absolute;
+  left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100% - 14px));
+  display: none;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  background: linear-gradient(180deg, rgba(20, 29, 43, 0.96) 0%, rgba(13, 20, 30, 0.96) 100%);
+  border: 1.5px solid var(--border-gold-bright);
+  border-radius: 12px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72), 0 0 0 1px rgba(0, 0, 0, 0.4);
+  backdrop-filter: blur(8px);
+  z-index: 25;
+}
+
+.unit-quick-pill.open {
+  display: flex;
+}
+
+.unit-quick-pill.dock-top {
+  top: 8px;
+  bottom: auto;
+}
+
+.unit-quick-pill.dock-bottom {
+  bottom: 8px;
+  top: auto;
+}
+
+.quick-pill-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: rgba(10, 15, 22, 0.88);
+  border: 1px solid rgba(217, 164, 65, 0.55);
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.quick-pill-info {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.quick-pill-title {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--accent-gold-bright);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.18;
+}
+
+.quick-pill-sub {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: #86efac;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  line-height: 1.2;
+  margin-top: 1px;
+}
+
+.quick-pill-btns {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-shrink: 0;
+}
+
+.quick-pill-btn {
+  font-family: inherit;
+  font-size: 0.73rem;
+  font-weight: 800;
+  padding: 6px 9px;
+  border-radius: 8px;
+  cursor: pointer;
+  white-space: nowrap;
+  line-height: 1;
+}
+
+.quick-pill-wait {
+  background: rgba(31, 44, 64, 0.92);
+  border: 1px solid rgba(148, 163, 184, 0.38);
+  color: var(--text-ivory);
+}
+
+.quick-pill-wait:hover {
+  background: var(--bg-panel-hover);
+}
+
+.quick-pill-bldg {
+  background: rgba(25, 38, 56, 0.94);
+  border: 1px solid rgba(217, 164, 65, 0.48);
+  color: var(--accent-gold-bright);
+}
+
+.quick-pill-actions {
+  background: linear-gradient(180deg, #f3be4f 0%, #c98a1e 100%);
+  border: 1px solid #fbd379;
+  color: #161105;
+}
+
+.quick-pill-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid rgba(226, 212, 183, 0.22);
+  background: rgba(15, 22, 33, 0.8);
+  color: var(--accent-gold-bright);
+  font-size: 0.86rem;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
 .tile-popover {
   position: absolute;
   top: 12px;
@@ -299,10 +422,36 @@ html, body {
   display: flex;
 }
 
-.popover-close-btn {
+.popover-top-controls {
   position: absolute;
   top: 8px;
   right: 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  z-index: 2;
+}
+
+.popover-map-btn {
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  border: 1px solid rgba(56, 189, 248, 0.5);
+  background: rgba(14, 42, 66, 0.9);
+  color: #7dd3fc;
+  font-family: inherit;
+  font-size: 0.71rem;
+  font-weight: 800;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.popover-map-btn:hover {
+  background: rgba(20, 62, 96, 0.95);
+  border-color: #7dd3fc;
+}
+
+.popover-close-btn {
   width: 26px;
   height: 26px;
   border-radius: 7px;
@@ -316,7 +465,6 @@ html, body {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  z-index: 2;
 }
 
 .popover-close-btn:hover {
@@ -329,7 +477,7 @@ html, body {
   display: none;
   gap: 6px;
   margin-bottom: 9px;
-  padding-right: 26px;
+  padding-right: 92px;
   flex-shrink: 0;
 }
 
@@ -361,7 +509,11 @@ html, body {
 
 .popover-header {
   flex-shrink: 0;
-  padding-right: 22px;
+  padding-right: 26px;
+}
+
+.tile-popover.has-map-btn .popover-header {
+  padding-right: 92px;
 }
 
 /* Scrollable options capped at 6 slots (5 Villager build cards + 1 extra slot = ~332px) with explicit scrollbar */

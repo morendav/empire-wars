@@ -75,10 +75,20 @@ const sacrificePopupEl = document.getElementById('sacrificeConfirmPopup');
 const confirmMapSacrificeBtn = document.getElementById('confirmMapSacrificeBtn');
 const cancelMapSacrificeBtn = document.getElementById('cancelMapSacrificeBtn');
 
+const unitQuickPillEl = document.getElementById('unitQuickPill');
+const quickPillThumbEl = document.getElementById('quickPillThumb');
+const quickPillTitleEl = document.getElementById('quickPillTitle');
+const quickPillSubEl = document.getElementById('quickPillSub');
+const quickPillBldgBtn = document.getElementById('quickPillBldgBtn');
+const quickPillWaitBtn = document.getElementById('quickPillWaitBtn');
+const quickPillActionsBtn = document.getElementById('quickPillActionsBtn');
+const quickPillCloseBtn = document.getElementById('quickPillCloseBtn');
+
 const tilePopoverEl = document.getElementById('tilePopover');
 const popoverTabsEl = document.getElementById('popoverTabs');
 const popoverHeaderEl = document.getElementById('popoverHeader');
 const popoverScrollBodyEl = document.getElementById('popoverScrollBody');
+const collapsePopoverToMapBtn = document.getElementById('collapsePopoverToMapBtn');
 const closePopoverBtn = document.getElementById('closePopoverBtn');
 
 const menuDrawerEl = document.getElementById('menuDrawer');
@@ -337,10 +347,96 @@ function syncTilePopoverPosition() {
   tilePopoverEl.style.top = `${Math.round(top)}px`;
 }
 
+function syncUnitQuickPillPosition() {
+  if (!unitQuickPillEl || !canvasStage) return;
+  const activeUnit =
+    state && uiState.selectedUnitId ? getUnitById(state, uiState.selectedUnitId) : null;
+  const activeTower =
+    state && !activeUnit && uiState.selectedTowerId
+      ? getBuildingById(state, uiState.selectedTowerId)
+      : null;
+  const hasMapSelection = Boolean(
+    (activeUnit && activeUnit.team === 1 && !activeUnit.acted) ||
+      (activeTower && uiState.attackTargets.length > 0)
+  );
+
+  const shouldShow =
+    Boolean(state) &&
+    hasMapSelection &&
+    !uiState.popoverOpen &&
+    !aiPlaybackRunning &&
+    !state.winner &&
+    !uiState.wallBuildMode &&
+    !uiState.pendingMove &&
+    !uiState.pendingAttack &&
+    uiState.pendingUnloadIdx === null &&
+    !uiState.mapSacrificeUnitId;
+
+  if (!shouldShow) {
+    unitQuickPillEl.classList.remove('open');
+    return;
+  }
+
+  unitQuickPillEl.classList.add('open');
+
+  const stageH = canvasStage.clientHeight;
+  if (stageH <= 0) return;
+
+  const entity = activeUnit || activeTower;
+  const anchorPos = renderer.gridToCanvasCss(entity.x, entity.y);
+  const halfTile = anchorPos.tileCss * 0.5;
+
+  let minDiamondY = anchorPos.y - halfTile;
+  let maxDiamondY = anchorPos.y + halfTile;
+
+  if (uiState.reachable && uiState.reachable.stoppable) {
+    for (const key of uiState.reachable.stoppable) {
+      const [gxStr, gyStr] = key.split(',');
+      const p = renderer.gridToCanvasCss(Number(gxStr), Number(gyStr));
+      minDiamondY = Math.min(minDiamondY, p.y - halfTile);
+      maxDiamondY = Math.max(maxDiamondY, p.y + halfTile);
+    }
+  }
+  if (uiState.attackTargets && uiState.attackTargets.length > 0) {
+    for (const t of uiState.attackTargets) {
+      const p = renderer.gridToCanvasCss(t.x, t.y);
+      minDiamondY = Math.min(minDiamondY, p.y - halfTile);
+      maxDiamondY = Math.max(maxDiamondY, p.y + halfTile);
+    }
+  }
+
+  const popBannerEl = document.getElementById('popCapBanner');
+  const popBannerOpen = Boolean(popBannerEl && popBannerEl.classList.contains('open'));
+  const bottomInset = popBannerOpen ? 48 : 0;
+
+  const topClearance = minDiamondY - 8;
+  const bottomClearance = stageH - bottomInset - maxDiamondY - 8;
+
+  let dockTop;
+  if (Math.abs(topClearance - bottomClearance) > 14) {
+    dockTop = topClearance > bottomClearance;
+  } else {
+    dockTop = anchorPos.y >= (stageH - bottomInset) * 0.5;
+  }
+
+  if (dockTop) {
+    unitQuickPillEl.classList.add('dock-top');
+    unitQuickPillEl.classList.remove('dock-bottom');
+    unitQuickPillEl.style.top = '8px';
+    unitQuickPillEl.style.bottom = 'auto';
+  } else {
+    unitQuickPillEl.classList.add('dock-bottom');
+    unitQuickPillEl.classList.remove('dock-top');
+    unitQuickPillEl.style.bottom = `${8 + bottomInset}px`;
+    unitQuickPillEl.style.top = 'auto';
+  }
+}
+
 function syncMovePopupPosition() {
   syncSacrificePopupPosition();
   syncAttackPopupPosition();
   syncTilePopoverPosition();
+  syncUnitQuickPillPosition();
   if (!movePopupEl) return;
   if (!state || !uiState.pendingMove) {
     movePopupEl.classList.remove('open');
@@ -395,7 +491,7 @@ function computeAllValidWallTiles() {
   return valid;
 }
 
-function selectTile(x, y, { activateEntity = true, openPopover = true, preferredTab = null } = {}) {
+function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferredTab = null } = {}) {
   uiState.selectedTile = { x, y };
   clearSelectionModes();
 
@@ -447,18 +543,26 @@ function selectTile(x, y, { activateEntity = true, openPopover = true, preferred
 
   const canWallHere = !visUnit && !bldg && canPlaceWallAt(state, 1, x, y);
 
-  if (openPopover && (visUnit || bldg || canWallHere)) {
+  // Default preferred tab even when full popover starts collapsed in Move-First mode
+  if (preferredTab) {
+    uiState.popoverTab = preferredTab;
+  } else if (visUnit && bldg) {
+    uiState.popoverTab = visUnit.team === 1 && visUnit.acted && bldg.team === 1 ? 'building' : 'unit';
+  } else if (visUnit) {
+    uiState.popoverTab = 'unit';
+  } else {
+    uiState.popoverTab = 'building';
+  }
+
+  // Option 1 ("Move First, Menu on Demand"): keep map 100% unobstructed when selecting a ready unit or target-ready tower
+  const preferUnobstructedMap = Boolean(
+    uiState.selectedUnitId || (uiState.selectedTowerId && uiState.attackTargets.length > 0)
+  );
+  const shouldOpenFullPopover =
+    openPopover === true || (openPopover === 'auto' && !preferUnobstructedMap);
+
+  if (shouldOpenFullPopover && (visUnit || bldg || canWallHere)) {
     uiState.popoverOpen = true;
-    if (preferredTab) {
-      uiState.popoverTab = preferredTab;
-    } else if (visUnit && bldg) {
-      // Default to Building tab if the unit already acted on an owned structure (e.g. freshly trained Villager on HQ -> easy Market access!)
-      uiState.popoverTab = visUnit.team === 1 && visUnit.acted && bldg.team === 1 ? 'building' : 'unit';
-    } else if (visUnit) {
-      uiState.popoverTab = 'unit';
-    } else {
-      uiState.popoverTab = 'building';
-    }
   } else {
     uiState.popoverOpen = false;
   }
@@ -583,10 +687,10 @@ async function executeConfirmedMove(movingId, toX, toY) {
       getWagonDropTiles(state, movedUnit.id).length > 0;
 
     if (postTargets.length > 0 || canBuild || canUnload) {
-      // Open popover automatically if Villager arrived on a buildable tile or Wagon can unload; keep clear if combat unit just aiming targets
+      // Post-move: auto-open popover if Villager can Build or Wagon can Unload without obscuring red enemy targets
       selectTile(movedUnit.x, movedUnit.y, {
         activateEntity: true,
-        openPopover: canBuild || canUnload
+        openPopover: (canBuild || canUnload) && postTargets.length === 0
       });
       return;
     }
@@ -617,7 +721,7 @@ async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
   refreshHud();
 }
 
-// Floating Move, Attack, Sacrifice & Popover Close Handlers
+// Floating Move, Attack, Sacrifice, Quick Pill & Popover Handlers
 confirmMoveBtn.addEventListener('click', async e => {
   e.stopPropagation();
   if (!uiState.pendingMove) return;
@@ -660,11 +764,49 @@ cancelMapSacrificeBtn?.addEventListener('click', e => {
   refreshHud();
 });
 
-closePopoverBtn?.addEventListener('click', e => {
+// Quick Pill Controls ("Move First, Menu on Demand")
+quickPillActionsBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  uiState.popoverOpen = true;
+  uiState.popoverTab = uiState.selectedUnitId ? 'unit' : 'building';
+  refreshHud();
+});
+
+quickPillBldgBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  uiState.popoverOpen = true;
+  uiState.popoverTab = 'building';
+  refreshHud();
+});
+
+quickPillWaitBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!state || !uiState.selectedUnitId) return;
+  const u = getUnitById(state, uiState.selectedUnitId);
+  if (!u || u.team !== 1 || u.acted) return;
+  if (waitUnit(state, u.id).ok) {
+    addLog(`${UNIT_TYPES[u.type].name} waited at [${u.x}, ${u.y}].`);
+    selectTile(u.x, u.y, { activateEntity: false, openPopover: false });
+  }
+});
+
+quickPillCloseBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  clearSelectionModes();
+  refreshHud();
+});
+
+collapsePopoverToMapBtn?.addEventListener('click', e => {
   e.stopPropagation();
   uiState.popoverOpen = false;
   uiState.confirmingSacrificeUnitId = null;
-  syncTilePopoverPosition();
+  refreshHud();
+});
+
+closePopoverBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  clearSelectionModes();
+  refreshHud();
 });
 
 document.getElementById('exitWallPaintBtn')?.addEventListener('click', e => {
@@ -730,12 +872,17 @@ async function handleBoardTap(clientX, clientY) {
     uiState.wagonDropTiles = [];
   }
 
-  // 3. Toggle-Unselect: tapping an already-selected unit or tower unselects it & closes its popover
+  // 3. 2nd-Tap Expand / 3rd-Tap Unselect on an already-selected unit or tower
   if (uiState.selectedUnitId) {
     const selUnit = getUnitById(state, uiState.selectedUnitId);
     if (selUnit && selUnit.x === x && selUnit.y === y) {
       uiState.selectedTile = { x, y };
-      clearSelectionModes();
+      if (!uiState.popoverOpen) {
+        uiState.popoverOpen = true;
+        uiState.popoverTab = 'unit';
+      } else {
+        clearSelectionModes();
+      }
       refreshHud();
       return;
     }
@@ -744,7 +891,12 @@ async function handleBoardTap(clientX, clientY) {
     const selTower = getBuildingById(state, uiState.selectedTowerId);
     if (selTower && selTower.x === x && selTower.y === y) {
       uiState.selectedTile = { x, y };
-      clearSelectionModes();
+      if (!uiState.popoverOpen) {
+        uiState.popoverOpen = true;
+        uiState.popoverTab = 'building';
+      } else {
+        clearSelectionModes();
+      }
       refreshHud();
       return;
     }
@@ -814,7 +966,19 @@ async function handleBoardTap(clientX, clientY) {
     return;
   }
 
-  selectTile(x, y, { activateEntity: true, openPopover: true });
+  // 7. If a unit/tower was active and player tapped empty ground outside its range, cleanly deselect without opening Stone Wall menu
+  const hadActiveSelection = Boolean(uiState.selectedUnitId || uiState.selectedTowerId);
+  const { visibleUnits } = computeVisibility(state, 1);
+  const tappedUnit = getUnitAt(state, x, y);
+  const visTappedUnit =
+    tappedUnit && (tappedUnit.team === 1 || visibleUnits.has(tappedUnit.id)) ? tappedUnit : null;
+  const tappedBldg = getBuildingAt(state, x, y);
+  const isEmptyTile = !visTappedUnit && !tappedBldg;
+
+  selectTile(x, y, {
+    activateEntity: true,
+    openPopover: hadActiveSelection && isEmptyTile ? false : 'auto'
+  });
 }
 
 // Multi-Touch Pinch-to-Zoom, 1-Finger Drag-to-Pan & Desktop Wheel / Drag Camera Controls
@@ -1109,6 +1273,7 @@ function refreshHud() {
   }
 
   renderTopTerrainBar();
+  renderUnitQuickPill(myTurn);
   renderTilePopover(myTurn);
   syncMovePopupPosition();
 }
@@ -1149,6 +1314,105 @@ function renderTopTerrainBar() {
         ${stealthTag}
       </div>
     `;
+  }
+}
+
+function renderUnitQuickPill(myTurn) {
+  if (!unitQuickPillEl || !state) return;
+  const activeUnit =
+    myTurn && uiState.selectedUnitId ? getUnitById(state, uiState.selectedUnitId) : null;
+  const activeTower =
+    myTurn && !activeUnit && uiState.selectedTowerId
+      ? getBuildingById(state, uiState.selectedTowerId)
+      : null;
+
+  if (activeUnit && activeUnit.team === 1 && !activeUnit.acted) {
+    const uDef = UNIT_TYPES[activeUnit.type];
+    const fObj = FACTIONS[activeUnit.faction];
+    const act = describeUnitActivity(state, activeUnit);
+    const bldgHere = getBuildingAt(state, activeUnit.x, activeUnit.y);
+    const targetsCount = uiState.attackTargets ? uiState.attackTargets.length : 0;
+
+    if (quickPillThumbEl) {
+      quickPillThumbEl.src = `./assets/sprites/unit_${fObj.spritePrefix}_${activeUnit.type}.png`;
+      quickPillThumbEl.alt = uDef.name;
+    }
+    if (quickPillTitleEl) {
+      quickPillTitleEl.textContent = `${uDef.name} · ${activeUnit.hp} HP`;
+    }
+    if (quickPillSubEl) {
+      let subText = '';
+      if (activeUnit.type === 'villager' && act && act.mapBadge === '🪙') {
+        subText = '⛏️ +1 Coin/turn';
+      } else if (activeUnit.type === 'villager' && act && state.grid[activeUnit.y][activeUnit.x] === 'forest') {
+        subText = '🪓 +1 Wood/turn';
+      } else if (
+        activeUnit.type === 'villager' &&
+        act &&
+        TERRAIN_TYPES[state.grid[activeUnit.y][activeUnit.x]]?.resource === 'meat'
+      ) {
+        subText = '🥩 +1 Meat/turn';
+      } else if (targetsCount > 0) {
+        subText = `⚔️ ${targetsCount} target${targetsCount > 1 ? 's' : ''} in range`;
+      } else if (activeUnit.type === 'wagon' && activeUnit.cargo.length > 0) {
+        subText = `🐴 Carrying ${activeUnit.cargo.length}/2`;
+      } else if (activeUnit.moved) {
+        subText = 'Moved · Choose action';
+      } else {
+        subText = `Move ${uDef.move} · Tap cyan tile`;
+      }
+      quickPillSubEl.textContent = subText;
+      quickPillSubEl.style.color = targetsCount > 0 ? '#fca5a5' : '#86efac';
+    }
+
+    if (quickPillWaitBtn) {
+      quickPillWaitBtn.style.display = 'inline-flex';
+    }
+    if (quickPillBldgBtn) {
+      const showBldgShortcut = Boolean(
+        bldgHere &&
+          bldgHere.team === 1 &&
+          !bldgHere.underConstruction &&
+          ['hq', 'town', 'barracks', 'stables', 'workshop'].includes(bldgHere.type)
+      );
+      if (showBldgShortcut) {
+        const shortLabels = {
+          hq: 'HQ',
+          town: 'Town',
+          barracks: 'Barracks',
+          stables: 'Stables',
+          workshop: 'Shop'
+        };
+        quickPillBldgBtn.textContent = `🏛️ ${shortLabels[bldgHere.type] || 'Bldg'}`;
+        quickPillBldgBtn.style.display = 'inline-flex';
+      } else {
+        quickPillBldgBtn.style.display = 'none';
+      }
+    }
+    if (quickPillActionsBtn) {
+      quickPillActionsBtn.textContent = 'Actions ▴';
+    }
+    return;
+  }
+
+  if (activeTower && activeTower.team === 1 && uiState.attackTargets.length > 0) {
+    const fObj = FACTIONS[activeTower.faction];
+    const bDef = BUILDING_TYPES.tower;
+    const targetsCount = uiState.attackTargets.length;
+    if (quickPillThumbEl) {
+      quickPillThumbEl.src = `./assets/sprites/building_${fObj.spritePrefix}_tower.png`;
+      quickPillThumbEl.alt = bDef.name;
+    }
+    if (quickPillTitleEl) {
+      quickPillTitleEl.textContent = `${bDef.name} · ${activeTower.hp} HP`;
+    }
+    if (quickPillSubEl) {
+      quickPillSubEl.textContent = `🎯 ${targetsCount} target${targetsCount > 1 ? 's' : ''} — Tap red tile`;
+      quickPillSubEl.style.color = '#fca5a5';
+    }
+    if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
+    if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
+    if (quickPillActionsBtn) quickPillActionsBtn.textContent = 'Info ▴';
   }
 }
 
@@ -1195,6 +1459,25 @@ function renderTilePopover(myTurn) {
   const bldg = getBuildingAt(state, x, y);
   const pop = getPopulationStatus(state, 1);
   const mustSac = myTurn && pop.mustSacrifice;
+
+  // Toggle "⇄ Move / ⇄ Map" quick-collapse button whenever an active unit or target-ready tower has map highlights
+  const activeSelUnit =
+    myTurn && uiState.selectedUnitId ? getUnitById(state, uiState.selectedUnitId) : null;
+  const canReturnToMapHighlights = Boolean(
+    (activeSelUnit && !activeSelUnit.acted && (!activeSelUnit.moved || uiState.attackTargets.length > 0)) ||
+      (myTurn && uiState.selectedTowerId && uiState.attackTargets.length > 0)
+  );
+  if (collapsePopoverToMapBtn) {
+    if (canReturnToMapHighlights) {
+      collapsePopoverToMapBtn.style.display = 'inline-flex';
+      collapsePopoverToMapBtn.textContent =
+        activeSelUnit && !activeSelUnit.moved ? '⇄ Move' : '🎯 Targets';
+      tilePopoverEl.classList.add('has-map-btn');
+    } else {
+      collapsePopoverToMapBtn.style.display = 'none';
+      tilePopoverEl.classList.remove('has-map-btn');
+    }
+  }
 
   // Case A: Empty LoS square eligible for Stone Wall construction
   if (!visUnit && !bldg) {
@@ -1763,7 +2046,7 @@ document.getElementById('nextUnitBtn').addEventListener('click', () => {
   };
   renderer.animateToTile(target.x, target.y, focusZoom, 260);
   updateZoomReadout();
-  selectTile(target.x, target.y, { activateEntity: true, openPopover: true });
+  selectTile(target.x, target.y, { activateEntity: true, openPopover: 'auto' });
 });
 
 document.getElementById('powerBtn').addEventListener('click', () => {

@@ -69,9 +69,27 @@
         <button id="cancelMapSacrificeBtn" type="button" class="btn" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
       </div>
 
+      <!-- Compact 1-Line Edge-Docked Unit Pill ("Move First, Menu on Demand") -->
+      <div id="unitQuickPill" class="unit-quick-pill" role="region" aria-label="Selected Unit Quick Bar">
+        <img id="quickPillThumb" class="quick-pill-thumb" src="" alt="" />
+        <div class="quick-pill-info">
+          <div id="quickPillTitle" class="quick-pill-title">Villager · 10 HP</div>
+          <div id="quickPillSub" class="quick-pill-sub">Move 3</div>
+        </div>
+        <div class="quick-pill-btns">
+          <button id="quickPillBldgBtn" type="button" class="quick-pill-btn quick-pill-bldg" style="display:none;">🏛️ HQ</button>
+          <button id="quickPillWaitBtn" type="button" class="quick-pill-btn quick-pill-wait">Wait</button>
+          <button id="quickPillActionsBtn" type="button" class="quick-pill-btn quick-pill-actions">Actions ▴</button>
+          <button id="quickPillCloseBtn" type="button" class="quick-pill-close" aria-label="Unselect Unit">✕</button>
+        </div>
+      </div>
+
       <!-- Quadrant-Smart Dynamic Floating Unit / Building / Wall Popover -->
       <div id="tilePopover" class="tile-popover" role="dialog" aria-label="Selected Tile Actions">
-        <button id="closePopoverBtn" type="button" class="popover-close-btn" aria-label="Close Menu">✕</button>
+        <div class="popover-top-controls">
+          <button id="collapsePopoverToMapBtn" type="button" class="popover-map-btn" style="display:none;" title="Hide menu to view all movable squares">⇄ Move</button>
+          <button id="closePopoverBtn" type="button" class="popover-close-btn" aria-label="Close Menu and Unselect">✕</button>
+        </div>
         <div id="popoverTabs" class="popover-tabs"></div>
         <div id="popoverHeader" class="popover-header"></div>
         <div id="popoverScrollBody" class="popover-scroll-body"></div>
