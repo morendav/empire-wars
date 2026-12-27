@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261227c" />
+  <link rel="stylesheet" href="./styles.css?v=20261227d" />
 </head>
 <body>
   <div class="app-shell">
@@ -276,6 +276,7 @@
             <h3>V. Combat &amp; Unit Counter Wheel</h3>
             <ul>
               <li><strong>Action Rules:</strong> Melee units can <strong>move and attack</strong> in the same turn (survivors strike back in melee). Ranged units (<strong>Archers</strong>, <strong>Catapults</strong>) must choose to either <strong>move OR fire</strong> and take no counterattack.</li>
+              <li><strong>Combining Units:</strong> Move a friendly unit onto another friendly unit of the <strong>same type</strong> (when at least one is below <code>10 HP</code>) to combine their HP up to <code>10 HP</code>, freeing <code>-1</code> Population and ending the combined unit's turn. Any overflow HP above <code>10</code> refunds proportional Meat/Coin (minimum <code>+1 Coin</code> for <code>2+</code> overflow HP).</li>
               <li><strong>Counter Wheel:</strong> <strong>Spearmen</strong> counter Cavalry &amp; Scouts (<code>1.5×</code>) · <strong>Cavalry</strong> counter Archers &amp; Siege (<code>1.4×</code>) · <strong>Archers</strong> counter Spearmen (<code>1.4×</code>) and pierce <strong>Knight</strong> armor (<code>1.25×</code> + 50% Armor Pierce) · <strong>Knights</strong> dominate head-on melee · <strong>Catapults &amp; Rams</strong> crush Buildings (<code>2×</code>) and Walls/Gates/Towers (<code>3×</code>).</li>
             </ul>
           </section>
@@ -428,6 +429,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261227c"></script>
+  <script type="module" src="./src/main.js?v=20261227d"></script>
 </body>
 </html>

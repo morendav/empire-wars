@@ -15,7 +15,7 @@ import {
   SAVE_SLOT_COUNT,
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename
-} from './constants.js?v=20261227c';
+} from './constants.js?v=20261227d';
 import {
   createGameState,
   restartGameState,
@@ -26,6 +26,8 @@ import {
   getEffectiveCost,
   canAfford,
   computeVisibility,
+  canCombineUnits,
+  previewUnitCombine,
   getReachableTiles,
   getEnemyThreatRange,
   buildPath,
@@ -62,12 +64,12 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227c';
-import { runAiTurn } from './ai.js?v=20261227c';
-import { VfxManager } from './vfx.js?v=20261227c';
-import { BattlefieldRenderer } from './renderer.js?v=20261227c';
+} from './engine.js?v=20261227d';
+import { runAiTurn } from './ai.js?v=20261227d';
+import { VfxManager } from './vfx.js?v=20261227d';
+import { BattlefieldRenderer } from './renderer.js?v=20261227d';
 
-const BUILD_ASSET_VERSION = '20261227c';
+const BUILD_ASSET_VERSION = '20261227d';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -526,7 +528,7 @@ function syncMovePopupPosition() {
     return;
   }
   const pm = uiState.pendingMove;
-  positionFloatingTilePopup(movePopupEl, pm.toX, pm.toY, 84);
+  positionFloatingTilePopup(movePopupEl, pm.toX, pm.toY, pm.combinePreview ? 132 : 84);
 }
 
 function clearSelectionModes() {
@@ -761,11 +763,29 @@ async function executeConfirmedMove(movingId, toX, toY) {
     const b = getBuildingAt(state, px, py);
     return Boolean(b && b.type === 'gate');
   });
-  await vfx.playMove(movingId, mv.path, { hasGate });
+  await vfx.playMove(movingId, mv.path, { hasGate, ghostUnit: mv.ghostUnit || null });
 
   if (mv.loadedIntoWagon) {
     addLog(`Loaded soldier into Wagon at [${toX}, ${toY}].`);
     selectTile(toX, toY, { activateEntity: true, openPopover: false });
+    return;
+  }
+  if (mv.mergedIntoId) {
+    const mergedUnit = getUnitById(state, mv.mergedIntoId);
+    const uName = mergedUnit ? UNIT_TYPES[mergedUnit.type].name : 'Unit';
+    vfx.spawnBurst(toX, toY, 'sparks');
+    vfx.addFloatingText(toX, toY, `🔗 ${mv.newHp} HP`, '#4ade80', 1.12);
+    const refParts = [];
+    if (mv.refund?.meat > 0) refParts.push(`+${mv.refund.meat}🥩`);
+    if (mv.refund?.coin > 0) refParts.push(`+${mv.refund.coin}🪙`);
+    if (refParts.length > 0) {
+      vfx.addFloatingText(toX, Math.max(0, toY - 0.38), refParts.join(' '), '#fde047', 1.0);
+    }
+    const refundNote = refParts.length > 0 ? ` · Refunded ${refParts.join(' ')}` : '';
+    addLog(
+      `Combined ${uName} (${mv.sourceHp} + ${mv.targetStartHp} → ${mv.newHp} HP) at [${toX}, ${toY}]${refundNote}.`
+    );
+    selectTile(toX, toY, { activateEntity: false, openPopover: false });
     return;
   }
   if (mv.ambushed) {
@@ -1046,7 +1066,7 @@ async function handleBoardTap(clientX, clientY) {
     }
   }
 
-  // 5. Stage Move Confirmation (Red Path Arrow + Move / Cancel Pill) & auto-hide Popover when tapping a Reachable Square
+  // 5. Stage Move / Combine / Board Wagon Confirmation & auto-hide Popover when tapping a Reachable Square
   if (
     uiState.selectedUnitId &&
     uiState.reachable &&
@@ -1055,13 +1075,39 @@ async function handleBoardTap(clientX, clientY) {
     const selUnit = getUnitById(state, uiState.selectedUnitId);
     if (selUnit && !(selUnit.x === x && selUnit.y === y)) {
       const path = buildPath(uiState.reachable.parent, x, y);
+      const occ = getUnitAt(state, x, y);
+      const combinePreview =
+        occ && occ.id !== selUnit.id && canCombineUnits(selUnit, occ, state)
+          ? previewUnitCombine(selUnit, occ, state)
+          : null;
+
+      if (confirmMoveBtn) {
+        if (combinePreview) {
+          const refTags = [];
+          if (combinePreview.refundMeat > 0) refTags.push(`+${combinePreview.refundMeat}🥩`);
+          if (combinePreview.refundCoin > 0) refTags.push(`+${combinePreview.refundCoin}🪙`);
+          const refSuffix = refTags.length > 0 ? ` (${refTags.join(' ')})` : '';
+          confirmMoveBtn.textContent = `🔗 Combine (${combinePreview.sourceHp}+${combinePreview.targetHp} → ${combinePreview.newHp} HP)${refSuffix}`;
+        } else if (
+          occ &&
+          occ.team === selUnit.team &&
+          occ.type === 'wagon' &&
+          UNIT_TYPES[selUnit.type].unitClass === 'soldier'
+        ) {
+          confirmMoveBtn.textContent = '✓ Board Wagon';
+        } else {
+          confirmMoveBtn.textContent = '✓ Move';
+        }
+      }
+
       uiState.pendingAttack = null;
       uiState.popoverOpen = false;
       uiState.pendingMove = {
         unitId: uiState.selectedUnitId,
         toX: x,
         toY: y,
-        path
+        path,
+        combinePreview
       };
       syncMovePopupPosition();
       refreshHud();

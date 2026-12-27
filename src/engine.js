@@ -12,8 +12,8 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   COMBAT_MATCHUPS
-} from './constants.js?v=20261227c';
-import { generateBalancedMap } from './map.js?v=20261227c';
+} from './constants.js?v=20261227d';
+import { generateBalancedMap } from './map.js?v=20261227d';
 
 function createEmptyTeamStats() {
   return {
@@ -459,15 +459,83 @@ function addManhattanRadius(set, size, cx, cy, r) {
 }
 
 /**
- * Orthogonal Movement & Wagon Loading (REQ-006, REQ-007, DEC-015)
+ * Same-Type Unit Combining / Joining ("Join" — Option A HP Overflow Refund):
+ * Two friendly units of the exact same type can combine if at least one is below max 10 HP,
+ * neither is a Villager locked in 1-turn construction, and (for Wagons) combined passengers <= 2.
+ */
+export function canCombineUnits(unit, target, state = null) {
+  if (!unit || !target || unit.id === target.id) return false;
+  if (unit.team !== target.team || unit.type !== target.type) return false;
+  if (unit.buildingTargetId || target.buildingTargetId) return false;
+  if (
+    state &&
+    Array.isArray(state.buildings) &&
+    state.buildings.some(
+      b => b.underConstruction && (b.builderId === unit.id || b.builderId === target.id)
+    )
+  ) {
+    return false;
+  }
+
+  const uDef = UNIT_TYPES[unit.type];
+  if (!uDef) return false;
+  const maxHp = uDef.hp || 10;
+  if (unit.hp >= maxHp && target.hp >= maxHp) return false;
+
+  if (unit.type === 'wagon') {
+    const c1 = Array.isArray(unit.cargo) ? unit.cargo.length : 0;
+    const c2 = Array.isArray(target.cargo) ? target.cargo.length : 0;
+    if (c1 + c2 > (UNIT_TYPES.wagon.capacity || 2)) return false;
+  }
+  return true;
+}
+
+/**
+ * Computes combined HP (capped at 10) and Option A resource refund for any overflow HP above 10:
+ * refunds round(cost * overflow / 10) Meat & Coin, guaranteeing at least +1 Coin whenever overflow >= 2 HP.
+ */
+export function previewUnitCombine(unit, target, state = null) {
+  if (!canCombineUnits(unit, target, state)) return null;
+  const uDef = UNIT_TYPES[unit.type];
+  const maxHp = uDef.hp || 10;
+  const totalHp = unit.hp + target.hp;
+  const newHp = Math.min(maxHp, totalHp);
+  const overflowHp = Math.max(0, totalHp - maxHp);
+
+  let refundMeat = 0;
+  let refundCoin = 0;
+  if (overflowHp > 0) {
+    const baseCost = uDef.cost || {};
+    const frac = overflowHp / maxHp;
+    refundMeat = Math.min(baseCost.meat || 0, Math.round((baseCost.meat || 0) * frac));
+    refundCoin = Math.min(baseCost.coin || 0, Math.round((baseCost.coin || 0) * frac));
+    if (overflowHp >= 2 && refundCoin < 1) {
+      refundCoin = 1;
+    }
+  }
+
+  return {
+    sourceHp: unit.hp,
+    targetHp: target.hp,
+    totalHp,
+    newHp,
+    overflowHp,
+    refundMeat,
+    refundCoin
+  };
+}
+
+/**
+ * Orthogonal Movement, Wagon Loading & Same-Type Unit Combining (REQ-006, REQ-007, DEC-015)
  */
 export function getReachableTiles(state, unitId) {
   const unit = getUnitById(state, unitId);
   const dist = new Map();
   const parent = new Map();
   const stoppable = new Set();
+  const mergeable = new Set();
   if (!unit || unit.acted || unit.moved || isMandatorySacrificeActive(state, unit.team)) {
-    return { dist, parent, stoppable };
+    return { dist, parent, stoppable, mergeable };
   }
 
   const uDef = UNIT_TYPES[unit.type];
@@ -507,7 +575,7 @@ export function getReachableTiles(state, unitId) {
         parent.set(nKey, [cx, cy]);
         queue.push([nx, ny, newCost]);
 
-        // Can stop if tile is empty OR has a friendly Wagon with space for a Soldier
+        // Can stop if tile is empty, has a friendly Wagon with space for a Soldier, OR has a same-type friendly unit eligible to Combine
         if (!occ) {
           stoppable.add(nKey);
         } else if (
@@ -517,12 +585,15 @@ export function getReachableTiles(state, unitId) {
           occ.cargo.length < UNIT_TYPES.wagon.capacity
         ) {
           stoppable.add(nKey);
+        } else if (canCombineUnits(unit, occ, state)) {
+          stoppable.add(nKey);
+          mergeable.add(nKey);
         }
       }
     }
   }
 
-  return { dist, parent, stoppable };
+  return { dist, parent, stoppable, mergeable };
 }
 
 /**
@@ -712,13 +783,52 @@ export function moveUnit(state, unitId, toX, toY) {
   if (toX !== unit.x) unit.facing = toX > unit.x ? 1 : -1;
 
   const occ = getUnitAt(state, toX, toY);
-  if (occ && occ.id !== unit.id && occ.type === 'wagon' && occ.team === unit.team) {
+  if (
+    occ &&
+    occ.id !== unit.id &&
+    occ.team === unit.team &&
+    occ.type === 'wagon' &&
+    UNIT_TYPES[unit.type].unitClass === 'soldier' &&
+    occ.cargo.length < UNIT_TYPES.wagon.capacity
+  ) {
     // Load Soldier into Wagon!
+    const ghostUnit = { ...unit, isBuilding: false, cargo: [] };
     unit.moved = true;
     unit.acted = true;
     occ.cargo.push({ ...unit, cargo: [] });
     state.units = state.units.filter(u => u.id !== unit.id);
-    return { ok: true, loadedIntoWagon: occ.id, path };
+    return { ok: true, loadedIntoWagon: occ.id, ghostUnit, path };
+  }
+
+  if (occ && occ.id !== unit.id && canCombineUnits(unit, occ, state)) {
+    // Combine / Join Same-Type Units (Option A Overflow Refund)!
+    const preview = previewUnitCombine(unit, occ, state);
+    const ghostUnit = { ...unit, isBuilding: false, cargo: [] };
+    const targetStartHp = occ.hp;
+    occ.hp = preview.newHp;
+    if (unit.type === 'wagon' && Array.isArray(unit.cargo) && unit.cargo.length > 0) {
+      occ.cargo = [...(occ.cargo || []), ...unit.cargo];
+    }
+    occ.moved = true;
+    occ.acted = true;
+
+    const pRes = state.players[unit.team].resources;
+    pRes.meat += preview.refundMeat;
+    pRes.coin += preview.refundCoin;
+
+    state.units = state.units.filter(u => u.id !== unit.id);
+    recordTimelineSnapshot(state);
+    return {
+      ok: true,
+      mergedIntoId: occ.id,
+      ghostUnit,
+      sourceHp: preview.sourceHp,
+      targetStartHp,
+      newHp: preview.newHp,
+      overflowHp: preview.overflowHp,
+      refund: { meat: preview.refundMeat, coin: preview.refundCoin },
+      path
+    };
   }
 
   unit.x = toX;

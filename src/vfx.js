@@ -97,7 +97,7 @@ export class VfxManager {
     }
   }
 
-  playMove(unitId, path, { hasGate = false } = {}) {
+  playMove(unitId, path, { hasGate = false, ghostUnit = null } = {}) {
     if (!path || path.length < 2) return Promise.resolve();
     const stepMs = hasGate ? 185 : 115;
     const maxMs = hasGate ? 820 : 480;
@@ -106,6 +106,7 @@ export class VfxManager {
       this.activeMove = {
         unitId,
         path,
+        ghostUnit,
         elapsed: 0,
         duration: Math.max(minMs, Math.min(maxMs, (path.length - 1) * stepMs)),
         resolve
@@ -380,6 +381,9 @@ export class VfxManager {
    */
   getDyingGhosts() {
     const ghosts = [];
+    if (this.activeMove && this.activeMove.ghostUnit) {
+      ghosts.push(this.activeMove.ghostUnit);
+    }
     if (!this.activeCombat) return ghosts;
     const r = this.activeCombat.result;
     if (r.defenderDestroyed) {

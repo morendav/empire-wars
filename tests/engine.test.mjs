@@ -1031,6 +1031,86 @@ test('Terrain Diversity: Prairie, Forest, and Water randomly mix all 3 visual va
   assert.equal(seen.water.size, 3, 'All 3 Water tile variants should appear');
 });
 
+test('Same-Type Unit Combining (Join): 3+2 -> 5 HP, Option A overflow refund, -1 pop relief & Villager/Wagon guardrails', async () => {
+  const { canCombineUnits, previewUnitCombine } = await import('../src/engine.js');
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 303 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) s.grid[y][x] = 'prairie';
+  }
+  s.units = [];
+
+  // 1. Exact sum <= 10 HP: 3 HP + 2 HP Spearmen -> 5 HP, no overflow refund, -1 population, turn exhausted
+  const sp1 = { id: 501, x: 5, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 3, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const sp2 = { id: 502, x: 6, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 2, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(sp1, sp2);
+
+  const reach1 = getReachableTiles(s, 501);
+  assert.ok(reach1.stoppable.has('6,5'));
+  assert.ok(reach1.mergeable.has('6,5'));
+
+  const startRes = { ...s.players[1].resources };
+  const m1 = moveUnit(s, 501, 6, 5);
+  assert.equal(m1.ok, true);
+  assert.equal(m1.mergedIntoId, 502);
+  assert.equal(m1.newHp, 5);
+  assert.equal(m1.overflowHp, 0);
+  assert.deepEqual(m1.refund, { meat: 0, coin: 0 });
+  assert.deepEqual(s.players[1].resources, startRes);
+  assert.equal(s.units.length, 1);
+  assert.equal(sp2.hp, 5);
+  assert.equal(sp2.moved, true);
+  assert.equal(sp2.acted, true);
+
+  // 2. Option A Overflow Refund: two Knights (cost 4M, 4C) at 8 HP + 7 HP -> 10 HP (+5 overflow -> +2M, +2C)
+  const kn1 = { id: 503, x: 3, y: 3, team: 1, faction: 'egyptians', type: 'knight', hp: 8, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const kn2 = { id: 504, x: 4, y: 3, team: 1, faction: 'egyptians', type: 'knight', hp: 7, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(kn1, kn2);
+  const prevKn = previewUnitCombine(kn1, kn2);
+  assert.equal(prevKn.newHp, 10);
+  assert.equal(prevKn.overflowHp, 5);
+  assert.equal(prevKn.refundMeat, 2);
+  assert.equal(prevKn.refundCoin, 2);
+
+  const m2 = moveUnit(s, 503, 4, 3);
+  assert.equal(m2.ok, true);
+  assert.equal(kn2.hp, 10);
+  assert.equal(s.players[1].resources.meat, startRes.meat + 2);
+  assert.equal(s.players[1].resources.coin, startRes.coin + 2);
+
+  // 3. Minimum +1 Coin rule when overflow >= 2 HP on low-coin unit (Spearman 2M, 1C at 8 HP + 4 HP -> overflow 2 -> +1M, +1C)
+  const sp3 = { id: 505, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'spearman', hp: 8, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const sp4 = { id: 506, x: 8, y: 9, team: 1, faction: 'egyptians', type: 'spearman', hp: 4, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const prevSp = previewUnitCombine(sp3, sp4);
+  assert.equal(prevSp.overflowHp, 2);
+  assert.equal(prevSp.refundCoin, 1);
+
+  // 4. Guardrails: two full 10-HP units, cross-type units, constructing Villagers, and >2 passenger Wagons cannot combine
+  const fullA = { id: 507, x: 1, y: 1, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, cargo: [] };
+  const fullB = { id: 508, x: 1, y: 2, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, cargo: [] };
+  assert.equal(canCombineUnits(fullA, fullB), false);
+  assert.equal(canCombineUnits({ ...fullA, hp: 4 }, sp3), false);
+
+  const v1 = { id: 509, x: 2, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 5, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const v2 = { id: 510, x: 2, y: 7, team: 1, faction: 'egyptians', type: 'villager', hp: 4, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(v1, v2);
+  startVillagerBuild(s, 510, 'house');
+  assert.equal(canCombineUnits(v1, v2, s), false);
+  assert.equal(getReachableTiles(s, 509).mergeable.has('2,7'), false);
+
+  // Wagons with 1 + 1 = 2 passengers CAN combine (preserving both passengers), while 2 + 1 = 3 CANNOT
+  const w1 = { id: 511, x: 10, y: 10, team: 1, faction: 'egyptians', type: 'wagon', hp: 4, maxHp: 10, moved: false, acted: false, cargo: [{ id: 601, type: 'spearman', hp: 10 }] };
+  const w2 = { id: 512, x: 11, y: 10, team: 1, faction: 'egyptians', type: 'wagon', hp: 5, maxHp: 10, moved: false, acted: false, cargo: [{ id: 602, type: 'archer', hp: 8 }] };
+  const wFull = { id: 513, x: 12, y: 10, team: 1, faction: 'egyptians', type: 'wagon', hp: 5, maxHp: 10, moved: false, acted: false, cargo: [{ id: 603, type: 'spearman', hp: 10 }, { id: 604, type: 'knight', hp: 10 }] };
+  assert.equal(canCombineUnits(w1, wFull), false);
+  assert.equal(canCombineUnits(w1, w2), true);
+  s.units.push(w1, w2);
+  const mw = moveUnit(s, 511, 11, 10);
+  assert.equal(mw.ok, true);
+  assert.equal(mw.mergedIntoId, 512);
+  assert.equal(w2.hp, 9);
+  assert.equal(w2.cargo.length, 2);
+});
+
 
 
 

@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227c';
+} from './constants.js?v=20261227d';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227c';
+} from './engine.js?v=20261227d';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -635,11 +635,34 @@ export class BattlefieldRenderer {
         if (rx < minTileX || rx > maxTileX || ry < minTileY || ry > maxTileY) continue;
         if (uiState.selectedTile && rx === uiState.selectedTile.x && ry === uiState.selectedTile.y) continue;
         const isPendingDest = uiState.pendingMove && uiState.pendingMove.toX === rx && uiState.pendingMove.toY === ry;
-        ctx.fillStyle = isPendingDest ? 'rgba(250, 204, 21, 0.36)' : 'rgba(56, 189, 248, 0.25)';
+        const isMergeDest = Boolean(uiState.reachable.mergeable && uiState.reachable.mergeable.has(key));
+        ctx.fillStyle = isPendingDest
+          ? 'rgba(250, 204, 21, 0.38)'
+          : isMergeDest
+          ? 'rgba(34, 197, 94, 0.30)'
+          : 'rgba(56, 189, 248, 0.25)';
         ctx.fillRect(rx * T + 2, ry * T + 2, T - 4, T - 4);
-        ctx.strokeStyle = isPendingDest ? '#fde047' : 'rgba(186, 230, 253, 0.9)';
-        ctx.lineWidth = isPendingDest ? 3 : 2;
+        ctx.strokeStyle = isPendingDest
+          ? '#fde047'
+          : isMergeDest
+          ? '#4ade80'
+          : 'rgba(186, 230, 253, 0.9)';
+        ctx.lineWidth = isPendingDest ? 3 : isMergeDest ? 2.6 : 2;
         ctx.strokeRect(rx * T + 3, ry * T + 3, T - 6, T - 6);
+
+        if (isMergeDest) {
+          drawRoundedBox(ctx, rx * T + T - 26, ry * T + 3, 23, 13, 3);
+          ctx.fillStyle = 'rgba(20, 83, 45, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = '#86efac';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = '#dcfce7';
+          ctx.font = '900 8.5px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('+HP', rx * T + T - 14.5, ry * T + 10);
+        }
       }
     }
 
