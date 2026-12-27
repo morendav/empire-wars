@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227h';
+} from './constants.js?v=20261227l';
 import {
   createGameState,
   restartGameState,
@@ -33,6 +33,7 @@ import {
   canCombineUnits,
   previewUnitCombine,
   getReachableTiles,
+  getStandingAttackRange,
   getEnemyThreatRange,
   buildPath,
   moveUnit,
@@ -73,12 +74,12 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227h';
-import { runAiTurn } from './ai.js?v=20261227h';
-import { VfxManager } from './vfx.js?v=20261227h';
-import { BattlefieldRenderer } from './renderer.js?v=20261227k';
+} from './engine.js?v=20261227l';
+import { runAiTurn } from './ai.js?v=20261227l';
+import { VfxManager } from './vfx.js?v=20261227l';
+import { BattlefieldRenderer } from './renderer.js?v=20261227l';
 
-const BUILD_ASSET_VERSION = '20261227k';
+const BUILD_ASSET_VERSION = '20261227l';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -263,6 +264,7 @@ const uiState = {
   selectedTile: { x: 2, y: 12 },
   selectedUnitId: null,
   selectedTowerId: null,
+  standingRangePreview: null,
   threatPreview: null,
   reachable: null,
   pendingMove: null,
@@ -348,10 +350,9 @@ function getAvailablePlayerUnits(category = 'all') {
     if (category === 'military') return !isCiv;
     return true;
   };
-  const pool = state.units.filter(u => u.team === 1 && !u.acted && !u.buildingTargetId && matchesCategory(u));
-  const untouched = pool.filter(u => !u.moved);
-  if (untouched.length > 0) return untouched;
-  return pool;
+  return state.units.filter(
+    u => u.team === 1 && !u.moved && !u.acted && !u.buildingTargetId && matchesCategory(u)
+  );
 }
 
 function spawnMarketGainFloater(anchorRect, resourceKey) {
@@ -460,8 +461,24 @@ function syncTilePopoverPosition() {
   const roomRight = stageW - pad - (pos.x + gap);
   const roomLeft = pos.x - gap - pad;
 
+  // Prefer opening on the side opposite any red attack targets so enemies on the map stay visible
+  let targetBiasX = 0;
+  let targetBiasY = 0;
+  if (uiState.attackTargets && uiState.attackTargets.length > 0) {
+    for (const t of uiState.attackTargets) {
+      const tPos = renderer.gridToCanvasCss(t.x, t.y);
+      targetBiasX += tPos.x - pos.x;
+      targetBiasY += tPos.y - pos.y;
+    }
+    targetBiasX /= uiState.attackTargets.length;
+    targetBiasY /= uiState.attackTargets.length;
+  }
+
+  const preferLeft =
+    targetBiasX > 6 ? true : targetBiasX < -6 ? false : pos.x > stageW * 0.5;
+
   let left;
-  if (pos.x <= stageW * 0.5) {
+  if (!preferLeft) {
     if (roomRight >= popW) {
       left = pos.x + gap;
     } else if (roomLeft >= popW) {
@@ -485,8 +502,14 @@ function syncTilePopoverPosition() {
 
   let top;
   if (overlapsTileX) {
-    // Narrow mobile screen where card width spans center: place below top-half tiles or above bottom-half tiles
-    if (pos.y < stageH * 0.48) {
+    // Narrow mobile screen where card width spans center: avoid covering targets above/below when room permits
+    const roomBelow = stageH - pad - (pos.y + gap);
+    const roomAbove = pos.y - gap - pad;
+    if (targetBiasY > 6 && roomAbove >= popH) {
+      top = pos.y - gap - popH;
+    } else if (targetBiasY < -6 && roomBelow >= popH) {
+      top = pos.y + gap;
+    } else if (pos.y < stageH * 0.48) {
       top = pos.y + gap;
     } else {
       top = pos.y - gap - popH;
@@ -517,7 +540,7 @@ function syncUnitQuickPillPosition() {
   const threat = state ? uiState.threatPreview : null;
   const hasMapSelection = Boolean(
     (activeUnit && activeUnit.team === 1 && !activeUnit.acted) ||
-      (activeTower && uiState.attackTargets.length > 0) ||
+      (activeTower && (uiState.attackTargets.length > 0 || uiState.standingRangePreview)) ||
       threat
   );
 
@@ -540,7 +563,7 @@ function syncUnitQuickPillPosition() {
   }
 
   unitQuickPillEl.classList.add('open');
-  unitQuickPillEl.classList.toggle('threat-mode', Boolean(threat));
+  unitQuickPillEl.classList.toggle('threat-mode', Boolean(threat || uiState.standingRangePreview));
 
   const stageH = canvasStage.clientHeight;
   if (stageH <= 0) return;
@@ -552,8 +575,16 @@ function syncUnitQuickPillPosition() {
   let minDiamondY = anchorPos.y - halfTile;
   let maxDiamondY = anchorPos.y + halfTile;
 
-  if (uiState.reachable && uiState.reachable.stoppable) {
+  if (uiState.reachable && uiState.reachable.stoppable && !uiState.standingRangePreview) {
     for (const key of uiState.reachable.stoppable) {
+      const [gxStr, gyStr] = key.split(',');
+      const p = renderer.gridToCanvasCss(Number(gxStr), Number(gyStr));
+      minDiamondY = Math.min(minDiamondY, p.y - halfTile);
+      maxDiamondY = Math.max(maxDiamondY, p.y + halfTile);
+    }
+  }
+  if (uiState.standingRangePreview && uiState.standingRangePreview.rangeTiles) {
+    for (const key of uiState.standingRangePreview.rangeTiles) {
       const [gxStr, gyStr] = key.split(',');
       const p = renderer.gridToCanvasCss(Number(gxStr), Number(gyStr));
       minDiamondY = Math.min(minDiamondY, p.y - halfTile);
@@ -633,6 +664,7 @@ function syncMovePopupPosition() {
 function clearSelectionModes() {
   uiState.selectedUnitId = null;
   uiState.selectedTowerId = null;
+  uiState.standingRangePreview = null;
   uiState.threatPreview = null;
   uiState.reachable = null;
   uiState.pendingMove = null;
@@ -645,6 +677,31 @@ function clearSelectionModes() {
   uiState.mapSacrificeUnitId = null;
   uiState.popoverOpen = false;
   syncMovePopupPosition();
+}
+
+/**
+ * Commit-on-Dismiss (DEC-032): Any owned unit that has already moved (`u.moved && !u.acted`)
+ * automatically commits `Wait` (`u.acted = true`, grayed out ✓) as soon as the player clicks off or
+ * switches selection away from it, so moved units never appear unmoved on the map or in Next Unit.
+ */
+function commitMovedUnitsToWait({ keepUnitId = null } = {}) {
+  if (!state || state.activeTeam !== 1 || state.winner || aiPlaybackRunning) return false;
+  let committed = false;
+  for (const u of state.units) {
+    if (
+      u.team === 1 &&
+      !UNIT_TYPES[u.type]?.automated &&
+      u.moved &&
+      !u.acted &&
+      !u.buildingTargetId &&
+      u.id !== keepUnitId
+    ) {
+      if (waitUnit(state, u.id)) {
+        committed = true;
+      }
+    }
+  }
+  return committed;
 }
 
 function performPlayerSacrifice(unitId) {
@@ -677,6 +734,15 @@ function computeAllValidWallTiles() {
 }
 
 function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferredTab = null } = {}) {
+  if (state && state.activeTeam === 1 && !state.winner && !aiPlaybackRunning) {
+    const targetUnit = activateEntity ? getUnitAt(state, x, y) : null;
+    const keepUnitId =
+      targetUnit && targetUnit.team === 1 && targetUnit.moved && !targetUnit.acted
+        ? targetUnit.id
+        : null;
+    commitMovedUnitsToWait({ keepUnitId });
+  }
+
   uiState.selectedTile = { x, y };
   clearSelectionModes();
 
@@ -729,6 +795,7 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
     } else if (bldg && bldg.team === 1 && bldg.type === 'tower' && !bldg.underConstruction && !bldg.acted) {
       uiState.selectedTowerId = bldg.id;
       uiState.attackTargets = getAttackTargets(state, bldg.id, true);
+      uiState.standingRangePreview = getStandingAttackRange(state, bldg.id, true);
     } else if (visUnit && visUnit.team === 2) {
       uiState.threatPreview = getEnemyThreatRange(state, 1, visUnit.id, false);
     } else if (bldg && bldg.team === 2 && bldg.type === 'tower' && !bldg.underConstruction) {
@@ -752,7 +819,7 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
   // Option 1 ("Move First, Menu on Demand") + Enemy Threat Range Preview: keep map 100% unobstructed on 1st tap
   const preferUnobstructedMap = Boolean(
     uiState.selectedUnitId ||
-      (uiState.selectedTowerId && uiState.attackTargets.length > 0) ||
+      (uiState.selectedTowerId && (uiState.attackTargets.length > 0 || uiState.standingRangePreview)) ||
       uiState.threatPreview
   );
   const shouldOpenFullPopover =
@@ -906,23 +973,14 @@ async function executeConfirmedMove(movingId, toX, toY) {
 
   const movedUnit = getUnitById(state, movingId);
   if (movedUnit && !movedUnit.acted) {
-    const postTargets = getAttackTargets(state, movedUnit.id, false);
-    const canBuild = getBuildableByVillager(state, movedUnit.id).length > 0;
-    const canRepair = Boolean(getRepairableBuildingForVillager(state, movedUnit.id));
-    const canUnload =
-      movedUnit.type === 'wagon' &&
-      movedUnit.cargo.length > 0 &&
-      getWagonDropTiles(state, movedUnit.id).length > 0;
-
-    if (postTargets.length > 0 || canBuild || canRepair || canUnload) {
-      // Post-move: auto-open popover if Villager can Build/Repair or Wagon can Unload without obscuring red enemy targets
-      selectTile(movedUnit.x, movedUnit.y, {
-        activateEntity: true,
-        openPopover: (canBuild || canRepair || canUnload) && postTargets.length === 0
-      });
-      return;
-    }
-    waitUnit(state, movedUnit.id);
+    // Consistent Post-Move Rule (DEC-032): Always prompt with the Action Card immediately after moving
+    // (even if Wait is the only available action); clicking anywhere off the card auto-commits Wait (✓).
+    selectTile(movedUnit.x, movedUnit.y, {
+      activateEntity: true,
+      openPopover: true,
+      preferredTab: 'unit'
+    });
+    return;
   }
   selectTile(toX, toY, { activateEntity: false, openPopover: false });
 }
@@ -981,6 +1039,17 @@ confirmAttackBtn?.addEventListener('click', async e => {
 
 cancelAttackBtn?.addEventListener('click', e => {
   e.stopPropagation();
+  const pa = uiState.pendingAttack;
+  const movedAttacker =
+    pa && !pa.isTower && state ? getUnitById(state, pa.attackerId) : null;
+  if (movedAttacker && movedAttacker.team === 1 && movedAttacker.moved && !movedAttacker.acted) {
+    uiState.pendingAttack = null;
+    uiState.popoverOpen = true;
+    uiState.popoverTab = 'unit';
+    syncMovePopupPosition();
+    refreshHud();
+    return;
+  }
   clearSelectionModes();
   refreshHud();
 });
@@ -997,9 +1066,10 @@ cancelMapSacrificeBtn?.addEventListener('click', e => {
   refreshHud();
 });
 
-// Quick Pill Controls ("Move First, Menu on Demand" + Enemy Threat Range Preview)
+// Quick Pill Controls ("Move First, Menu on Demand" + Standing / Enemy Range Previews)
 quickPillActionsBtn?.addEventListener('click', e => {
   e.stopPropagation();
+  uiState.standingRangePreview = null;
   uiState.popoverOpen = true;
   if (uiState.selectedUnitId) {
     uiState.popoverTab = 'unit';
@@ -1013,6 +1083,7 @@ quickPillActionsBtn?.addEventListener('click', e => {
 
 quickPillBldgBtn?.addEventListener('click', e => {
   e.stopPropagation();
+  uiState.standingRangePreview = null;
   uiState.popoverOpen = true;
   uiState.popoverTab = 'building';
   refreshHud();
@@ -1023,7 +1094,7 @@ quickPillWaitBtn?.addEventListener('click', e => {
   if (!state || !uiState.selectedUnitId) return;
   const u = getUnitById(state, uiState.selectedUnitId);
   if (!u || u.team !== 1 || u.acted) return;
-  if (waitUnit(state, u.id).ok) {
+  if (waitUnit(state, u.id)) {
     addLog(`${UNIT_TYPES[u.type].name} waited at [${u.x}, ${u.y}].`);
     selectTile(u.x, u.y, { activateEntity: false, openPopover: false });
   }
@@ -1031,6 +1102,7 @@ quickPillWaitBtn?.addEventListener('click', e => {
 
 quickPillCloseBtn?.addEventListener('click', e => {
   e.stopPropagation();
+  commitMovedUnitsToWait();
   clearSelectionModes();
   refreshHud();
 });
@@ -1044,6 +1116,7 @@ collapsePopoverToMapBtn?.addEventListener('click', e => {
 
 closePopoverBtn?.addEventListener('click', e => {
   e.stopPropagation();
+  commitMovedUnitsToWait();
   clearSelectionModes();
   refreshHud();
 });
@@ -1077,6 +1150,7 @@ async function handleBoardTap(clientX, clientY) {
 
   // 1. Continuous Wall Paint Mode
   if (uiState.wallBuildMode) {
+    commitMovedUnitsToWait();
     if (canPlaceWallAt(state, 1, x, y)) {
       const res = placeWall(state, 1, x, y);
       if (res.ok) {
@@ -1115,14 +1189,28 @@ async function handleBoardTap(clientX, clientY) {
     uiState.wagonDropTiles = [];
   }
 
-  // 3. 2nd-Tap Expand / 3rd-Tap Unselect on an already-selected unit, tower, or threat-previewed enemy
+  // 3. Re-tapping an already-selected unit, tower, or threat-previewed enemy:
+  //    - Unmoved owned unit: 1st Click = Blue Move Range -> 2nd Click = Red Standing Attack Range ONLY -> 3rd Click = Unselect
+  //    - Moved owned unit: clicking off / dismissing its post-move Action Card commits Wait (✓)
   if (uiState.selectedUnitId) {
     const selUnit = getUnitById(state, uiState.selectedUnitId);
     if (selUnit && selUnit.x === x && selUnit.y === y) {
       uiState.selectedTile = { x, y };
-      if (!uiState.popoverOpen) {
-        uiState.popoverOpen = true;
-        uiState.popoverTab = 'unit';
+      if (selUnit.moved) {
+        if (!uiState.popoverOpen) {
+          uiState.popoverOpen = true;
+          uiState.popoverTab = 'unit';
+        } else {
+          commitMovedUnitsToWait();
+          clearSelectionModes();
+        }
+      } else if (!uiState.standingRangePreview && !uiState.popoverOpen) {
+        const sr = getStandingAttackRange(state, selUnit.id, false);
+        if (sr) {
+          uiState.standingRangePreview = sr;
+        } else {
+          clearSelectionModes();
+        }
       } else {
         clearSelectionModes();
       }
@@ -1186,9 +1274,10 @@ async function handleBoardTap(clientX, clientY) {
     }
   }
 
-  // 5. Stage Move / Combine / Board Wagon Confirmation & auto-hide Popover when tapping a Reachable Square
+  // 5. Stage Move / Combine / Board Wagon Confirmation when tapping a Blue Reachable Square (only in 1st-Click Move view)
   if (
     uiState.selectedUnitId &&
+    !uiState.standingRangePreview &&
     uiState.reachable &&
     uiState.reachable.stoppable.has(`${x},${y}`)
   ) {
@@ -1235,21 +1324,23 @@ async function handleBoardTap(clientX, clientY) {
     }
   }
 
-  // 6. Tapping an already-open tile while its popover is open toggles the popover closed cleanly
+  // 6. Tapping an already-open tile while its popover is open toggles the popover closed (and commits Wait if unit moved)
   if (
     uiState.popoverOpen &&
     uiState.selectedTile.x === x &&
     uiState.selectedTile.y === y
   ) {
+    commitMovedUnitsToWait();
     clearSelectionModes();
     refreshHud();
     return;
   }
 
-  // 7. If a unit/tower/threat was active and player tapped empty ground outside its range, cleanly deselect without opening Stone Wall menu
+  // 7. Clicking off onto any other tile: commit Wait if a moved unit was active, and select the tapped tile
   const hadActiveSelection = Boolean(
-    uiState.selectedUnitId || uiState.selectedTowerId || uiState.threatPreview
+    uiState.selectedUnitId || uiState.selectedTowerId || uiState.threatPreview || uiState.standingRangePreview
   );
+  commitMovedUnitsToWait();
   const { visibleUnits } = computeVisibility(state, 1);
   const tappedUnit = getUnitAt(state, x, y);
   const visTappedUnit =
@@ -1655,8 +1746,21 @@ function renderUnitQuickPill(myTurn) {
           ? ` (${getTileCharges(state, activeUnit.x, activeUnit.y)}/${MAX_RESOURCE_CHARGES})`
           : '';
       let subText = '';
-      if (repairInfo) {
+      let subColor = '#86efac';
+      if (uiState.standingRangePreview) {
+        const sr = uiState.standingRangePreview;
+        const rText =
+          sr.minRange === sr.maxRange
+            ? `${sr.maxRange} (Adjacent Only)`
+            : `${sr.minRange}–${sr.maxRange}${sr.minRange > 1 ? ` · Blind: ${sr.minRange - 1}` : ''}`;
+        subText =
+          targetsCount > 0
+            ? `🎯 Range ${rText} · ${targetsCount} target${targetsCount > 1 ? 's' : ''}`
+            : `🎯 Attack Range ${rText} (Current Spot)`;
+        subColor = '#fca5a5';
+      } else if (repairInfo) {
         subText = `🔧 Repair ${BUILDING_TYPES[repairInfo.building.type].name} (${repairInfo.building.hp}/${repairInfo.maxHp} HP)`;
+        subColor = '#7dd3fc';
       } else if (activeUnit.type === 'villager' && act && act.mapBadge === '🪙') {
         subText = `⛏️ +1 Coin/turn${chargeSuffix}`;
       } else if (activeUnit.type === 'villager' && act && state.grid[activeUnit.y][activeUnit.x] === 'forest') {
@@ -1669,15 +1773,18 @@ function renderUnitQuickPill(myTurn) {
         subText = `🥩 +1 Meat/turn${chargeSuffix}`;
       } else if (targetsCount > 0) {
         subText = `⚔️ ${targetsCount} target${targetsCount > 1 ? 's' : ''} in range`;
+        subColor = '#fca5a5';
       } else if (activeUnit.type === 'wagon' && activeUnit.cargo.length > 0) {
         subText = `🐴 Carrying ${activeUnit.cargo.length}/2`;
       } else if (activeUnit.moved) {
         subText = 'Moved · Choose action';
+      } else if (uDef.maxRange > 0 && uDef.power > 0) {
+        subText = `Move ${uDef.move} · Tap unit again for Attack Range`;
       } else {
         subText = `Move ${uDef.move} · Tap cyan tile`;
       }
       quickPillSubEl.textContent = subText;
-      quickPillSubEl.style.color = targetsCount > 0 ? '#fca5a5' : repairInfo ? '#7dd3fc' : '#86efac';
+      quickPillSubEl.style.color = subColor;
     }
 
     if (quickPillWaitBtn) {
@@ -1710,7 +1817,7 @@ function renderUnitQuickPill(myTurn) {
     return;
   }
 
-  if (activeTower && activeTower.team === 1 && uiState.attackTargets.length > 0) {
+  if (activeTower && activeTower.team === 1 && (uiState.attackTargets.length > 0 || uiState.standingRangePreview)) {
     const fObj = FACTIONS[activeTower.faction];
     const bDef = BUILDING_TYPES.tower;
     const targetsCount = uiState.attackTargets.length;
@@ -1722,7 +1829,10 @@ function renderUnitQuickPill(myTurn) {
       quickPillTitleEl.textContent = `${bDef.name} · ${activeTower.hp} HP`;
     }
     if (quickPillSubEl) {
-      quickPillSubEl.textContent = `🎯 ${targetsCount} target${targetsCount > 1 ? 's' : ''} — Tap red tile`;
+      quickPillSubEl.textContent =
+        targetsCount > 0
+          ? `🎯 ${targetsCount} target${targetsCount > 1 ? 's' : ''} — Tap red tile`
+          : `🎯 Attack Range ${bDef.minRange}–${bDef.maxRange} · No enemies in range`;
       quickPillSubEl.style.color = '#fca5a5';
     }
     if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
@@ -2005,6 +2115,54 @@ function renderTilePopover(myTurn) {
 
     const actionBlocks = [];
     if (myTurn && !mustSac && visUnit.team === 1 && !visUnit.acted && !uDef.automated) {
+      // Direct Attack options right at the top of the Action Card whenever enemy targets are in range
+      if (uiState.attackTargets && uiState.attackTargets.length > 0) {
+        const atkBtns = [];
+        for (const tgt of uiState.attackTargets) {
+          const fc = previewCombat(state, visUnit.id, tgt.x, tgt.y, false);
+          if (!fc) continue;
+          const defUnit = !fc.isBuilding ? getUnitById(state, fc.defenderId) : null;
+          const defBldg = fc.isBuilding ? getBuildingById(state, fc.defenderId) : null;
+          const defFac = FACTIONS[fc.defenderFaction];
+          const defName = fc.isBuilding
+            ? BUILDING_TYPES[fc.defenderType]?.name || 'Structure'
+            : UNIT_TYPES[fc.defenderType]?.name || 'Unit';
+          const defHp = defUnit
+            ? `${defUnit.hp}/${UNIT_TYPES[defUnit.type]?.hp || 10}`
+            : defBldg
+            ? `${defBldg.hp}/${BUILDING_TYPES[defBldg.type]?.hp || 10}`
+            : `${fc.defenderStartHp}`;
+          const defSprite = fc.isBuilding
+            ? fc.defenderType === 'wall'
+              ? `building_wall_straight.png?v=${BUILD_ASSET_VERSION}`
+              : fc.defenderType === 'gate'
+              ? `building_wall_gate_closed.png?v=${BUILD_ASSET_VERSION}`
+              : fc.defenderType === 'house'
+              ? `building_${defFac.spritePrefix}_house_${defBldg?.variant === 2 ? 2 : 1}.png`
+              : `building_${defFac.spritePrefix}_${fc.defenderType}.png`
+            : getUnitSpriteFilename(defFac.id, fc.defenderType);
+          const dmgTag = fc.defenderDestroyed
+            ? `-${fc.damage} HP · KO!`
+            : fc.counterDamage > 0
+            ? `-${fc.damage} / Cntr -${fc.counterDamage}`
+            : `-${fc.damage} HP`;
+          atkBtns.push(`
+            <button type="button" class="action-item-btn" data-card-attack="${tgt.x},${tgt.y}" style="border-color:rgba(248,113,113,0.55);background:rgba(127,29,29,0.34);">
+              <span class="action-item-left">
+                <img src="./assets/sprites/${defSprite}" alt="${escapeHtml(defName)}" />
+                <span>
+                  <strong style="display:block;font-size:0.8rem;color:#fecaca;">⚔️ Attack ${escapeHtml(defName)}</strong>
+                  <span style="font-size:0.7rem;color:#fca5a5;">Enemy (${defHp} HP)</span>
+                </span>
+              </span>
+              <span class="cost-tag" style="color:#fef08a;border-color:rgba(248,113,113,0.52);background:rgba(153,27,27,0.68);">${dmgTag}</span>
+            </button>`);
+        }
+        if (atkBtns.length > 0) {
+          actionBlocks.push(atkBtns.join(''));
+        }
+      }
+
       // 1-Turn Civilian Repair option when standing on a damaged owned building
       const repairInfo = getRepairableBuildingForVillager(state, visUnit.id);
       if (repairInfo) {
@@ -2346,6 +2504,14 @@ function renderTilePopover(myTurn) {
   popoverScrollBodyEl.scrollTop = prevScrollTop;
 
   // Bind Popover Action Listeners
+  popoverScrollBodyEl.querySelectorAll('[data-card-attack]').forEach(btn => {
+    btn.addEventListener('click', async () => {
+      if (!visUnit || visUnit.team !== 1 || visUnit.acted) return;
+      const [tx, ty] = btn.dataset.cardAttack.split(',').map(Number);
+      await executeConfirmedAttack(visUnit.id, tx, ty, false);
+    });
+  });
+
   document.getElementById('repairBldgBtn')?.addEventListener('click', () => {
     const repairer = unit && unit.team === 1 && unit.type === 'villager' ? unit : null;
     if (!repairer) return;
@@ -2777,8 +2943,13 @@ const nextUnitCursors = { civilian: 0, military: 0 };
 
 function focusNextUnitByCategory(category) {
   if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
+  commitMovedUnitsToWait();
   const avail = getAvailablePlayerUnits(category);
-  if (avail.length === 0) return;
+  if (avail.length === 0) {
+    clearSelectionModes();
+    refreshHud();
+    return;
+  }
 
   closeMenuDrawer();
   uiState.wallBuildMode = false;
@@ -3108,6 +3279,7 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   closeMenuDrawer();
   uiState.wallBuildMode = false;
   uiState.wallValidTiles = null;
+  commitMovedUnitsToWait();
   clearSelectionModes();
 
   // Advance to AI Turn (Team 2)

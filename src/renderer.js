@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227h';
+} from './constants.js?v=20261227l';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227h';
+} from './engine.js?v=20261227l';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -766,7 +766,7 @@ export class BattlefieldRenderer {
         ctx.lineWidth = 2.5;
         ctx.strokeRect(t.x * T + 3, t.y * T + 3, T - 6, T - 6);
       }
-    } else if (uiState.reachable && uiState.reachable.stoppable) {
+    } else if (!uiState.standingRangePreview && uiState.reachable && uiState.reachable.stoppable) {
       for (const key of uiState.reachable.stoppable) {
         const [rx, ry] = key.split(',').map(Number);
         if (rx < minTileX || rx > maxTileX || ry < minTileY || ry > maxTileY) continue;
@@ -935,6 +935,7 @@ export class BattlefieldRenderer {
     if (uiState.pendingMove && uiState.pendingMove.path && uiState.pendingMove.path.length >= 2) {
       this.drawPathArrow(ctx, uiState.pendingMove.path);
     } else if (
+      !uiState.standingRangePreview &&
       uiState.reachable &&
       uiState.reachable.stoppable &&
       uiState.hoverTile &&
@@ -1120,8 +1121,39 @@ export class BattlefieldRenderer {
       }
     }
 
-    // LAYER 7.5: Enemy Threat Range Preview (Amber Move Reach + Crimson Strike Zone + Ranged Dead-Zone)
-    if (uiState.threatPreview) {
+    // LAYER 7.5: 2nd-Click Standing Attack Range (Current Position Only) OR Enemy Threat Range Preview
+    if (uiState.standingRangePreview) {
+      const sr = uiState.standingRangePreview;
+      const targetKeySet = new Set(
+        (uiState.attackTargets || []).map(t => `${t.x},${t.y}`)
+      );
+
+      if (sr.blindSpotTiles && sr.blindSpotTiles.size > 0) {
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        for (const key of sr.blindSpotTiles) {
+          const [dx, dy] = key.split(',').map(Number);
+          if (dx < minTileX || dx > maxTileX || dy < minTileY || dy > maxTileY) continue;
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.92)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(dx * T + 5, dy * T + 5, T - 10, T - 10);
+        }
+        ctx.restore();
+      }
+
+      if (sr.rangeTiles && sr.rangeTiles.size > 0) {
+        for (const key of sr.rangeTiles) {
+          const [ax, ay] = key.split(',').map(Number);
+          if (ax < minTileX || ax > maxTileX || ay < minTileY || ay > maxTileY) continue;
+          const hasLiveTarget = targetKeySet.has(key);
+          ctx.fillStyle = hasLiveTarget ? 'rgba(239, 68, 68, 0.42)' : 'rgba(239, 68, 68, 0.30)';
+          ctx.fillRect(ax * T + 2, ay * T + 2, T - 4, T - 4);
+          ctx.strokeStyle = hasLiveTarget ? '#fde047' : 'rgba(252, 165, 165, 0.92)';
+          ctx.lineWidth = hasLiveTarget ? 2.8 : 2.1;
+          ctx.strokeRect(ax * T + 3, ay * T + 3, T - 6, T - 6);
+        }
+      }
+    } else if (uiState.threatPreview) {
       const tp = uiState.threatPreview;
 
       if (tp.moveTiles && tp.moveTiles.size > 0) {
@@ -1175,7 +1207,7 @@ export class BattlefieldRenderer {
         ctx.lineTo(sx + dx, sy + dy);
         ctx.lineTo(sx + dx + ix * 12, sy + dy);
         ctx.stroke();
-        ctx.strokeStyle = uiState.threatPreview ? '#f87171' : '#fde047';
+        ctx.strokeStyle = uiState.threatPreview || uiState.standingRangePreview ? '#f87171' : '#fde047';
         ctx.lineWidth = 2.2;
         ctx.stroke();
       }

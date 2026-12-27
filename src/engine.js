@@ -716,6 +716,77 @@ export function getReachableTiles(state, unitId) {
 }
 
 /**
+ * Standing Attack Range Preview (DEC-032):
+ * Computes the exact tiles an entity can attack FROM ITS CURRENT POSITION ONLY (`rangeTiles`),
+ * plus any minimum-range blind-spot tiles (`blindSpotTiles` on Archers [2-3] & Catapults [2-4]),
+ * never expanding hypothetically across post-move squares. Returns null for 0-attack transports (Wagon/Donkey).
+ */
+export function getStandingAttackRange(state, entityId, isTower = false) {
+  if (!state) return null;
+  let cx = 0;
+  let cy = 0;
+  let minRange = 0;
+  let maxRange = 0;
+  let power = 0;
+  let isRanged = false;
+  let unitType = null;
+
+  if (isTower) {
+    const tower = getBuildingById(state, entityId);
+    if (!tower || tower.type !== 'tower' || tower.underConstruction) return null;
+    const bDef = BUILDING_TYPES.tower;
+    cx = tower.x;
+    cy = tower.y;
+    minRange = bDef.minRange || 1;
+    maxRange = bDef.maxRange || 0;
+    power = bDef.power || 0;
+    isRanged = true;
+    unitType = 'tower';
+  } else {
+    const unit = getUnitById(state, entityId);
+    if (!unit) return null;
+    const uDef = UNIT_TYPES[unit.type];
+    if (!uDef) return null;
+    cx = unit.x;
+    cy = unit.y;
+    minRange = uDef.minRange || 0;
+    maxRange = uDef.maxRange || 0;
+    power = uDef.power || 0;
+    isRanged = Boolean(uDef.ranged);
+    unitType = unit.type;
+  }
+
+  if (power <= 0 || maxRange <= 0) return null;
+
+  const rangeTiles = new Set();
+  const blindSpotTiles = new Set();
+  for (let y = 0; y < state.size; y++) {
+    for (let x = 0; x < state.size; x++) {
+      const d = Math.abs(x - cx) + Math.abs(y - cy);
+      if (d === 0) continue;
+      if (d >= minRange && d <= maxRange) {
+        rangeTiles.add(`${x},${y}`);
+      } else if (minRange > 1 && d < minRange) {
+        blindSpotTiles.add(`${x},${y}`);
+      }
+    }
+  }
+
+  return {
+    entityId,
+    isTower: Boolean(isTower),
+    unitType,
+    x: cx,
+    y: cy,
+    isRanged,
+    minRange,
+    maxRange,
+    rangeTiles,
+    blindSpotTiles
+  };
+}
+
+/**
  * Enemy Threat Range Preview (REQ-017, DEC-024, CRIT-019):
  * Projects an enemy unit's or enemy Guard Tower's full next-turn movement reach (`moveTiles`) and
  * attack strike envelope (`attackTiles`), preserving Move-or-Fire minimum-range dead-zones (`deadZoneTiles`)

@@ -39,6 +39,8 @@ import {
   canEndTurn,
   sacrificeUnit,
   restartGameState,
+  waitUnit,
+  getStandingAttackRange,
   getEnemyThreatRange,
   computeTeamArmyValue,
   getRequiredTownsForDonkey,
@@ -1879,4 +1881,71 @@ test('DEC-028: Resource Exhaustion (10 harvests), Toggle OFF mode, 1-to-1 Baby R
   assert.equal(restored.resourceExhaustion, true);
   assert.equal(restored.grid[3][3], 'forest_baby');
   assert.equal(getBabyTurnsLeft(restored, 3, 3), 3);
+});
+
+test('DEC-032: getStandingAttackRange shows current-position range ONLY (Catapult 2-4, Archer 2-3, Infantry 1 adjacent, Wagon null) & post-move Wait commit', () => {
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 901 });
+  s.units = [
+    { id: 901, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'catapult', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 902, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 903, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 904, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'wagon', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 905, x: 4, y: 4, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  ];
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) s.grid[y][x] = 'prairie';
+  }
+
+  // 1. Catapult at (8,8): Range 2..4 diamond from current position ONLY (8+12+16 = 36 tiles), 4 blind-spot tiles at dist 1
+  const catRange = getStandingAttackRange(s, 901, false);
+  assert.ok(catRange);
+  assert.equal(catRange.minRange, 2);
+  assert.equal(catRange.maxRange, 4);
+  assert.equal(catRange.rangeTiles.size, 36);
+  assert.equal(catRange.blindSpotTiles.size, 4);
+  assert.equal(catRange.blindSpotTiles.has('8,7'), true);
+  assert.equal(catRange.rangeTiles.has('8,7'), false);
+  assert.equal(catRange.rangeTiles.has('8,4'), true); // dist 4
+  assert.equal(catRange.rangeTiles.has('8,3'), false); // dist 5 (no post-move hypothetical tiles!)
+
+  // 2. Archer at (8,8): Range 2..3 diamond from current position ONLY (8+12 = 20 tiles), 4 blind-spot tiles at dist 1
+  const archRange = getStandingAttackRange(s, 902, false);
+  assert.ok(archRange);
+  assert.equal(archRange.minRange, 2);
+  assert.equal(archRange.maxRange, 3);
+  assert.equal(archRange.rangeTiles.size, 20);
+  assert.equal(archRange.blindSpotTiles.size, 4);
+  assert.equal(archRange.rangeTiles.has('8,5'), true); // dist 3
+  assert.equal(archRange.rangeTiles.has('8,4'), false); // dist 4
+
+  // 3. Infantry (Spearman) at (8,8): STRICTLY the 4 orthogonally adjacent tiles (Range 1) — zero hypothetical post-move squares!
+  const infRange = getStandingAttackRange(s, 903, false);
+  assert.ok(infRange);
+  assert.equal(infRange.minRange, 1);
+  assert.equal(infRange.maxRange, 1);
+  assert.equal(infRange.rangeTiles.size, 4);
+  assert.equal(infRange.blindSpotTiles.size, 0);
+  assert.deepEqual(
+    [...infRange.rangeTiles].sort(),
+    ['7,8', '8,7', '8,9', '9,8'].sort()
+  );
+
+  // 4. 0-Attack Transport (Wagon) returns null
+  assert.equal(getStandingAttackRange(s, 904, false), null);
+
+  // 5. Guard Tower at (6,6): Range 1..3 (4+8+12 = 24 tiles), 0 blind-spot tiles
+  s.buildings.push({ id: 990, x: 6, y: 6, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, acted: false });
+  const towRange = getStandingAttackRange(s, 990, true);
+  assert.ok(towRange);
+  assert.equal(towRange.rangeTiles.size, 24);
+  assert.equal(towRange.blindSpotTiles.size, 0);
+
+  // 6. Post-move Wait commit lifecycle: moving sets moved=true, acted=false; committing Wait sets acted=true
+  const mv = moveUnit(s, 905, 5, 4);
+  assert.equal(mv.ok, true);
+  const v = s.units.find(u => u.id === 905);
+  assert.equal(v.moved, true);
+  assert.equal(v.acted, false);
+  assert.equal(waitUnit(s, 905), true);
+  assert.equal(v.acted, true);
 });
