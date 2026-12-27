@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227f';
+} from './constants.js?v=20261227g';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227f';
+} from './engine.js?v=20261227g';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -96,6 +96,7 @@ export class BattlefieldRenderer {
     manifest.wall_gate_open = 'building_wall_gate_open.png';
     manifest.wall_gate_v_closed = 'building_wall_gate_v_closed.png';
     manifest.wall_gate_v_open = 'building_wall_gate_v_open.png';
+    manifest.npc_trading_donkey = 'npc_trading_donkey.png';
 
     const bTypes = ['hq', 'town', 'barracks', 'stables', 'workshop', 'tower'];
     const uTypes = ['villager', 'spearman', 'archer', 'knight', 'scout', 'cavalry', 'wagon', 'catapult', 'ram'];
@@ -111,6 +112,7 @@ export class BattlefieldRenderer {
       for (const ut of uTypes) {
         manifest[`unit_${f.id}_${ut}`] = `unit_${p}_${ut}.png`;
       }
+      manifest[`unit_${f.id}_donkey`] = 'npc_trading_donkey.png';
     }
 
     manifest.icon_meat = 'icon_resource_meat.png';
@@ -153,7 +155,7 @@ export class BattlefieldRenderer {
             }
           };
           const bust = attempt > 0 ? `&retry=${attempt}` : '';
-          img.src = `${basePath}/${file}?v=20261227f${bust}`;
+          img.src = `${basePath}/${file}?v=20261227g${bust}`;
         };
         tryLoad();
       });
@@ -828,7 +830,8 @@ export class BattlefieldRenderer {
       const uKey = `unit_${u.faction}_${u.type}`;
       const rawImg = this.images[uKey];
       const fac = FACTIONS[u.faction];
-      const isExhausted = u.team === 1 && state.activeTeam === 1 && u.acted && !tf;
+      const isAutomated = Boolean(UNIT_TYPES[u.type]?.automated);
+      const isExhausted = !isAutomated && u.team === 1 && state.activeTeam === 1 && u.acted && !tf;
       const drawImg = isExhausted ? this.getGrayscaleSprite(uKey, rawImg) : rawImg;
 
       ctx.save();
@@ -890,7 +893,7 @@ export class BattlefieldRenderer {
         ctx.textBaseline = 'middle';
         ctx.fillText('✓', bx + 11, by + 11);
       } else {
-        ctx.fillStyle = u.team === 1 ? '#22c55e' : '#ef4444';
+        ctx.fillStyle = u.team === 1 ? (isAutomated ? '#eab308' : '#22c55e') : '#ef4444';
         ctx.strokeStyle = u.team === 1 ? '#ffffff' : '#0f172a';
         ctx.lineWidth = 2;
         ctx.beginPath();
@@ -899,8 +902,8 @@ export class BattlefieldRenderer {
         ctx.stroke();
       }
 
-      // Bottom-left Live Activity Mini-Badge for working Villagers (🪙 / 🪵 / 🥩 / 🔨 / 🔧)
-      if (!tf && u.type === 'villager' && !u.isBuilding) {
+      // Bottom-left Live Activity Mini-Badge for working Villagers & Trade Donkeys (🪙 / 🪵 / 🥩 / 🔨 / 🔧 / 💰)
+      if (!tf && (u.type === 'villager' || u.type === 'donkey') && !u.isBuilding) {
         const act = describeUnitActivity(state, u);
         if (act && act.mapBadge) {
           ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
@@ -931,9 +934,10 @@ export class BattlefieldRenderer {
         ctx.fillText(`${u.cargo.length}/2`, bx + T - 12.5, by + 10.5);
       }
 
-      // Corner HP Number Badge (1-9)
+      // Corner HP Number Badge when damaged below max HP
       const dispHp = tf && tf.overrideHp !== undefined ? tf.overrideHp : u.hp;
-      if (dispHp > 0 && dispHp < 10) {
+      const unitMaxHp = u.maxHp || UNIT_TYPES[u.type]?.hp || 10;
+      if (dispHp > 0 && dispHp < unitMaxHp) {
         ctx.fillStyle = '#0f172a';
         drawRoundedBox(ctx, bx + T - 19, by + T - 18, 16, 15, 3);
         ctx.fill();

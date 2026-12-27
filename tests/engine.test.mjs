@@ -33,6 +33,7 @@ import {
   deserializeGameState,
   getBuildableByVillager,
   getPopulationCap,
+  countTeamPopulation,
   getPopulationStatus,
   isMandatorySacrificeActive,
   canEndTurn,
@@ -40,9 +41,13 @@ import {
   restartGameState,
   getEnemyThreatRange,
   computeTeamArmyValue,
+  getRequiredTownsForDonkey,
+  computeDonkeyRouteReward,
+  getDonkeySpawnStatus,
+  startDonkeySpawn,
   endTurn
 } from '../src/engine.js';
-import { BUILDING_TYPES } from '../src/constants.js';
+import { BUILDING_TYPES, UNIT_TYPES } from '../src/constants.js';
 import { runAiTurn } from '../src/ai.js';
 
 test('CRIT-003 & CRIT-008: Starting state, 16x16 grid, orthogonal movement & Siege restrictions', () => {
@@ -1015,9 +1020,9 @@ test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish/Veteran/Emperor) & Plays
   }
 });
 
-test('Terrain Diversity: Shuffled-bag map gen guarantees all 3 Prairie, Forest & Water variants locally with anti-clumping', async () => {
+test('Terrain Diversity: Shuffled-bag map gen guarantees all 5 Prairie & all 3 Forest/Water variants locally with anti-clumping', async () => {
   const { TERRAIN_TYPES, getTerrainSpriteFilename } = await import('../src/constants.js');
-  assert.equal(TERRAIN_TYPES.prairie.sprites.length, 3);
+  assert.equal(TERRAIN_TYPES.prairie.sprites.length, 5);
   assert.equal(TERRAIN_TYPES.forest.sprites.length, 3);
   assert.equal(TERRAIN_TYPES.water.sprites.length, 3);
 
@@ -1052,7 +1057,7 @@ test('Terrain Diversity: Shuffled-bag map gen guarantees all 3 Prairie, Forest &
       }
     }
 
-    assert.equal(seenAll.prairie.size, 3, `Seed ${seed}: All 3 Prairie variants must appear`);
+    assert.equal(seenAll.prairie.size, 5, `Seed ${seed}: All 5 Prairie variants must appear`);
     assert.equal(seenAll.forest.size, 3, `Seed ${seed}: All 3 Forest variants must appear`);
     assert.equal(seenAll.water.size, 3, `Seed ${seed}: All 3 Water variants must appear`);
 
@@ -1204,8 +1209,8 @@ test('1-Turn Civilian Building Repair: damage-scaled Wood/Coin cost strictly <= 
   const s = createGameState({ playerFaction: 'greeks', aiFaction: 'vikings', mapSize: 'small', seed: 92 });
   s.players[1].resources = { meat: 20, wood: 30, coin: 30 };
 
-  // 1. Verify repair cost monotonic scaling & strict <= rebuild cost cap across all traversable building types & HP values
-  for (const type of ['house', 'town', 'barracks', 'stables', 'workshop', 'tower', 'gate', 'hq']) {
+  // 1. Verify repair cost monotonic scaling & strict <= rebuild cost cap across all repairable building types & HP values
+  for (const type of ['house', 'town', 'barracks', 'stables', 'workshop', 'tower', 'hq']) {
     const bDef = BUILDING_TYPES[type];
     const maxRef = bDef.repairMaxCost || bDef.cost;
     let prevTotal = 0;
@@ -1220,6 +1225,9 @@ test('1-Turn Civilian Building Repair: damage-scaled Wood/Coin cost strictly <= 
       prevTotal = total;
     }
   }
+  // Both Stone Walls and Wall Gates are unrepairable
+  assert.equal(getBuildingRepairCost(s, 1, { type: 'wall', hp: 5, maxHp: 10 }), null);
+  assert.equal(getBuildingRepairCost(s, 1, { type: 'gate', hp: 5, maxHp: 10 }), null);
 
   // Also verify under Greek Athena's Patronage (50%-off rounded up): repair cost never exceeds discounted rebuild cost
   activateCommanderPower(s, 1);
@@ -1311,4 +1319,191 @@ test('Advance Wars Fixed Team Unit Facing: Team 1 always faces right (+1) and Te
   const loaded = deserializeGameState(snap);
   assert.equal(loaded.units[0].facing, 1);
   assert.equal(loaded.units[1].facing, -1);
+});
+
+test('DEC-027: Wall 1W+2C cost & unrepairable Gates/Walls, Guard Tower +1 Pop usage, and Kingdom Trade Donkey economy & plunder', () => {
+  // 1. Stone Wall cost is { wood: 1, coin: 2 }, and both Stone Walls & Wall Gates are unrepairable
+  assert.deepEqual(BUILDING_TYPES.wall.cost, { wood: 1, coin: 2 });
+  assert.equal(BUILDING_TYPES.wall.unrepairable, true);
+  assert.equal(BUILDING_TYPES.gate.unrepairable, true);
+
+  const sw = createGameState({ fogOfWar: false, mapSize: 'small', seed: 404 });
+  sw.players[1].resources = { meat: 10, wood: 10, coin: 1 };
+  sw.grid[6][6] = 'prairie';
+  assert.equal(placeWall(sw, 1, 6, 6).ok, false); // Needs 2 Coin!
+  sw.players[1].resources.coin = 2;
+  assert.equal(placeWall(sw, 1, 6, 6).ok, true);
+  assert.equal(sw.players[1].resources.wood, 9);
+  assert.equal(sw.players[1].resources.coin, 0);
+
+  // Convert Wall to Gate, damage it to 4/10 HP, place Villager on Gate -> repair must be blocked!
+  sw.players[1].resources = { meat: 10, wood: 10, coin: 10 };
+  assert.equal(convertWallToGate(sw, 1, 6, 6).ok, true);
+  const gate = getBuildingAt(sw, 6, 6);
+  gate.hp = 4;
+  const vOnGate = sw.units.find(u => u.team === 1 && u.type === 'villager');
+  vOnGate.x = 6;
+  vOnGate.y = 6;
+  vOnGate.moved = false;
+  vOnGate.acted = false;
+  assert.equal(getRepairableBuildingForVillager(sw, vOnGate.id), null);
+  assert.equal(startVillagerRepair(sw, vOnGate.id).ok, false);
+
+  // 2. Guard Tower counts +1 against Population Cap, blocks building at cap, and demolishing relieves over-cap sacrifice
+  const st = createGameState({ fogOfWar: false, mapSize: 'small', seed: 405 });
+  st.players[1].resources = { meat: 30, wood: 30, coin: 30 };
+  for (let y = 4; y <= 10; y++) {
+    for (let x = 4; x <= 10; x++) st.grid[y][x] = 'prairie';
+  }
+  const [tv1, tv2] = st.units.filter(u => u.team === 1 && u.type === 'villager');
+  tv1.x = 5; tv1.y = 5;
+  tv2.x = 6; tv2.y = 5;
+  // Starting pop is 2/5. Build 1 Guard Tower -> pop immediately counts as 3/5!
+  assert.equal(startVillagerBuild(st, tv1.id, 'tower').ok, true);
+  assert.equal(countTeamPopulation(st, 1), 3);
+  assert.equal(getPopulationStatus(st, 1).current, 3);
+
+  // Add 2 Spearmen -> 5/5 at cap; tv2 cannot build another Guard Tower at 5/5, though it CAN build a House!
+  st.units.push(
+    { id: 1401, x: 7, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 1402, x: 8, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  );
+  assert.equal(getPopulationStatus(st, 1).atCap, true);
+  assert.equal(startVillagerBuild(st, tv2.id, 'tower').ok, false);
+  assert.equal(startVillagerBuild(st, tv2.id, 'house').ok, true);
+
+  // If mandatory sacrifice is active (e.g. 6/5 after losing a House), demolishing an owned Guard Tower relieves -1 Pop and clears mustSacrifice!
+  st.buildings = st.buildings.filter(b => !(b.team === 1 && b.type === 'house'));
+  st.units.push({ id: 1403, x: 9, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] });
+  st.players[1].mustSacrifice = true;
+  assert.equal(isMandatorySacrificeActive(st, 1), true);
+  assert.equal(demolishBuilding(st, 1, 5, 5).ok, true); // Demolish Guard Tower at (5,5) -> 5/5!
+  assert.equal(isMandatorySacrificeActive(st, 1), false);
+
+  // 3. Kingdom Trade Donkey: N scaling across map sizes, M distance reward, 2-day HQ spawn, 1 Pop, automated delivery & enemy plunder!
+  const sSmallMed = createGameState({ mapSize: 'small', mapDensity: 'medium', seed: 10 });
+  const sMedMed = createGameState({ mapSize: 'medium', mapDensity: 'medium', seed: 10 });
+  const sLargeMed = createGameState({ mapSize: 'large', mapDensity: 'medium', seed: 10 });
+  assert.equal(getRequiredTownsForDonkey(sSmallMed), 2); // 6 towns -> N = 2 (33.3%)
+  assert.equal(getRequiredTownsForDonkey(sMedMed), 3);   // 8 towns -> N = 3 (37.5%)
+  assert.equal(getRequiredTownsForDonkey(sLargeMed), 4); // 12 towns -> N = 4 (33.3%)
+  assert.equal(computeDonkeyRouteReward(3), 2);          // min 2 Coin
+  assert.equal(computeDonkeyRouteReward(8), 4);          // 8 * 0.5 = 4 Coin
+  assert.equal(computeDonkeyRouteReward(15), 8);         // round(7.5) = 8 Coin
+
+  // Controlled Small map corridor test for Donkey 2-day spawn, route payout +M, and ambush plunder +M
+  const sd = createGameState({ playerFaction: 'egyptians', aiFaction: 'vikings', fogOfWar: false, mapSize: 'small', mapDensity: 'medium', seed: 500 });
+  for (let y = 0; y < sd.size; y++) {
+    for (let x = 0; x < sd.size; x++) sd.grid[y][x] = 'prairie';
+  }
+  // Place 6 town_sites so requiredTowns = 2
+  for (const [tx, ty] of [[8, 13], [10, 13], [4, 9], [11, 6], [5, 2], [7, 2]]) {
+    sd.grid[ty][tx] = 'town_site';
+  }
+  sd.players[1].resources = { meat: 20, wood: 20, coin: 20 };
+  const p1Hq = sd.buildings.find(b => b.team === 1 && b.type === 'hq'); // (2, 13)
+  // Move starting villagers clear of HQ corridor
+  const p1Vils = sd.units.filter(u => u.team === 1);
+  p1Vils[0].x = 1; p1Vils[0].y = 14;
+  p1Vils[1].x = 1; p1Vils[1].y = 15;
+  // Park AI villagers inertly in corner for deterministic simulation
+  const aiVils = sd.units.filter(u => u.team === 2);
+  aiVils[0].x = 14; aiVils[0].y = 1;
+  aiVils[1].x = 15; aiVils[1].y = 1;
+
+  // With 1 Town held (< N=2), Donkey cannot be spawned!
+  sd.buildings.push({
+    id: 1501,
+    x: 8,
+    y: 13, // Manhattan distance 6 from HQ (2, 13) -> M = round(6 * 0.5) = 3 Coin!
+    team: 1,
+    faction: 'egyptians',
+    type: 'town',
+    hp: 15,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0
+  });
+  assert.equal(getDonkeySpawnStatus(sd, 1).meetsTownReq, false);
+  assert.equal(startDonkeySpawn(sd, 1).ok, false);
+
+  // Add 2nd completed Town at (10, 13) (distance 8 -> M = 4 Coin) -> now holding 2/2 required Towns!
+  sd.buildings.push({
+    id: 1502,
+    x: 10,
+    y: 13,
+    team: 1,
+    faction: 'egyptians',
+    type: 'town',
+    hp: 15,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0
+  });
+  assert.equal(getDonkeySpawnStatus(sd, 1).canSpawn, true);
+  const popBefore = countTeamPopulation(sd, 1);
+  const spDonkey = startDonkeySpawn(sd, 1);
+  assert.equal(spDonkey.ok, true);
+  assert.equal(spDonkey.turnsLeft, 2);
+  // Counts +1 toward population while incubating & enforces max-1 Donkey rule
+  assert.equal(countTeamPopulation(sd, 1), popBefore + 1);
+  p1Hq.acted = false;
+  assert.equal(startDonkeySpawn(sd, 1).ok, false);
+
+  // End Day 1 -> Day 2 morning: donkeyTurnsLeft ticks from 2 -> 1 (still incubating)
+  endTurn(sd);
+  endTurn(sd);
+  assert.equal(p1Hq.spawningDonkey, true);
+  assert.equal(p1Hq.donkeyTurnsLeft, 1);
+  assert.equal(sd.units.some(u => u.team === 1 && u.type === 'donkey'), false);
+
+  // End Day 2 -> Day 3 morning: Donkey finishes 2-day spawn, has 5 HP / 0 Armor / 0 Power, and immediately walks 4 tiles toward its target Town!
+  endTurn(sd);
+  endTurn(sd);
+  assert.equal(p1Hq.spawningDonkey, false);
+  const donkey = sd.units.find(u => u.team === 1 && u.type === 'donkey');
+  assert.ok(donkey);
+  assert.equal(donkey.hp, 5);
+  assert.equal(UNIT_TYPES.donkey.armor, 0);
+  assert.equal(UNIT_TYPES.donkey.power, 0);
+  assert.equal(donkey.x, p1Hq.x + 4); // Walked 4 tiles along shortest path from (2,13) to (6,13)
+  assert.equal(donkey.y, p1Hq.y);
+  const firstLegReward = donkey.routeReward;
+  assert.ok(firstLegReward >= 3);
+
+  // End Day 3 -> Day 4 morning: Donkey completes the remaining tiles to its destination Town (distance 6 or 8 <= 8 total), awarding +M Coin and picking a new route!
+  const coinBeforeDelivery = sd.players[1].resources.coin;
+  endTurn(sd);
+  endTurn(sd);
+  assert.equal(sd.players[1].resources.coin, coinBeforeDelivery + firstLegReward);
+  assert.ok(sd.turnEvents.some(ev => ev.type === 'donkey_deliver' && ev.amount === firstLegReward));
+  assert.ok(donkey.routeReward >= 2); // Immediately assigned next leg!
+
+  // Ambush Plunder: Enemy Cavalry attacks and destroys the 5-HP Donkey -> 0 counterattack & Enemy plunders exact routeReward M!
+  const plunderM = donkey.routeReward;
+  const aiCoinBefore = sd.players[2].resources.coin;
+  sd.units.push({
+    id: 1599,
+    x: donkey.x,
+    y: donkey.y - 1,
+    team: 2,
+    faction: 'vikings',
+    type: 'cavalry',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    facing: -1,
+    cargo: []
+  });
+  endTurn(sd); // Switch to AI turn (Team 2)
+  const ambush = executeCombat(sd, 1599, donkey.x, donkey.y, false);
+  assert.equal(ambush.ok, true);
+  assert.equal(ambush.combatResult.counterDamage, 0);
+  assert.equal(ambush.combatResult.defenderDestroyed, true);
+  assert.equal(ambush.combatResult.lootedCoins, plunderM);
+  assert.equal(sd.players[2].resources.coin, aiCoinBefore + plunderM);
+  assert.equal(sd.units.some(u => u.id === donkey.id), false);
 });

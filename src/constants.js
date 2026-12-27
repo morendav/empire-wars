@@ -133,7 +133,13 @@ export const TERRAIN_TYPES = {
     id: 'prairie',
     name: 'Prairie',
     sprite: 'terrain_prairie.jpg',
-    sprites: ['terrain_prairie.jpg', 'terrain_prairie_2.jpg', 'terrain_prairie_3.jpg'],
+    sprites: [
+      'terrain_prairie.jpg',
+      'terrain_prairie_2.jpg',
+      'terrain_prairie_3.jpg',
+      'terrain_prairie_4.jpg',
+      'terrain_prairie_5.jpg'
+    ],
     stars: 1,
     moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
     resource: null,
@@ -242,6 +248,14 @@ export function getTerrainSpriteFilename(terrainId, seed = 1, x = 0, y = 0, tile
   const list = tDef.sprites;
   if (!Array.isArray(list) || list.length <= 1) return tDef.sprite;
   return list[getTerrainVariantIndex(seed, x, y, list.length, tileVariants)];
+}
+
+export function getUnitSpriteFilename(factionIdOrPrefix, unitType) {
+  const uDef = UNIT_TYPES[unitType];
+  if (uDef && uDef.sharedSprite) return uDef.sharedSprite;
+  const fObj = FACTIONS[factionIdOrPrefix];
+  const prefix = fObj ? fObj.spritePrefix : factionIdOrPrefix;
+  return `unit_${prefix}_${unitType}.png`;
 }
 
 export const UNIT_TYPES = {
@@ -381,6 +395,24 @@ export const UNIT_TYPES = {
     ranged: false,
     vision: 2,
     desc: 'High-armor breacher (2x vs. Buildings, 3x vs. Walls/Towers).'
+  },
+  donkey: {
+    id: 'donkey',
+    name: 'Trade Donkey',
+    unitClass: 'civilian',
+    sharedSprite: 'npc_trading_donkey.png',
+    automated: true,
+    spawnTurns: 2,
+    cost: { meat: 2, coin: 2 },
+    hp: 5,
+    power: 0,
+    armor: 0,
+    move: 4,
+    minRange: 0,
+    maxRange: 0,
+    ranged: false,
+    vision: 3,
+    desc: 'Automated kingdom caravan (2-day HQ spawn). Runs shortest paths between HQ & Towns for distance-scaled Coin; enemies loot its route Coin if destroyed.'
   }
 };
 
@@ -399,7 +431,7 @@ export const BUILDING_TYPES = {
     adjacentHeals: 1,
     popBonus: 5,
     demolishable: false,
-    desc: 'Provides +5 Pop Cap, spawns Villagers & heals +2 HP/turn (+1 HP/turn adjacent). Losing HQ loses the battle.'
+    desc: 'Provides +5 Pop Cap, spawns Villagers & Trade Donkey, and heals +2 HP/turn (+1 HP/turn adjacent). Losing HQ loses the battle.'
   },
   town: {
     id: 'town',
@@ -478,13 +510,14 @@ export const BUILDING_TYPES = {
     power: 9,
     minRange: 1,
     maxRange: 3,
+    popCost: 1,
     demolishable: true,
-    desc: 'Fires ranged bolts (Range 1-3); heavy damage to non-Siege units.'
+    desc: 'Fires ranged bolts (Range 1-3); heavy damage to non-Siege units. Uses 1 Population.'
   },
   wall: {
     id: 'wall',
     name: 'Stone Wall',
-    cost: { wood: 1, coin: 1 },
+    cost: { wood: 1, coin: 2 },
     hp: 10,
     armor: 4,
     stars: 4,
@@ -492,14 +525,14 @@ export const BUILDING_TYPES = {
     spawns: [],
     instant: true,
     impassable: true,
+    unrepairable: true,
     demolishable: true,
-    desc: 'Instant barrier built in Line of Sight without a Villager. Blocks movement; straight segments can convert to Gates.'
+    desc: 'Instant barrier built in Line of Sight without a Villager (cannot be repaired). Blocks movement; straight segments can convert to Gates.'
   },
   gate: {
     id: 'gate',
     name: 'Wall Gate',
     cost: { wood: 0, coin: 0 },
-    repairMaxCost: { wood: 1, coin: 1 },
     hp: 10,
     armor: 4,
     stars: 3,
@@ -507,8 +540,9 @@ export const BUILDING_TYPES = {
     spawns: [],
     instant: true,
     impassable: false,
+    unrepairable: true,
     demolishable: true,
-    desc: 'Converted straight wall segment. Friendly units can traverse & hold; doors swing open when occupied or walked through.'
+    desc: 'Converted straight wall segment (cannot be repaired). Friendly units can traverse & hold; doors swing open when occupied or walked through.'
   }
 };
 

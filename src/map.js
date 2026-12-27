@@ -1,5 +1,5 @@
 // Symmetric balanced procedural map generator supporting Small/Medium/Large sizes & Low/Medium/High density caps
-import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS } from './constants.js?v=20261227f';
+import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS, TERRAIN_TYPES } from './constants.js?v=20261227g';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -48,8 +48,8 @@ function createDiverseBag(variantCount, rng) {
 }
 
 /**
- * Assigns randomized, evenly distributed visual variants (0..2) for Prairie, Forest, and Water squares:
- * - Prairie avoids repeating orthogonal left/top Plains variants so adjacent Plains always vary.
+ * Assigns randomized, evenly distributed visual variants for Prairie (0..4), Forest (0..2), and Water (0..2):
+ * - Prairie deals from a 5-variant shuffled bag while avoiding orthogonal left/top Plains neighbors.
  * - Forest and Water deal from shuffled 3-bags ordered outward from Player 1's base so all 3 icons
  *   appear immediately in the starting neighborhood as well as across the full map.
  */
@@ -58,7 +58,8 @@ export function generateTileVariants(grid, seedOrRng = 1) {
   const rng = typeof seedOrRng === 'function' ? seedOrRng : mulberry32((Number(seedOrRng) || 1) ^ 0x5bf03635);
   const variants = Array.from({ length: N }, () => Array(N).fill(-1));
 
-  const pickPrairie = createDiverseBag(3, rng);
+  const prairieCount = TERRAIN_TYPES.prairie.sprites?.length || 5;
+  const pickPrairie = createDiverseBag(prairieCount, rng);
   for (let y = 0; y < N; y++) {
     for (let x = 0; x < N; x++) {
       if (grid[y][x] !== 'prairie') continue;
@@ -207,9 +208,15 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
       densityCfg.id === 'low'
         ? mod !== 1 || Math.abs(i - Math.floor(N / 2)) <= 1
         : mod === 3 || mod === 4 || Math.abs(i - Math.floor(N / 2)) <= 1;
-    if (!isFord && countNonPrairie() + 2 <= maxNonPrairieTiles) {
+    if (!isFord && grid[ry][rx] === 'prairie' && countNonPrairie() + 2 <= maxNonPrairieTiles) {
       setSym(rx, ry, 'water');
-      if (densityCfg.id === 'high' && ry + 1 < N && i % 2 === 1 && countNonPrairie() + 2 <= maxNonPrairieTiles) {
+      if (
+        densityCfg.id === 'high' &&
+        ry + 1 < N &&
+        i % 2 === 1 &&
+        grid[ry + 1][rx] === 'prairie' &&
+        countNonPrairie() + 2 <= maxNonPrairieTiles
+      ) {
         setSym(rx, ry + 1, 'water');
       }
     }

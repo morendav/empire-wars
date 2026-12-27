@@ -12,8 +12,8 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   COMBAT_MATCHUPS
-} from './constants.js?v=20261227f';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227f';
+} from './constants.js?v=20261227g';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227g';
 
 function createEmptyTeamStats() {
   return {
@@ -315,8 +315,23 @@ function spendResources(state, team, cost) {
 }
 
 /**
- * Population Capacity, 1-Turn Over-Cap Grace Flag & Unit Sacrificing (REQ-015, DEC-020, CRIT-017)
+ * Population Capacity, Guard Tower / Trade Donkey Pop Usage, 1-Turn Over-Cap Grace Flag & Unit Sacrificing (REQ-015, DEC-020, CRIT-017)
  */
+export function countTeamPopulation(state, team) {
+  let count = countTeamUnits(state, team);
+  for (const b of state.buildings) {
+    if (b.team !== team) continue;
+    const popCost = BUILDING_TYPES[b.type]?.popCost || 0;
+    if (popCost > 0) {
+      count += popCost;
+    }
+    if (b.type === 'hq' && b.spawningDonkey) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
 export function getPopulationCap(state, team) {
   let cap = 0;
   for (const b of state.buildings) {
@@ -328,7 +343,7 @@ export function getPopulationCap(state, team) {
 }
 
 export function getPopulationStatus(state, team) {
-  const current = countTeamUnits(state, team);
+  const current = countTeamPopulation(state, team);
   const cap = getPopulationCap(state, team);
   const overCap = current > cap;
   const p = state.players[team];
@@ -496,7 +511,7 @@ export function canCombineUnits(unit, target, state = null) {
   }
 
   const uDef = UNIT_TYPES[unit.type];
-  if (!uDef) return false;
+  if (!uDef || uDef.automated) return false;
   const maxHp = uDef.hp || 10;
   if (unit.hp >= maxHp && target.hp >= maxHp) return false;
 
@@ -552,7 +567,7 @@ export function getReachableTiles(state, unitId) {
   const parent = new Map();
   const stoppable = new Set();
   const mergeable = new Set();
-  if (!unit || unit.acted || unit.moved || isMandatorySacrificeActive(state, unit.team)) {
+  if (!unit || UNIT_TYPES[unit.type]?.automated || unit.acted || unit.moved || isMandatorySacrificeActive(state, unit.team)) {
     return { dist, parent, stoppable, mergeable };
   }
 
@@ -1180,6 +1195,22 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
       }
     } else {
       cancelRepairIfRepairerDied(defender);
+      if (defender.type === 'donkey') {
+        const lootedCoins = Math.max(0, Number(defender.routeReward) || 0);
+        if (lootedCoins > 0) {
+          state.players[attacker.team].resources.coin += lootedCoins;
+          if (state.stats && state.stats[attacker.team]) {
+            state.stats[attacker.team].harvested.coin =
+              (state.stats[attacker.team].harvested.coin || 0) + lootedCoins;
+          }
+          result.lootedCoins = lootedCoins;
+          combatMilestone = {
+            team: attacker.team,
+            kind: 'plunder',
+            label: `${attacker.team === 1 ? 'You' : 'AI'} ambushed Trade Donkey (+${lootedCoins} Coin)`
+          };
+        }
+      }
       const cargoLost = Array.isArray(defender.cargo) ? defender.cargo.length : 0;
       state.units = state.units.filter(u => u.id !== defender.id);
       if (state.stats && state.stats[defender.team]) {
@@ -1204,7 +1235,7 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
     }
   }
 
-  // Clear over-cap grace immediately if unit casualties brought either team back within capacity
+  // Clear over-cap grace immediately if unit/tower casualties brought either team back within capacity
   getPopulationStatus(state, 1);
   getPopulationStatus(state, 2);
 
@@ -1238,6 +1269,16 @@ export function startVillagerBuild(state, villagerId, buildingType) {
     return { ok: false, reason: 'Cannot build that structure on this square.' };
   }
   const bDef = BUILDING_TYPES[buildingType];
+  const popCost = bDef.popCost || 0;
+  if (popCost > 0) {
+    const pop = getPopulationStatus(state, v.team);
+    if (pop.current + popCost > pop.cap) {
+      return {
+        ok: false,
+        reason: `Population cap reached (${pop.current}/${pop.cap}). Build a House or Town first.`
+      };
+    }
+  }
   const cost = getEffectiveCost(state, v.team, bDef.cost);
   if (!canAfford(state, v.team, cost)) {
     return { ok: false, reason: 'Insufficient Wood or Coin.' };
@@ -1279,9 +1320,9 @@ export function startVillagerBuild(state, villagerId, buildingType) {
  * scales proportionally with missing HP fraction and is strictly <= the effective cost of rebuilding it.
  */
 export function getBuildingRepairCost(state, team, building) {
-  if (!building) return { wood: 0, coin: 0 };
+  if (!building) return null;
   const bDef = BUILDING_TYPES[building.type];
-  if (!bDef) return { wood: 0, coin: 0 };
+  if (!bDef || bDef.impassable || bDef.unrepairable) return null;
   const maxHp = building.maxHp || bDef.hp;
   const missingHp = Math.max(0, maxHp - building.hp);
   if (missingHp <= 0) return { wood: 0, coin: 0 };
@@ -1307,7 +1348,7 @@ export function getRepairableBuildingForVillager(state, villagerId) {
   const b = getBuildingAt(state, v.x, v.y);
   if (!b || b.team !== v.team || b.underConstruction || b.underRepair) return null;
   const bDef = BUILDING_TYPES[b.type];
-  if (!bDef || bDef.impassable) return null;
+  if (!bDef || bDef.impassable || bDef.unrepairable) return null;
 
   const maxHp = b.maxHp || bDef.hp;
   if (b.hp >= maxHp) return null;
@@ -1541,12 +1582,16 @@ export function flipGateOrientation(state, team, x, y) {
 
 export function demolishBuilding(state, team, x, y) {
   if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
-  if (isMandatorySacrificeActive(state, team)) {
-    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
-  }
   const b = getBuildingAt(state, x, y);
   if (!b || b.team !== team) return { ok: false, reason: 'No owned building here.' };
   if (b.type === 'hq') return { ok: false, reason: 'Cannot demolish your Headquarters.' };
+  const relievesPop = (BUILDING_TYPES[b.type]?.popCost || 0) > 0;
+  if (isMandatorySacrificeActive(state, team) && !relievesPop) {
+    return {
+      ok: false,
+      reason: 'Over Population Capacity — Sacrifice surplus units (or demolish a Guard Tower) first.'
+    };
+  }
 
   state.buildings = state.buildings.filter(item => item.id !== b.id);
 
@@ -1612,6 +1657,395 @@ export function spawnUnit(state, team, buildingX, buildingY, unitType) {
   }
   recordTimelineSnapshot(state);
   return { ok: true, unit, cost };
+}
+
+/**
+ * Kingdom Trade Donkey Economy:
+ * - Requires holding N completed Towns (~36% of map's total Town sites: 2 on Small, 3 on Medium, 4 on Large).
+ * - At most 1 Trade Donkey per player (including 1 in the 2-day HQ spawn queue); counts as 1 Population.
+ * - Moves automatically along terrain-cost shortest paths between HQ & owned Towns, picking each next hub at random.
+ * - Completing a route awards M = max(2, round(routeDistance * 0.5)) Coin; destroying an enemy Donkey awards M Coin to the attacker.
+ */
+export function getMapTownSiteCount(state) {
+  if (!state || !Array.isArray(state.grid)) return 0;
+  let siteCount = 0;
+  for (let y = 0; y < state.size; y++) {
+    for (let x = 0; x < state.size; x++) {
+      if (state.grid[y][x] === 'town_site') siteCount++;
+    }
+  }
+  const builtTowns = Array.isArray(state.buildings)
+    ? state.buildings.filter(b => b.type === 'town').length
+    : 0;
+  return Math.max(siteCount, builtTowns);
+}
+
+export function getRequiredTownsForDonkey(state) {
+  const total = getMapTownSiteCount(state);
+  if (total <= 2) return 1;
+  return Math.min(total, Math.max(2, Math.round(total * 0.36)));
+}
+
+export function getTeamCompletedTownCount(state, team) {
+  if (!state || !Array.isArray(state.buildings)) return 0;
+  return state.buildings.filter(b => b.team === team && b.type === 'town' && !b.underConstruction).length;
+}
+
+export function computeDonkeyRouteReward(routeDistance) {
+  return Math.max(2, Math.round(Math.max(1, Number(routeDistance) || 1) * 0.5));
+}
+
+function nextDonkeyRandom(state) {
+  state.donkeyRngSeq = (Number(state.donkeyRngSeq) || 0) + 1;
+  const seed = Number(state.matchConfig?.seed) || 1;
+  let h = (seed ^ Math.imul(state.donkeyRngSeq, 0x9e3779b1)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h / 4294967296;
+}
+
+export function findDonkeyShortestPath(state, team, fromX, fromY, toX, toY) {
+  if (fromX === toX && fromY === toY) {
+    return { path: [[fromX, fromY]], totalCost: 0, stepDistance: 0 };
+  }
+  const N = state.size;
+  const { visibleUnits } = computeVisibility(state, team);
+  const bestCost = new Map();
+  const bestSteps = new Map();
+  const parent = new Map();
+  const startKey = `${fromX},${fromY}`;
+  bestCost.set(startKey, 0);
+  bestSteps.set(startKey, 0);
+
+  // Simple priority queue over grid nodes (<= 576 cells on 24x24)
+  const open = [{ x: fromX, y: fromY, cost: 0, steps: 0 }];
+
+  while (open.length > 0) {
+    let bestIdx = 0;
+    for (let i = 1; i < open.length; i++) {
+      if (
+        open[i].cost < open[bestIdx].cost ||
+        (open[i].cost === open[bestIdx].cost && open[i].steps < open[bestIdx].steps)
+      ) {
+        bestIdx = i;
+      }
+    }
+    const cur = open.splice(bestIdx, 1)[0];
+    const curKey = `${cur.x},${cur.y}`;
+    if (cur.cost > (bestCost.get(curKey) ?? Infinity)) continue;
+    if (cur.x === toX && cur.y === toY) {
+      const path = buildPath(parent, toX, toY);
+      return { path, totalCost: cur.cost, stepDistance: Math.max(1, path.length - 1) };
+    }
+
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const nx = cur.x + dx;
+      const ny = cur.y + dy;
+      if (nx < 0 || nx >= N || ny < 0 || ny >= N) continue;
+
+      const bAt = getBuildingAt(state, nx, ny);
+      if (bAt) {
+        if (bAt.type === 'wall') continue;
+        if (bAt.team !== team) continue;
+      }
+
+      const occ = getUnitAt(state, nx, ny);
+      if (occ && occ.team !== team && visibleUnits.has(occ.id)) continue;
+
+      const stepCost = TERRAIN_TYPES[state.grid[ny][nx]]?.moveCost?.civilian ?? 1;
+      if (!Number.isFinite(stepCost)) continue;
+
+      const nextCost = cur.cost + stepCost;
+      const nextSteps = cur.steps + 1;
+      const nKey = `${nx},${ny}`;
+      const prevCost = bestCost.get(nKey);
+      const prevSteps = bestSteps.get(nKey) ?? Infinity;
+      if (prevCost === undefined || nextCost < prevCost || (nextCost === prevCost && nextSteps < prevSteps)) {
+        bestCost.set(nKey, nextCost);
+        bestSteps.set(nKey, nextSteps);
+        parent.set(nKey, [cur.x, cur.y]);
+        open.push({ x: nx, y: ny, cost: nextCost, steps: nextSteps });
+      }
+    }
+  }
+
+  return null;
+}
+
+export function assignNextDonkeyRoute(state, donkey, excludeHubId = null) {
+  if (!state || !donkey) return null;
+  const hubs = state.buildings.filter(
+    b => b.team === donkey.team && (b.type === 'hq' || b.type === 'town') && !b.underConstruction
+  );
+  let candidates = hubs.filter(
+    b => b.id !== excludeHubId && !(b.x === donkey.x && b.y === donkey.y)
+  );
+  if (candidates.length === 0) {
+    candidates = hubs.filter(b => !(b.x === donkey.x && b.y === donkey.y));
+  }
+  if (candidates.length === 0) {
+    donkey.originHubId = excludeHubId;
+    donkey.targetHubId = null;
+    donkey.targetX = donkey.x;
+    donkey.targetY = donkey.y;
+    donkey.routeDistance = 0;
+    donkey.routeReward = 0;
+    return null;
+  }
+
+  const evaluated = candidates.map(hub => ({
+    hub,
+    route: findDonkeyShortestPath(state, donkey.team, donkey.x, donkey.y, hub.x, hub.y)
+  }));
+  const reachable = evaluated.filter(item => item.route !== null);
+  const pool = reachable.length > 0 ? reachable : evaluated;
+  const pick = pool[Math.floor(nextDonkeyRandom(state) * pool.length)];
+  const stepDist = pick.route
+    ? pick.route.stepDistance
+    : Math.max(1, Math.abs(pick.hub.x - donkey.x) + Math.abs(pick.hub.y - donkey.y));
+  const reward = computeDonkeyRouteReward(stepDist);
+
+  donkey.originHubId = excludeHubId;
+  donkey.targetHubId = pick.hub.id;
+  donkey.targetX = pick.hub.x;
+  donkey.targetY = pick.hub.y;
+  donkey.routeDistance = stepDist;
+  donkey.routeReward = reward;
+  return { hub: pick.hub, stepDistance: stepDist, reward };
+}
+
+export function getDonkeySpawnStatus(state, team) {
+  const hq = state.buildings.find(b => b.team === team && b.type === 'hq') || null;
+  const activeDonkey = state.units.find(u => u.team === team && u.type === 'donkey') || null;
+  const spawning = Boolean(hq && hq.spawningDonkey);
+  const turnsLeft = spawning ? hq.donkeyTurnsLeft || 1 : 0;
+  const ownedTowns = getTeamCompletedTownCount(state, team);
+  const requiredTowns = getRequiredTownsForDonkey(state);
+  const totalMapTowns = getMapTownSiteCount(state);
+  const cost = getEffectiveCost(state, team, UNIT_TYPES.donkey.cost);
+  const affordable = canAfford(state, team, cost);
+  const pop = getPopulationStatus(state, team);
+  const hqBusy = Boolean(hq && hq.acted);
+  const meetsTownReq = ownedTowns >= requiredTowns;
+  const canSpawn = Boolean(
+    hq &&
+      !activeDonkey &&
+      !spawning &&
+      !hqBusy &&
+      meetsTownReq &&
+      !pop.atCap &&
+      affordable &&
+      !isMandatorySacrificeActive(state, team)
+  );
+  return {
+    hq,
+    activeDonkey,
+    spawning,
+    turnsLeft,
+    ownedTowns,
+    requiredTowns,
+    totalMapTowns,
+    cost,
+    affordable,
+    atPopCap: pop.atCap,
+    hqBusy,
+    meetsTownReq,
+    canSpawn
+  };
+}
+
+export function startDonkeySpawn(state, team) {
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+  const st = getDonkeySpawnStatus(state, team);
+  if (!st.hq) return { ok: false, reason: 'Headquarters unavailable.' };
+  if (st.activeDonkey || st.spawning) {
+    return { ok: false, reason: 'At most 1 Trade Donkey allowed per player.' };
+  }
+  if (!st.meetsTownReq) {
+    return {
+      ok: false,
+      reason: `Requires ${st.requiredTowns} completed Towns (currently holding ${st.ownedTowns}/${st.requiredTowns}).`
+    };
+  }
+  if (st.hqBusy) {
+    return { ok: false, reason: 'Headquarters has already acted this turn.' };
+  }
+  if (st.atPopCap) {
+    const pop = getPopulationStatus(state, team);
+    return {
+      ok: false,
+      reason: `Population cap reached (${pop.current}/${pop.cap}). Build a House or Town.`
+    };
+  }
+  if (!st.affordable) {
+    return { ok: false, reason: 'Insufficient Meat or Coin.' };
+  }
+
+  spendResources(state, team, st.cost);
+  st.hq.spawningDonkey = true;
+  st.hq.donkeyTurnsLeft = UNIT_TYPES.donkey.spawnTurns;
+  st.hq.acted = true;
+  recordTimelineSnapshot(state);
+  return {
+    ok: true,
+    hq: st.hq,
+    cost: st.cost,
+    turnsLeft: st.hq.donkeyTurnsLeft
+  };
+}
+
+function findOpenDonkeySpawnTile(state, hq) {
+  if (!getUnitAt(state, hq.x, hq.y)) {
+    return { x: hq.x, y: hq.y };
+  }
+  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    const nx = hq.x + dx;
+    const ny = hq.y + dy;
+    if (nx < 0 || nx >= state.size || ny < 0 || ny >= state.size) continue;
+    if (getUnitAt(state, nx, ny)) continue;
+    const bAt = getBuildingAt(state, nx, ny);
+    if (bAt && (bAt.type === 'wall' || bAt.team !== hq.team)) continue;
+    return { x: nx, y: ny };
+  }
+  return null;
+}
+
+function advanceTeamDonkeyOnTurnStart(state, team) {
+  const hq = state.buildings.find(b => b.team === team && b.type === 'hq');
+  if (hq && hq.spawningDonkey) {
+    hq.donkeyTurnsLeft = (hq.donkeyTurnsLeft || 1) - 1;
+    if (hq.donkeyTurnsLeft <= 0) {
+      const existing = state.units.find(u => u.team === team && u.type === 'donkey');
+      if (existing) {
+        hq.spawningDonkey = false;
+        hq.donkeyTurnsLeft = 0;
+      } else {
+        const spawnPos = findOpenDonkeySpawnTile(state, hq);
+        if (spawnPos) {
+          hq.spawningDonkey = false;
+          hq.donkeyTurnsLeft = 0;
+          const uDef = UNIT_TYPES.donkey;
+          const donkey = {
+            id: state.nextId++,
+            x: spawnPos.x,
+            y: spawnPos.y,
+            team,
+            faction: state.players[team].faction,
+            type: 'donkey',
+            hp: uDef.hp,
+            maxHp: uDef.hp,
+            moved: true,
+            acted: true,
+            facing: team === 1 ? 1 : -1,
+            cargo: [],
+            originHubId: hq.id,
+            targetHubId: null,
+            targetX: spawnPos.x,
+            targetY: spawnPos.y,
+            routeDistance: 0,
+            routeReward: 0
+          };
+          state.units.push(donkey);
+          assignNextDonkeyRoute(state, donkey, hq.id);
+          if (state.stats && state.stats[team]) {
+            state.stats[team].unitsTrained += 1;
+          }
+          state.turnEvents.push({
+            type: 'donkey_spawn',
+            unitId: donkey.id,
+            team,
+            x: spawnPos.x,
+            y: spawnPos.y,
+            targetHubId: donkey.targetHubId,
+            reward: donkey.routeReward
+          });
+        } else {
+          hq.donkeyTurnsLeft = 0;
+        }
+      }
+    }
+  }
+
+  const donkey = state.units.find(u => u.team === team && u.type === 'donkey');
+  if (!donkey) return;
+  donkey.moved = true;
+  donkey.acted = true;
+  donkey.facing = team === 1 ? 1 : -1;
+
+  let targetHub = donkey.targetHubId ? getBuildingById(state, donkey.targetHubId) : null;
+  if (!targetHub || targetHub.team !== team || targetHub.underConstruction) {
+    assignNextDonkeyRoute(state, donkey, null);
+    targetHub = donkey.targetHubId ? getBuildingById(state, donkey.targetHubId) : null;
+  }
+  if (!targetHub) return;
+
+  const route = findDonkeyShortestPath(state, team, donkey.x, donkey.y, targetHub.x, targetHub.y);
+  if (!route || route.path.length < 2) return;
+
+  const moveBudget = UNIT_TYPES.donkey.move;
+  let spent = 0;
+  let reachedIdx = 0;
+  let stopIdx = 0;
+  for (let i = 1; i < route.path.length; i++) {
+    const [px, py] = route.path[i];
+    const stepCost = TERRAIN_TYPES[state.grid[py][px]]?.moveCost?.civilian ?? 1;
+    if (spent + stepCost > moveBudget) break;
+    const occ = getUnitAt(state, px, py);
+    if (occ && occ.team !== team) {
+      // Halted before hidden enemy ambush
+      break;
+    }
+    spent += stepCost;
+    reachedIdx = i;
+    if (!occ || occ.id === donkey.id) {
+      stopIdx = i;
+    }
+  }
+
+  if (stopIdx > 0) {
+    const [nx, ny] = route.path[stopIdx];
+    const walkPath = route.path.slice(0, stopIdx + 1);
+    donkey.x = nx;
+    donkey.y = ny;
+    state.turnEvents.push({
+      type: 'donkey_move',
+      unitId: donkey.id,
+      team,
+      path: walkPath
+    });
+  }
+
+  const onHub = donkey.x === targetHub.x && donkey.y === targetHub.y;
+  const hubOccupiedByAlly =
+    reachedIdx === route.path.length - 1 &&
+    Boolean(getUnitAt(state, targetHub.x, targetHub.y)?.team === team) &&
+    Math.abs(donkey.x - targetHub.x) + Math.abs(donkey.y - targetHub.y) === 1;
+
+  if (onHub || hubOccupiedByAlly) {
+    const payout = Math.max(0, Number(donkey.routeReward) || 0);
+    if (payout > 0) {
+      state.players[team].resources.coin += payout;
+      if (state.stats && state.stats[team]) {
+        state.stats[team].harvested.coin = (state.stats[team].harvested.coin || 0) + payout;
+      }
+      state.turnEvents.push({
+        type: 'donkey_deliver',
+        unitId: donkey.id,
+        team,
+        x: donkey.x,
+        y: donkey.y,
+        hubX: targetHub.x,
+        hubY: targetHub.y,
+        hubType: targetHub.type,
+        amount: payout
+      });
+    }
+    assignNextDonkeyRoute(state, donkey, targetHub.id);
+  }
 }
 
 /**
@@ -1691,6 +2125,7 @@ export function activateCommanderPower(state, team) {
   if (p.faction === 'egyptians') {
     for (const u of state.units) {
       if (u.team === team) {
+        if (UNIT_TYPES[u.type]?.automated) continue;
         const lockedOnJob = state.buildings.some(
           b =>
             (b.underConstruction && b.builderId === u.id) ||
@@ -1853,8 +2288,9 @@ export function endTurn(state) {
   // 4. Refresh units, apply HQ/Town healing (+2 HP on tile, +1 HP adjacent), and auto-harvest +1 resources
   for (const u of state.units) {
     if (u.team !== nextTeam) continue;
-    u.moved = false;
-    u.acted = false;
+    const isAutomated = Boolean(UNIT_TYPES[u.type]?.automated);
+    u.moved = isAutomated;
+    u.acted = isAutomated;
     u.facing = u.team === 1 ? 1 : -1;
 
     const bUnder = getBuildingAt(state, u.x, u.y);
@@ -1879,8 +2315,11 @@ export function endTurn(state) {
     }
   }
 
+  // 4b. Tick 2-day HQ Trade Donkey spawn & step active Trade Donkey along shortest path
+  advanceTeamDonkeyOnTurnStart(state, nextTeam);
+
   // 5. Evaluate 1-Turn Over-Capacity Grace Flag AFTER new Houses/Towns completed (DEC-020)
-  const curPop = countTeamUnits(state, nextTeam);
+  const curPop = countTeamPopulation(state, nextTeam);
   const curCap = getPopulationCap(state, nextTeam);
   if (curPop <= curCap) {
     nextPlayer.overCapGrace = false;
@@ -1959,6 +2398,31 @@ export function describeUnitActivity(state, unit) {
   const bHere = getBuildingAt(state, unit.x, unit.y);
   const healInfo = unit.hp < unit.maxHp ? getUnitTurnHealInfo(state, unit) : null;
 
+  if (unit.type === 'donkey') {
+    const targetHub = unit.targetHubId ? getBuildingById(state, unit.targetHubId) : null;
+    const reward = Math.max(0, Number(unit.routeReward) || 0);
+    if (targetHub) {
+      const destLabel =
+        targetHub.type === 'hq'
+          ? 'Headquarters'
+          : `Town [${targetHub.x}, ${targetHub.y}]`;
+      return {
+        icon: '💰',
+        title: `Trade Route → ${destLabel}`,
+        detail: `Carrying ${reward} Coin (${unit.routeDistance || 0}-tile shortest path · Enemies loot ${reward} Coin if destroyed)`,
+        tone: 'gold',
+        mapBadge: '💰'
+      };
+    }
+    return {
+      icon: '🫏',
+      title: 'Awaiting Kingdom Town Route',
+      detail: 'Build or secure a Town to open a trade route',
+      tone: 'neutral',
+      mapBadge: '💰'
+    };
+  }
+
   if (unit.type === 'villager' && bHere && bHere.underRepair) {
     const bName = BUILDING_TYPES[bHere.type].name;
     const fullHp = bHere.maxHp || BUILDING_TYPES[bHere.type].hp;
@@ -1972,18 +2436,11 @@ export function describeUnitActivity(state, unit) {
   }
 
   if (bHere && bHere.type === 'gate') {
-    const canPatchGate =
-      unit.type === 'villager' &&
-      bHere.team === unit.team &&
-      !bHere.underRepair &&
-      bHere.hp < (bHere.maxHp || BUILDING_TYPES.gate.hp);
     return {
-      icon: canPatchGate ? '🔧' : '🚪',
-      title: canPatchGate ? 'Holding Damaged Wall Gate' : 'Holding Open Wall Gate',
-      detail: canPatchGate
-        ? `Gate open (${bHere.hp}/${bHere.maxHp || BUILDING_TYPES.gate.hp} HP) · Can repair in 1 turn`
-        : 'Gate stays open while occupied (+3★ Defense Cover)',
-      tone: canPatchGate ? 'sky' : 'gold',
+      icon: '🚪',
+      title: 'Holding Open Wall Gate',
+      detail: 'Gate stays open while occupied (+3★ Defense Cover)',
+      tone: 'gold',
       mapBadge: null
     };
   }
@@ -2004,6 +2461,7 @@ export function describeUnitActivity(state, unit) {
       bHere.team === unit.team &&
       !bHere.underConstruction &&
       !bHere.underRepair &&
+      !BUILDING_TYPES[bHere.type]?.unrepairable &&
       bHere.hp < (bHere.maxHp || BUILDING_TYPES[bHere.type].hp)
     ) {
       const bName = BUILDING_TYPES[bHere.type].name;
@@ -2179,6 +2637,7 @@ export function serializeGameState(state) {
     winner: state.winner ?? null,
     winReason: state.winReason ?? null,
     nextId: state.nextId,
+    donkeyRngSeq: Number(state.donkeyRngSeq) || 0,
     players: {
       1: {
         ...state.players[1],
@@ -2270,6 +2729,7 @@ export function deserializeGameState(snapshot) {
     winner: snapshot.winner ?? null,
     winReason: snapshot.winReason ?? null,
     nextId: Math.max(1, Number(snapshot.nextId) || 100),
+    donkeyRngSeq: Number(snapshot.donkeyRngSeq) || 0,
     players: {
       1: {
         team: 1,

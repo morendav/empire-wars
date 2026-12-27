@@ -5,7 +5,7 @@ import {
   BUILDING_TYPES,
   AI_DIFFICULTIES,
   AI_PLAYSTYLES
-} from './constants.js?v=20261227f';
+} from './constants.js?v=20261227g';
 import {
   getUnitAt,
   getBuildingAt,
@@ -25,6 +25,8 @@ import {
   placeWall,
   convertWallToGate,
   spawnUnit,
+  getDonkeySpawnStatus,
+  startDonkeySpawn,
   executeMarketTrade,
   getMarketRates,
   activateCommanderPower,
@@ -33,7 +35,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261227f';
+} from './engine.js?v=20261227g';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
@@ -134,7 +136,9 @@ export function runAiTurn(state) {
   // 1. Greeks / Vikings pre-turn Commander Power activation (scaled by AI difficulty & playstyle)
   if (aiPlayer.powerCooldown === 0 && state.day >= diff.powerMinDay) {
     const totalRes = aiPlayer.resources.meat + aiPlayer.resources.wood + aiPlayer.resources.coin;
-    const myMelee = state.units.filter(u => u.team === team && !UNIT_TYPES[u.type].ranged && u.type !== 'villager');
+    const myMelee = state.units.filter(
+      u => u.team === team && !UNIT_TYPES[u.type].ranged && u.type !== 'villager' && !UNIT_TYPES[u.type].automated
+    );
     const greekResThreshold = style === 'defensive' ? 6 : 7;
     const vikingMeleeThreshold = style === 'aggressive' ? 1 : 2;
     if (aiPlayer.faction === 'greeks' && totalRes >= greekResThreshold) {
@@ -185,7 +189,9 @@ export function runAiTurn(state) {
 
   // 4. Act with all AI units (Combat units first, then Villagers, then Egyptians reset if available!)
   const actPass = () => {
-    const combatUnits = state.units.filter(u => u.team === team && u.type !== 'villager' && !u.acted);
+    const combatUnits = state.units.filter(
+      u => u.team === team && u.type !== 'villager' && !UNIT_TYPES[u.type]?.automated && !u.acted
+    );
     for (const unit of combatUnits) {
       if (state.winner || unit.acted) continue;
       handleAiMilitaryUnit(state, unit, enemyTeam, events, diff, style);
@@ -233,6 +239,7 @@ function pickBestAttackTarget(state, attackerId, targets, isTower, diff, style) 
     if (prev.isBuilding && prev.defenderType === 'hq') score += 85;
     if (prev.isBuilding && prev.defenderType === 'house') score += 22;
     if (!prev.isBuilding && prev.defenderType === 'catapult') score += 28;
+    if (!prev.isBuilding && prev.defenderType === 'donkey') score += 55;
     if (style === 'aggressive' && !prev.isBuilding && prev.defenderType === 'villager') {
       score += 32;
     }
@@ -422,7 +429,7 @@ function handleAiVillager(state, villager, events, style) {
     else if (pop.current + 2 >= pop.cap + pendingPopBonus && canBuildType('house')) desiredBuild = 'house';
     else if (!hasWorkshop && canBuildType('workshop')) desiredBuild = 'workshop';
   } else if (style === 'defensive') {
-    if (towerCount < 2 && canBuildType('tower')) desiredBuild = 'tower';
+    if (towerCount < 2 && !pop.atCap && canBuildType('tower')) desiredBuild = 'tower';
     else if (pop.current + 2 >= pop.cap + pendingPopBonus && canBuildType('house')) desiredBuild = 'house';
     else if (!hasWorkshop && canBuildType('workshop')) desiredBuild = 'workshop';
     else if (!hasStables && canBuildType('stables')) desiredBuild = 'stables';
@@ -465,6 +472,7 @@ function handleAiVillager(state, villager, events, style) {
           !bAt.underConstruction &&
           !bAt.underRepair &&
           !BUILDING_TYPES[bAt.type]?.impassable &&
+          !BUILDING_TYPES[bAt.type]?.unrepairable &&
           bAt.hp <= (bAt.maxHp || BUILDING_TYPES[bAt.type].hp) * 0.7 &&
           canAfford(state, team, getBuildingRepairCost(state, team, bAt))
         ) {
@@ -492,6 +500,7 @@ function handleAiVillager(state, villager, events, style) {
         !bHere.underConstruction &&
         !bHere.underRepair &&
         !BUILDING_TYPES[bHere.type]?.impassable &&
+        !BUILDING_TYPES[bHere.type]?.unrepairable &&
         bHere.hp <= (bHere.maxHp || BUILDING_TYPES[bHere.type].hp) * 0.7 &&
         canAfford(state, team, getBuildingRepairCost(state, team, bHere))
       ) {
@@ -572,6 +581,12 @@ function handleAiVillager(state, villager, events, style) {
 function spawnAiUnits(state, team, diff, style) {
   const pop = getPopulationStatus(state, team);
   if (pop.atCap) return;
+
+  // Priority: Once AI holds >= N Towns, order its Kingdom Trade Donkey at HQ!
+  const donkeyStatus = getDonkeySpawnStatus(state, team);
+  if (donkeyStatus.canSpawn) {
+    startDonkeySpawn(state, team);
+  }
 
   const myUnits = state.units.filter(u => u.team === team);
   let villagerCount = myUnits.filter(u => u.type === 'villager').length;

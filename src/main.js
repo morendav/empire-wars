@@ -14,8 +14,9 @@ import {
   WALL_SHAPES,
   SAVE_SLOT_COUNT,
   COMBAT_MATCHUPS,
-  getTerrainSpriteFilename
-} from './constants.js?v=20261227f';
+  getTerrainSpriteFilename,
+  getUnitSpriteFilename
+} from './constants.js?v=20261227g';
 import {
   createGameState,
   restartGameState,
@@ -54,6 +55,8 @@ import {
   flipGateOrientation,
   demolishBuilding,
   spawnUnit,
+  getDonkeySpawnStatus,
+  startDonkeySpawn,
   getMarketRates,
   executeMarketTrade,
   activateCommanderPower,
@@ -67,12 +70,12 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227f';
-import { runAiTurn } from './ai.js?v=20261227f';
-import { VfxManager } from './vfx.js?v=20261227f';
-import { BattlefieldRenderer } from './renderer.js?v=20261227f';
+} from './engine.js?v=20261227g';
+import { runAiTurn } from './ai.js?v=20261227g';
+import { VfxManager } from './vfx.js?v=20261227g';
+import { BattlefieldRenderer } from './renderer.js?v=20261227g';
 
-const BUILD_ASSET_VERSION = '20261227f';
+const BUILD_ASSET_VERSION = '20261227g';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -251,6 +254,7 @@ function showTurnBanner(turnNum) {
 function getAvailablePlayerUnits(category = 'all') {
   if (!state) return [];
   const matchesCategory = u => {
+    if (UNIT_TYPES[u.type]?.automated) return false;
     const isCiv = UNIT_TYPES[u.type]?.unitClass === 'civilian';
     if (category === 'civilian') return isCiv;
     if (category === 'military') return !isCiv;
@@ -589,7 +593,7 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
     return;
   }
 
-  // During Mandatory Start-of-Turn Sacrifice, pause wall mode & movement and pop floating Sacrifice pill on tapped owned unit
+  // During Mandatory Start-of-Turn Sacrifice, pause wall mode & movement and pop floating Sacrifice pill on tapped owned unit (or Demolish popover on owned Guard Tower)
   if (isMandatorySacrificeActive(state, 1)) {
     uiState.wallBuildMode = false;
     uiState.wallValidTiles = null;
@@ -600,6 +604,12 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
         uiState.mapSacrificeUnitId = unit.id;
         uiState.confirmingSacrificeUnitId = unit.id;
         syncSacrificePopupPosition();
+      } else {
+        const bldg = getBuildingAt(state, x, y);
+        if (bldg && bldg.team === 1 && (BUILDING_TYPES[bldg.type]?.popCost || 0) > 0) {
+          uiState.popoverTab = 'building';
+          uiState.popoverOpen = true;
+        }
       }
     }
     refreshHud();
@@ -833,11 +843,16 @@ async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
   uiState.selectedTile = { x: targetX, y: targetY };
   refreshHud();
   await vfx.playCombat(cr);
-  addLog(
-    `${isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
-      cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
-    } for -${cr.damage} HP${cr.counterDamage > 0 ? ` (counter -${cr.counterDamage} HP)` : ''}.`
-  );
+  if (cr.lootedCoins > 0) {
+    vfx.addFloatingText(targetX, Math.max(0, targetY - 0.35), `+${cr.lootedCoins} 🪙 Looted!`, '#fde047', 1.15);
+    addLog(`Plundered +${cr.lootedCoins} Coin from enemy Trade Donkey!`);
+  } else {
+    addLog(
+      `${isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
+        cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
+      } for -${cr.damage} HP${cr.counterDamage > 0 ? ` (counter -${cr.counterDamage} HP)` : ''}.`
+    );
+  }
   checkAndShowVictory();
   refreshHud();
 }
@@ -1509,7 +1524,7 @@ function renderUnitQuickPill(myTurn) {
     const targetsCount = uiState.attackTargets ? uiState.attackTargets.length : 0;
 
     if (quickPillThumbEl) {
-      quickPillThumbEl.src = `./assets/sprites/unit_${fObj.spritePrefix}_${activeUnit.type}.png`;
+      quickPillThumbEl.src = `./assets/sprites/${getUnitSpriteFilename(fObj.id, activeUnit.type)}`;
       quickPillThumbEl.alt = uDef.name;
     }
     if (quickPillTitleEl) {
@@ -1617,21 +1632,23 @@ function renderUnitQuickPill(myTurn) {
       const uDef = UNIT_TYPES[enemyUnit.type];
       const fObj = FACTIONS[enemyUnit.faction];
       if (quickPillThumbEl) {
-        quickPillThumbEl.src = `./assets/sprites/unit_${fObj.spritePrefix}_${enemyUnit.type}.png`;
+        quickPillThumbEl.src = `./assets/sprites/${getUnitSpriteFilename(fObj.id, enemyUnit.type)}`;
         quickPillThumbEl.alt = uDef.name;
       }
       if (quickPillTitleEl) {
         quickPillTitleEl.textContent = `Enemy ${uDef.name} · ${enemyUnit.hp} HP`;
       }
       if (quickPillSubEl) {
-        if (tp.isRanged && tp.minRange > 1) {
+        if (enemyUnit.type === 'donkey') {
+          quickPillSubEl.textContent = `💰 Carrying ${enemyUnit.routeReward || 0}🪙 · Auto-Caravan (No Attack)`;
+        } else if (tp.isRanged && tp.minRange > 1) {
           quickPillSubEl.textContent = `⚠️ Fire ${tp.minRange}–${tp.maxRange} (Blind: 1) · Move ${tp.move}`;
         } else if (tp.maxRange > 0) {
           quickPillSubEl.textContent = `⚠️ Move ${tp.move} + Melee Strike Zone`;
         } else {
           quickPillSubEl.textContent = `⚠️ Transport Reach: Move ${tp.move}`;
         }
-        quickPillSubEl.style.color = '#fca5a5';
+        quickPillSubEl.style.color = enemyUnit.type === 'donkey' ? '#fde047' : '#fca5a5';
       }
     }
     if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
@@ -1810,6 +1827,8 @@ function renderTilePopover(myTurn) {
     if (visUnit.team === 1) {
       if (mustSac) {
         statusTextHtml = `<span style="color:#fca5a5;font-weight:700;">Sacrifice ${pop.deficit} Required</span>`;
+      } else if (uDef.automated) {
+        statusTextHtml = `<span style="color:#fde047;font-weight:700;">Automated Caravan</span>`;
       } else if (visUnit.acted) {
         statusTextHtml = `<span class="popover-status-spent">Exhausted</span>`;
       } else if (visUnit.moved) {
@@ -1822,9 +1841,10 @@ function renderTilePopover(myTurn) {
     }
 
     const actSummary = act ? `${escapeHtml(act.title)} · ` : '';
+    const actDetailColor = visUnit.type === 'donkey' ? '#fde68a' : '#86efac';
     const actDetailHtml =
-      act && visUnit.type === 'villager' && act.mapBadge
-        ? `<div style="font-size:0.71rem;color:#86efac;margin-top:2px;font-weight:700;">${act.icon} ${escapeHtml(act.detail)}</div>`
+      act && (visUnit.type === 'villager' || visUnit.type === 'donkey') && act.mapBadge
+        ? `<div style="font-size:0.71rem;color:${actDetailColor};margin-top:2px;font-weight:700;">${act.icon} ${escapeHtml(act.detail)}</div>`
         : '';
 
     const matchupInfo = COMBAT_MATCHUPS[visUnit.type];
@@ -1833,9 +1853,10 @@ function renderTilePopover(myTurn) {
         ? `<div><span class="counter-pill">⚔️ Strong vs: ${escapeHtml(matchupInfo.strongAgainst)}</span></div>`
         : '';
 
+    const dimThumb = visUnit.team === 1 && visUnit.acted && !uDef.automated;
     popoverHeaderEl.innerHTML = `
       <div class="popover-entity-row">
-        <img class="entity-thumb" src="./assets/sprites/unit_${fObj.spritePrefix}_${visUnit.type}.png" alt="${escapeHtml(uDef.name)}" style="${visUnit.team === 1 && visUnit.acted ? 'filter:grayscale(1) brightness(0.65);' : ''}" />
+        <img class="entity-thumb" src="./assets/sprites/${getUnitSpriteFilename(fObj.id, visUnit.type)}" alt="${escapeHtml(uDef.name)}" style="${dimThumb ? 'filter:grayscale(1) brightness(0.65);' : ''}" />
         <div>
           <div class="popover-entity-title">${escapeHtml(uDef.name)} · ${visUnit.hp}/${uDef.hp} HP</div>
           <div class="popover-entity-sub">${actSummary}${statusTextHtml}</div>
@@ -1860,7 +1881,7 @@ function renderTilePopover(myTurn) {
     };
 
     const actionBlocks = [];
-    if (myTurn && !mustSac && visUnit.team === 1 && !visUnit.acted) {
+    if (myTurn && !mustSac && visUnit.team === 1 && !visUnit.acted && !uDef.automated) {
       // 1-Turn Civilian Repair option when standing on a damaged owned building
       const repairInfo = getRepairableBuildingForVillager(state, visUnit.id);
       if (repairInfo) {
@@ -1869,9 +1890,7 @@ function renderTilePopover(myTurn) {
         const discount = state.players[1].costDiscountActive;
         const rbHouseVar = rb.variant === 2 ? 2 : 1;
         const rbSprite =
-          rb.type === 'gate'
-            ? `building_wall_gate_open.png?v=${BUILD_ASSET_VERSION}`
-            : rb.type === 'house'
+          rb.type === 'house'
             ? `building_${fObj.spritePrefix}_house_${rbHouseVar}.png`
             : `building_${fObj.spritePrefix}_${rb.type}.png`;
         actionBlocks.push(`
@@ -1897,7 +1916,9 @@ function renderTilePopover(myTurn) {
             .map(bKey => {
               const bDef = BUILDING_TYPES[bKey];
               const cost = getEffectiveCost(state, 1, bDef.cost);
-              const ok = canAfford(state, 1, cost);
+              const popCost = bDef.popCost || 0;
+              const popOk = !(popCost > 0 && pop.current + popCost > pop.cap);
+              const ok = canAfford(state, 1, cost) && popOk;
               const bSprite =
                 bKey === 'house'
                   ? `building_${fObj.spritePrefix}_house_${nextHouseVar}.png`
@@ -1907,6 +1928,10 @@ function renderTilePopover(myTurn) {
                   ? '+5 Pop Cap · 1-turn build · Plains only'
                   : bKey === 'town'
                   ? '+3 Pop Cap · 1-turn build · Frees Villager'
+                  : popCost > 0
+                  ? !popOk
+                    ? `Uses ${popCost} Pop · Pop Full (${pop.current}/${pop.cap})`
+                    : `Uses ${popCost} Pop · 1-turn build · Frees Villager`
                   : '1-turn build · Frees Villager';
               return `
                 <button type="button" class="action-item-btn" data-vbuild="${bKey}" ${!ok ? 'disabled' : ''}>
@@ -1933,7 +1958,7 @@ function renderTilePopover(myTurn) {
               (p, idx) => `
               <button type="button" class="action-item-btn" data-unload="${idx}" ${drops.length === 0 ? 'disabled' : ''}>
                 <span class="action-item-left">
-                  <img src="./assets/sprites/unit_${fObj.spritePrefix}_${p.type}.png" alt="${p.type}" />
+                  <img src="./assets/sprites/${getUnitSpriteFilename(fObj.id, p.type)}" alt="${p.type}" />
                   <span><strong>Unload ${escapeHtml(UNIT_TYPES[p.type].name)}</strong> (${p.hp}/10 HP)</span>
                 </span>
                 <span class="cost-tag">Select Tile</span>
@@ -1946,7 +1971,7 @@ function renderTilePopover(myTurn) {
       actionBlocks.push(`<button id="waitUnitBtn" type="button" class="btn btn-slate" style="width:100%;">Wait</button>`);
     }
 
-    // Tap-on-Unit Sacrifice (works on any owned unit on your turn, including exhausted units)
+    // Tap-on-Unit Sacrifice (works on any owned unit on your turn, including exhausted or automated units)
     if (myTurn && visUnit.team === 1) {
       const cargoCount = Array.isArray(visUnit.cargo) ? visUnit.cargo.length : 0;
       const cargoSuffix = cargoCount > 0 ? ` (+${cargoCount} Aboard)` : '';
@@ -1996,16 +2021,23 @@ function renderTilePopover(myTurn) {
         : `building_${fObj.spritePrefix}_${bldg.type}.png`;
 
     const ownerNote = bldg.team === 1 ? 'Your Structure' : `Enemy (${fObj.name})`;
-    const buildStateNote = bldg.underConstruction
-      ? ' · Completes Next Turn'
-      : bldg.underRepair
-      ? ' · 🔧 Repairing (Full HP Next Turn)'
-      : '';
+    const donkeySpawnNote =
+      bldg.type === 'hq' && bldg.spawningDonkey ? ` · 🫏 Donkey in ${bldg.donkeyTurnsLeft || 1}d` : '';
+    const buildStateNote =
+      (bldg.underConstruction
+        ? ' · Completes Next Turn'
+        : bldg.underRepair
+        ? ' · 🔧 Repairing (Full HP Next Turn)'
+        : '') + donkeySpawnNote;
     const popPill = bDef.popBonus
       ? `<span class="stat-pill" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">${
           bldg.underConstruction ? `+${bDef.popBonus} Pop When Built` : `+${bDef.popBonus} Pop Cap`
         }</span>`
       : '';
+    const popCostPill =
+      (bDef.popCost || 0) > 0
+        ? `<span class="stat-pill" style="color:#93c5fd;border-color:rgba(96,165,250,0.45);">Uses ${bDef.popCost} Pop</span>`
+        : '';
     const gatePill =
       bldg.type === 'gate'
         ? `<span class="stat-pill">${isOccupiedGate ? '🚪 Gate Open' : '🔒 Gate Closed'} (${
@@ -2025,15 +2057,16 @@ function renderTilePopover(myTurn) {
         <span class="stat-pill">Armor: ${bDef.armor}</span>
         <span class="stat-pill">Cover: ${'★'.repeat(bDef.stars) || '0★'}</span>
         ${popPill}
+        ${popCostPill}
         ${gatePill}
       </div>
     `;
 
     const bBlocks = [];
     if (myTurn && !mustSac && bldg.team === 1) {
-      // 0. Damaged Building Repair Option / Cost Preview
+      // 0. Damaged Building Repair Option / Cost Preview (excludes impassable & unrepairable Walls/Gates)
       const bMaxHp = bldg.maxHp || bDef.hp;
-      if (!bldg.underConstruction && !bldg.underRepair && !bDef.impassable && bldg.hp < bMaxHp) {
+      if (!bldg.underConstruction && !bldg.underRepair && !bDef.impassable && !bDef.unrepairable && bldg.hp < bMaxHp) {
         const villagerRepair =
           unit && unit.team === 1 && unit.type === 'villager' && !unit.acted
             ? getRepairableBuildingForVillager(state, unit.id)
@@ -2053,10 +2086,12 @@ function renderTilePopover(myTurn) {
             </button>`);
         } else {
           const estCost = getBuildingRepairCost(state, 1, bldg);
-          bBlocks.push(`
-            <div class="pop-cap-notice-card" style="border-color:rgba(56,189,248,0.42);color:#bae6fd;">
-              🔧 Damaged (${bldg.hp}/${bMaxHp} HP) — Move a Villager onto this structure to repair in 1 turn (${formatRepairCost(estCost)}).
-            </div>`);
+          if (estCost) {
+            bBlocks.push(`
+              <div class="pop-cap-notice-card" style="border-color:rgba(56,189,248,0.42);color:#bae6fd;">
+                🔧 Damaged (${bldg.hp}/${bMaxHp} HP) — Move a Villager onto this structure to repair in 1 turn (${formatRepairCost(estCost)}).
+              </div>`);
+          }
         }
       }
 
@@ -2078,7 +2113,7 @@ function renderTilePopover(myTurn) {
               return `
                 <button type="button" class="action-item-btn" data-spawn="${uKey}" ${!ok ? 'disabled' : ''}>
                   <span class="action-item-left">
-                    <img src="./assets/sprites/unit_${fObj.spritePrefix}_${uKey}.png" alt="${escapeHtml(uDef.name)}" />
+                    <img src="./assets/sprites/${getUnitSpriteFilename(fObj.id, uKey)}" alt="${escapeHtml(uDef.name)}" />
                     <span>
                       <strong style="display:block;font-size:0.8rem;">Train ${escapeHtml(uDef.name)}</strong>
                       <span style="font-size:0.7rem;color:var(--text-muted);">Pwr ${uDef.power} · Arm ${uDef.armor} · Mv ${uDef.move}</span>
@@ -2089,6 +2124,42 @@ function renderTilePopover(myTurn) {
             })
             .join('')
         );
+      }
+
+      // 1b. Kingdom Trade Donkey Caravan at Headquarters (max 1 per player, 2-day spawn, requires N Towns)
+      if (!bldg.underConstruction && bldg.type === 'hq') {
+        const dk = getDonkeySpawnStatus(state, 1);
+        const discount = state.players[1].costDiscountActive;
+        if (dk.activeDonkey) {
+          bBlocks.push(`
+            <div class="pop-cap-notice-card" style="border-color:rgba(250,204,21,0.45);color:#fef08a;">
+              🫏 Trade Donkey Active (${dk.activeDonkey.hp}/${UNIT_TYPES.donkey.hp} HP) — Carrying +${dk.activeDonkey.routeReward || 2}🪙 on route (Max 1 · Uses 1 Pop).
+            </div>`);
+        } else if (dk.spawning) {
+          bBlocks.push(`
+            <div class="pop-cap-notice-card" style="border-color:rgba(250,204,21,0.45);color:#fef08a;">
+              🫏 Spawning Trade Donkey — Arrives in ${dk.turnsLeft} day${dk.turnsLeft === 1 ? '' : 's'} (Uses 1 Pop).
+            </div>`);
+        } else {
+          const dkSub = !dk.meetsTownReq
+            ? `Hold ${dk.requiredTowns} Towns to unlock (${dk.ownedTowns}/${dk.requiredTowns} held)`
+            : dk.hqBusy
+            ? 'HQ already acted this turn · 2-day spawn · 1 Pop'
+            : dk.atPopCap
+            ? `Pop Full (${pop.current}/${pop.cap}) · 2-day spawn · 1 Pop`
+            : `2-day spawn · 1 Pop · Auto-trades (${dk.ownedTowns}/${dk.requiredTowns} Towns)`;
+          bBlocks.push(`
+            <button id="spawnDonkeyBtn" type="button" class="action-item-btn" ${!dk.canSpawn ? 'disabled' : ''}>
+              <span class="action-item-left">
+                <img src="./assets/sprites/npc_trading_donkey.png?v=${BUILD_ASSET_VERSION}" alt="Trade Donkey" />
+                <span>
+                  <strong style="display:block;font-size:0.8rem;">Spawn Trade Donkey (Max 1)</strong>
+                  <span style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(dkSub)}</span>
+                </span>
+              </span>
+              <span class="cost-tag ${discount ? 'discounted' : ''}">${dk.cost.meat}🥩 ${dk.cost.coin}🪙</span>
+            </button>`);
+        }
       }
 
       // 2. Market (available on completed owned HQ & Towns anytime during your turn!)
@@ -2134,14 +2205,15 @@ function renderTilePopover(myTurn) {
             ${unit ? 'Move Unit Out to Seal Gate' : '🧱 Seal Back to Stone Wall'}
           </button>`);
       }
+    }
 
-      // 5. Self-Demolition
-      if (bDef.demolishable) {
-        bBlocks.push(`
-          <button id="demolishBldgBtn" type="button" class="btn btn-danger" style="width:100%;">
-            Demolish ${bldg.underConstruction ? 'Construction Site' : escapeHtml(bDef.name)}
-          </button>`);
-      }
+    // 5. Self-Demolition (also available on pop-consuming structures like Guard Towers during mandatory sacrifice!)
+    if (myTurn && bldg.team === 1 && bDef.demolishable && (!mustSac || (bDef.popCost || 0) > 0)) {
+      const popReliefNote = (bDef.popCost || 0) > 0 ? ` (-${bDef.popCost} Pop)` : '';
+      bBlocks.push(`
+        <button id="demolishBldgBtn" type="button" class="btn btn-danger" style="width:100%;">
+          Demolish ${bldg.underConstruction ? 'Construction Site' : escapeHtml(bDef.name)}${popReliefNote}
+        </button>`);
     }
 
     popoverScrollBodyEl.innerHTML =
@@ -2232,6 +2304,22 @@ function renderTilePopover(myTurn) {
         addLog(res.reason);
       }
     });
+  });
+
+  document.getElementById('spawnDonkeyBtn')?.addEventListener('click', () => {
+    const res = startDonkeySpawn(state, 1);
+    if (res.ok) {
+      vfx.spawnBurst(x, y, 'dust');
+      vfx.addFloatingText(x, y, `🫏 ${res.turnsLeft}d`, '#fde047', 1.0);
+      addLog(`Started spawning Trade Donkey at Headquarters (arrives in ${res.turnsLeft} days).`);
+      selectTile(x, y, {
+        activateEntity: false,
+        openPopover: true,
+        preferredTab: 'building'
+      });
+    } else if (res.reason) {
+      addLog(res.reason);
+    }
   });
 
   popoverScrollBodyEl.querySelectorAll('[data-trade]').forEach(btn => {
@@ -2509,6 +2597,15 @@ function showTurnStartPopups(team) {
         vfx.addFloatingText(ev.x, ev.y, `🔧 +${ev.restored} HP`, '#4ade80', 1.0);
         addLog(`${BUILDING_TYPES[ev.buildingType].name} repaired to full HP at [${ev.x}, ${ev.y}]! Villager is free.`);
       }
+    } else if (ev.type === 'donkey_spawn' && team === 1) {
+      vfx.spawnBurst(ev.x, ev.y, 'dust');
+      vfx.addFloatingText(ev.x, ev.y, '🫏 Caravan Ready!', '#fde047', 1.05);
+      addLog(`🫏 Trade Donkey departed Headquarters carrying +${ev.reward || 2} Coin cargo!`);
+    } else if (ev.type === 'donkey_deliver' && team === 1) {
+      vfx.spawnBurst(ev.x, ev.y, 'sparks');
+      vfx.addFloatingText(ev.x, Math.max(0, ev.y - 0.25), `🫏 +${ev.amount} 🪙`, '#fde047', 1.15);
+      const hubLabel = ev.hubType === 'hq' ? 'Headquarters' : 'Town';
+      addLog(`🫏 Trade Donkey completed route to ${hubLabel} for +${ev.amount} Coin!`);
     } else if (ev.type === 'over_cap_grace' && team === 1) {
       addLog(`⚠️ Over Population Cap (${ev.current}/${ev.cap}) — 1 Turn Grace to build Houses or Towns!`);
     } else if (ev.type === 'must_sacrifice' && team === 1) {
@@ -2857,8 +2954,19 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
 
   // Advance to AI Turn (Team 2)
   endTurn(state);
+  const aiTurnStartEvents = Array.isArray(state.turnEvents) ? [...state.turnEvents] : [];
   aiPlaybackRunning = true;
   refreshHud();
+
+  const preAiVis = computeVisibility(state, 1);
+  for (const tev of aiTurnStartEvents) {
+    if (tev.type === 'donkey_move' && Array.isArray(tev.path) && tev.path.length > 1) {
+      const last = tev.path[tev.path.length - 1];
+      if (preAiVis.visibleTiles.has(`${last[0]},${last[1]}`)) {
+        await vfx.playMove(tev.unitId, tev.path);
+      }
+    }
+  }
 
   const aiEvents = runAiTurn(state);
   const { visibleTiles } = computeVisibility(state, 1);
@@ -2882,11 +2990,16 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
       if (visibleTiles.has(`${cr.targetX},${cr.targetY}`) || visibleTiles.has(`${cr.fromX},${cr.fromY}`)) {
         await vfx.playCombat(cr);
       }
-      addLog(
-        `AI ${cr.isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
-          cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
-        } for -${cr.damage} HP.`
-      );
+      if (cr.lootedCoins > 0) {
+        vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.35), `AI +${cr.lootedCoins} 🪙 Plundered!`, '#f87171', 1.1);
+        addLog(`AI destroyed your Trade Donkey and plundered +${cr.lootedCoins} Coin!`);
+      } else {
+        addLog(
+          `AI ${cr.isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
+            cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
+          } for -${cr.damage} HP.`
+        );
+      }
     }
   }
 
@@ -2898,6 +3011,15 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
 
   // Return to Player Turn (Team 1)
   endTurn(state);
+  const p1DonkeyMoves = (state.turnEvents || []).filter(
+    ev => ev.type === 'donkey_move' && Array.isArray(ev.path) && ev.path.length > 1
+  );
+  if (p1DonkeyMoves.length > 0) {
+    refreshHud();
+    for (const dm of p1DonkeyMoves) {
+      await vfx.playMove(dm.unitId, dm.path);
+    }
+  }
   showTurnStartPopups(1);
   if (!checkAndShowVictory()) {
     showTurnBanner(state.day);
