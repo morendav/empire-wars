@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261227e" />
+  <link rel="stylesheet" href="./styles.css?v=20261227f" />
 </head>
 <body>
   <div class="app-shell">
@@ -265,9 +265,10 @@
           </section>
 
           <section class="parchment-section">
-            <h3>IV. Base Building, Stone Walls &amp; Gates</h3>
+            <h3>IV. Base Building, Repairs, Stone Walls &amp; Gates</h3>
             <ul>
-              <li><strong>Villager Structures (1 Turn):</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, and <strong>Guard Towers</strong> on open Plains.</li>
+              <li><strong>Villager Structures &amp; Healing:</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, and <strong>Guard Towers</strong> on open Plains (all take 1 turn). Friendly units recover <code>+2 HP/day</code> directly on an owned <strong>HQ</strong> or <strong>Town</strong>, or <code>+1 HP/day</code> when standing orthogonally adjacent.</li>
+              <li><strong>1-Turn Civilian Repairs:</strong> Stand a <strong>Villager</strong> on any damaged owned building (including traversable <strong>Wall Gates</strong>) to repair it back to full HP in 1 turn. Repair costs scale with missing HP and never exceed the structure's rebuild cost.</li>
               <li><strong>Instant Stone Walls &amp; Gates:</strong> Tap any empty Plains or Forest square within your Line of Sight to erect an impassable <strong>Stone Wall</strong> without a Villager (clearing Forest into Plains), or activate <strong>Wall Builder Mode</strong> to place multiple walls rapidly. Straight horizontal or vertical wall segments can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
             </ul>
           </section>
@@ -429,6 +430,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261227e"></script>
+  <script type="module" src="./src/main.js?v=20261227f"></script>
 </body>
 </html>

@@ -389,15 +389,17 @@ export const BUILDING_TYPES = {
     id: 'hq',
     name: 'Headquarters',
     cost: { wood: 0, coin: 0 },
+    repairMaxCost: { wood: 5, coin: 4 },
     hp: 25,
     armor: 4,
     stars: 4,
     vision: 3,
     spawns: ['villager'],
     heals: 2,
+    adjacentHeals: 1,
     popBonus: 5,
     demolishable: false,
-    desc: 'Provides +5 Pop Cap, spawns Villagers & heals +2 HP/turn. Losing HQ loses the battle.'
+    desc: 'Provides +5 Pop Cap, spawns Villagers & heals +2 HP/turn (+1 HP/turn adjacent). Losing HQ loses the battle.'
   },
   town: {
     id: 'town',
@@ -409,10 +411,11 @@ export const BUILDING_TYPES = {
     vision: 3,
     spawns: ['villager'],
     heals: 2,
+    adjacentHeals: 1,
     popBonus: 3,
     requiresTownSite: true,
     demolishable: true,
-    desc: 'Built on unoccupied Town sites. Provides +3 Pop Cap, spawns Villagers & heals +2 HP/turn.'
+    desc: 'Built on unoccupied Town sites. Provides +3 Pop Cap, spawns Villagers & heals +2 HP/turn (+1 HP/turn adjacent).'
   },
   house: {
     id: 'house',
@@ -496,6 +499,7 @@ export const BUILDING_TYPES = {
     id: 'gate',
     name: 'Wall Gate',
     cost: { wood: 0, coin: 0 },
+    repairMaxCost: { wood: 1, coin: 1 },
     hp: 10,
     armor: 4,
     stars: 3,

@@ -11,6 +11,10 @@ import {
   executeCombat,
   previewCombat,
   startVillagerBuild,
+  getBuildingRepairCost,
+  getRepairableBuildingForVillager,
+  startVillagerRepair,
+  getUnitTurnHealInfo,
   canPlaceWallAt,
   placeWall,
   flipWallOrientation,
@@ -38,6 +42,7 @@ import {
   computeTeamArmyValue,
   endTurn
 } from '../src/engine.js';
+import { BUILDING_TYPES } from '../src/constants.js';
 import { runAiTurn } from '../src/ai.js';
 
 test('CRIT-003 & CRIT-008: Starting state, 16x16 grid, orthogonal movement & Siege restrictions', () => {
@@ -1146,10 +1151,164 @@ test('Same-Type Unit Combining (Join): 3+2 -> 5 HP, Option A overflow refund, -1
   assert.equal(w2.cargo.length, 2);
 });
 
+test('HQ & Town Healing: +1 HP/turn for orthogonally adjacent friendly units (+2 HP/turn on tile, non-stacking)', () => {
+  const s = createGameState({ playerFaction: 'egyptians', aiFaction: 'greeks', mapSize: 'small', seed: 91 });
+  const hq = s.buildings.find(b => b.team === 1 && b.type === 'hq');
+  s.units = s.units.filter(u => u.team === 2);
 
+  // Place a completed owned Town near HQ so a tile sits adjacent to BOTH HQ and Town
+  const town = {
+    id: 700,
+    x: hq.x + 2,
+    y: hq.y,
+    team: 1,
+    faction: 'egyptians',
+    type: 'town',
+    hp: 15,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0,
+    builderId: null,
+    shapeIndex: 0
+  };
+  s.buildings.push(town);
 
+  // Unit A: directly ON HQ -> +2 HP/turn
+  const onHq = { id: 701, x: hq.x, y: hq.y, team: 1, faction: 'egyptians', type: 'knight', hp: 5, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] };
+  // Unit B: orthogonally adjacent to BOTH HQ and Town -> +1 HP/turn (non-stacking)
+  const adjBoth = { id: 702, x: hq.x + 1, y: hq.y, team: 1, faction: 'egyptians', type: 'spearman', hp: 6, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] };
+  // Unit C: diagonally adjacent to Town only -> 0 HP/turn
+  const diagTown = { id: 703, x: town.x + 1, y: town.y - 1, team: 1, faction: 'egyptians', type: 'archer', hp: 6, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] };
+  // Unit D: wounded Villager harvesting Forest orthogonally adjacent to Town -> heals +1 HP AND gathers +1 Wood
+  s.grid[town.y + 1][town.x] = 'forest';
+  const adjVillager = { id: 704, x: town.x, y: town.y + 1, team: 1, faction: 'egyptians', type: 'villager', hp: 7, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] };
 
+  s.units.push(onHq, adjBoth, diagTown, adjVillager);
+  assert.equal(getUnitTurnHealInfo(s, onHq)?.amount, 2);
+  assert.equal(getUnitTurnHealInfo(s, adjBoth)?.amount, 1);
+  assert.equal(getUnitTurnHealInfo(s, diagTown), null);
 
+  const woodBefore = s.players[1].resources.wood;
+  endTurn(s); // AI turn
+  endTurn(s); // Player 1 turn start
 
+  assert.equal(onHq.hp, 7);
+  assert.equal(adjBoth.hp, 7);
+  assert.equal(diagTown.hp, 6);
+  assert.equal(adjVillager.hp, 8);
+  assert.equal(s.players[1].resources.wood, woodBefore + 1);
+});
 
+test('1-Turn Civilian Building Repair: damage-scaled Wood/Coin cost strictly <= rebuild cost & full HP restoration', () => {
+  const s = createGameState({ playerFaction: 'greeks', aiFaction: 'vikings', mapSize: 'small', seed: 92 });
+  s.players[1].resources = { meat: 20, wood: 30, coin: 30 };
 
+  // 1. Verify repair cost monotonic scaling & strict <= rebuild cost cap across all traversable building types & HP values
+  for (const type of ['house', 'town', 'barracks', 'stables', 'workshop', 'tower', 'gate', 'hq']) {
+    const bDef = BUILDING_TYPES[type];
+    const maxRef = bDef.repairMaxCost || bDef.cost;
+    let prevTotal = 0;
+    for (let missing = 1; missing < bDef.hp; missing++) {
+      const dummy = { type, hp: bDef.hp - missing, maxHp: bDef.hp };
+      const c = getBuildingRepairCost(s, 1, dummy);
+      assert.ok(c.wood >= 0 && c.wood <= maxRef.wood, `${type} missing ${missing}: wood ${c.wood} > ${maxRef.wood}`);
+      assert.ok(c.coin >= 0 && c.coin <= maxRef.coin, `${type} missing ${missing}: coin ${c.coin} > ${maxRef.coin}`);
+      const total = c.wood + c.coin;
+      assert.ok(total >= 1, `${type} missing ${missing} should cost at least 1 resource`);
+      assert.ok(total >= prevTotal, `${type} repair cost should scale monotonically with damage`);
+      prevTotal = total;
+    }
+  }
+
+  // Also verify under Greek Athena's Patronage (50%-off rounded up): repair cost never exceeds discounted rebuild cost
+  activateCommanderPower(s, 1);
+  for (const type of ['house', 'town', 'barracks', 'stables', 'workshop', 'tower']) {
+    const bDef = BUILDING_TYPES[type];
+    const discWood = Math.ceil(bDef.cost.wood / 2);
+    const discCoin = Math.ceil(bDef.cost.coin / 2);
+    for (let hp = 1; hp < bDef.hp; hp++) {
+      const c = getBuildingRepairCost(s, 1, { type, hp, maxHp: bDef.hp });
+      assert.ok(c.wood <= discWood && c.coin <= discCoin);
+    }
+  }
+  s.players[1].costDiscountActive = false;
+
+  // 2. End-to-end 1-turn repair lifecycle on a damaged Barracks (4/15 HP) & House pop-cap preservation
+  const barracks = {
+    id: 801,
+    x: 6,
+    y: 6,
+    team: 1,
+    faction: 'greeks',
+    type: 'barracks',
+    hp: 4,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0,
+    builderId: null,
+    shapeIndex: 0
+  };
+  s.buildings.push(barracks);
+  const villager = s.units.find(u => u.team === 1 && u.type === 'villager');
+  villager.x = 6;
+  villager.y = 6;
+  villager.moved = false;
+  villager.acted = false;
+
+  const repInfo = getRepairableBuildingForVillager(s, villager.id);
+  assert.ok(repInfo);
+  assert.equal(repInfo.missingHp, 11);
+  assert.ok(repInfo.cost.wood <= BUILDING_TYPES.barracks.cost.wood);
+  assert.ok(repInfo.cost.coin <= BUILDING_TYPES.barracks.cost.coin);
+
+  const woodBefore = s.players[1].resources.wood;
+  const coinBefore = s.players[1].resources.coin;
+  const started = startVillagerRepair(s, villager.id);
+  assert.equal(started.ok, true);
+  assert.equal(barracks.underRepair, true);
+  assert.equal(villager.acted, true);
+  assert.equal(s.players[1].resources.wood, woodBefore - started.cost.wood);
+  assert.equal(s.players[1].resources.coin, coinBefore - started.cost.coin);
+  assert.equal(describeUnitActivity(s, villager).mapBadge, '🔧');
+
+  // Advance through AI turn back to Player 1 turn -> Barracks is restored to 15/15 HP and Villager is free!
+  endTurn(s);
+  endTurn(s);
+  assert.equal(barracks.underRepair, false);
+  assert.equal(barracks.hp, 15);
+  assert.equal(villager.acted, false);
+  assert.ok(s.turnEvents.some(e => e.type === 'repair_complete' && e.buildingType === 'barracks'));
+});
+
+test('Advance Wars Fixed Team Unit Facing: Team 1 always faces right (+1) and Team 2 always faces left (-1)', () => {
+  const s = createGameState({ playerFaction: 'vikings', aiFaction: 'egyptians', mapSize: 'small', seed: 93, fogOfWar: false });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+    }
+  }
+  s.units = [
+    { id: 901, x: 8, y: 8, team: 1, faction: 'vikings', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] },
+    { id: 902, x: 5, y: 8, team: 2, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, facing: -1, cargo: [] }
+  ];
+
+  // Move Player 1 Cavalry LEFT from x=8 to x=6 and attack enemy to its LEFT at x=5: must stay facing +1 (right)!
+  const mv = moveUnit(s, 901, 6, 8);
+  assert.equal(mv.ok, true);
+  assert.equal(s.units[0].facing, 1);
+
+  const atk = executeCombat(s, 901, 5, 8, false);
+  assert.equal(atk.ok, true);
+  assert.equal(s.units[0].facing, 1);
+  assert.equal(s.units[1].facing, -1);
+
+  // Saved snapshots with legacy flipped facings also normalize on load
+  const snap = serializeGameState(s);
+  snap.units[0].facing = -1;
+  snap.units[1].facing = 1;
+  const loaded = deserializeGameState(snap);
+  assert.equal(loaded.units[0].facing, 1);
+  assert.equal(loaded.units[1].facing, -1);
+});

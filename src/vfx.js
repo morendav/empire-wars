@@ -397,7 +397,7 @@ export class VfxManager {
         y: r.targetY,
         hp: r.defenderStartHp,
         maxHp: r.defenderStartHp,
-        facing: r.fromX < r.targetX ? -1 : 1
+        facing: r.defenderTeam === 2 ? -1 : 1
       });
     }
     if (r.attackerDestroyed) {
@@ -411,7 +411,7 @@ export class VfxManager {
         y: r.fromY,
         hp: r.attackerStartHp,
         maxHp: r.attackerStartHp,
-        facing: r.targetX >= r.fromX ? 1 : -1
+        facing: r.attackerTeam === 2 ? -1 : 1
       });
     }
     return ghosts;

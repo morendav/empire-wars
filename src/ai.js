@@ -5,7 +5,7 @@ import {
   BUILDING_TYPES,
   AI_DIFFICULTIES,
   AI_PLAYSTYLES
-} from './constants.js?v=20261227e';
+} from './constants.js?v=20261227f';
 import {
   getUnitAt,
   getBuildingAt,
@@ -18,6 +18,9 @@ import {
   executeCombat,
   getBuildableByVillager,
   startVillagerBuild,
+  getBuildingRepairCost,
+  getRepairableBuildingForVillager,
+  startVillagerRepair,
   canPlaceWallAt,
   placeWall,
   convertWallToGate,
@@ -30,7 +33,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261227e';
+} from './engine.js?v=20261227f';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
@@ -50,7 +53,7 @@ function pickAiSacrificeUnit(state, team) {
     if (u.type === 'villager' && villagerCount <= 2) keepScore += 45;
     if (u.type === 'villager') {
       const bHere = getBuildingAt(state, u.x, u.y);
-      if (bHere && bHere.underConstruction) keepScore += 80;
+      if (bHere && (bHere.underConstruction || bHere.underRepair)) keepScore += 80;
     }
     return { u, keepScore };
   });
@@ -345,6 +348,14 @@ function handleAiMilitaryUnit(state, unit, enemyTeam, events, diff, style) {
     const bHere = getBuildingAt(state, tx, ty);
     if (bHere && bHere.team === unit.team && BUILDING_TYPES[bHere.type].spawns.length > 0 && unit.hp >= 8) {
       score -= 12;
+    } else if (!bHere && unit.hp <= 6) {
+      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+        const nb = getBuildingAt(state, tx + dx, ty + dy);
+        if (nb && nb.team === unit.team && !nb.underConstruction && (BUILDING_TYPES[nb.type]?.adjacentHeals || 0) > 0) {
+          score += 8;
+          break;
+        }
+      }
     }
 
     if (score > bestTileScore) {
@@ -394,6 +405,13 @@ function handleAiVillager(state, villager, events, style) {
   const canBuildType = type =>
     canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES[type].cost));
 
+  // If already standing on a damaged friendly building and can afford to repair it, do so immediately
+  const standingRepair = getRepairableBuildingForVillager(state, villager.id);
+  if (standingRepair && standingRepair.affordable && !needsHousingUrgently) {
+    startVillagerRepair(state, villager.id);
+    return;
+  }
+
   let desiredBuild = null;
   if (needsHousingUrgently && canBuildType('house')) {
     desiredBuild = 'house';
@@ -416,25 +434,44 @@ function handleAiVillager(state, villager, events, style) {
 
   const { parent, stoppable } = getReachableTiles(state, villager.id);
   const canAffordTown = canBuildType('town');
+  const myHq = myBuildings.find(b => b.type === 'hq') || { x: villager.x, y: villager.y };
+  const urgentHqRepair =
+    myHq.id &&
+    !myHq.underRepair &&
+    myHq.hp <= (myHq.maxHp || BUILDING_TYPES.hq.hp) * 0.65 &&
+    canAfford(state, team, getBuildingRepairCost(state, team, myHq));
 
   const curTerrain = state.grid[villager.y][villager.x];
   if (
     TERRAIN_TYPES[curTerrain].resource &&
     !getBuildingAt(state, villager.x, villager.y) &&
     hasBarracks &&
-    !(needsHousingUrgently && desiredBuild === 'house')
+    !(needsHousingUrgently && desiredBuild === 'house') &&
+    !urgentHqRepair
   ) {
     waitUnit(state, villager.id);
     return;
   }
 
-  const myHq = myBuildings.find(b => b.type === 'hq') || { x: villager.x, y: villager.y };
   const goals = [];
   for (let y = 0; y < state.size; y++) {
     for (let x = 0; x < state.size; x++) {
-      if (getBuildingAt(state, x, y)) continue;
+      const bAt = getBuildingAt(state, x, y);
       const occ = getUnitAt(state, x, y);
       if (occ && occ.id !== villager.id) continue;
+      if (bAt) {
+        if (
+          bAt.team === team &&
+          !bAt.underConstruction &&
+          !bAt.underRepair &&
+          !BUILDING_TYPES[bAt.type]?.impassable &&
+          bAt.hp <= (bAt.maxHp || BUILDING_TYPES[bAt.type].hp) * 0.7 &&
+          canAfford(state, team, getBuildingRepairCost(state, team, bAt))
+        ) {
+          goals.push({ x, y, priority: bAt.type === 'hq' ? 24 : 14 });
+        }
+        continue;
+      }
       const t = state.grid[y][x];
       if (TERRAIN_TYPES[t].resource) goals.push({ x, y, priority: 10 });
       else if (t === 'town_site' && canAffordTown) goals.push({ x, y, priority: 16 });
@@ -449,7 +486,23 @@ function handleAiVillager(state, villager, events, style) {
     const occ = getUnitAt(state, tx, ty);
     if (occ && occ.id !== villager.id) continue;
     const bHere = getBuildingAt(state, tx, ty);
-    if (bHere) continue;
+    if (bHere) {
+      if (
+        bHere.team === team &&
+        !bHere.underConstruction &&
+        !bHere.underRepair &&
+        !BUILDING_TYPES[bHere.type]?.impassable &&
+        bHere.hp <= (bHere.maxHp || BUILDING_TYPES[bHere.type].hp) * 0.7 &&
+        canAfford(state, team, getBuildingRepairCost(state, team, bHere))
+      ) {
+        const repScore = bHere.type === 'hq' ? 115 : 82;
+        if (repScore > bestScore) {
+          bestScore = repScore;
+          chosen = { x: tx, y: ty };
+        }
+      }
+      continue;
+    }
 
     const t = state.grid[ty][tx];
     let score = 0;
@@ -498,6 +551,11 @@ function handleAiVillager(state, villager, events, style) {
   }
 
   if (!villager.acted) {
+    const repAfterMove = getRepairableBuildingForVillager(state, villager.id);
+    if (repAfterMove && repAfterMove.affordable) {
+      startVillagerRepair(state, villager.id);
+      return;
+    }
     const buildable = getBuildableByVillager(state, villager.id);
     if (buildable.includes('town') && canAffordTown) {
       startVillagerBuild(state, villager.id, 'town');

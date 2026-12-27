@@ -12,8 +12,8 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   COMBAT_MATCHUPS
-} from './constants.js?v=20261227e';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227e';
+} from './constants.js?v=20261227f';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227f';
 
 function createEmptyTeamStats() {
   return {
@@ -373,13 +373,19 @@ export function sacrificeUnit(state, team, unitId) {
   const cargoCount = Array.isArray(unit.cargo) ? unit.cargo.length : 0;
   const popFreed = 1 + cargoCount;
 
-  // If sacrificing a Villager currently constructing a building site, cancel the unfinished scaffolding
+  // If sacrificing a Villager currently constructing or repairing a building, cancel the active job
   let cancelledConstruction = null;
+  let cancelledRepair = null;
   if (unit.type === 'villager') {
     const bHere = getBuildingAt(state, unit.x, unit.y);
     if (bHere && bHere.team === team && bHere.underConstruction) {
       cancelledConstruction = bHere;
       state.buildings = state.buildings.filter(b => b.id !== bHere.id);
+    } else if (bHere && bHere.team === team && bHere.underRepair && (!bHere.repairerId || bHere.repairerId === unit.id)) {
+      cancelledRepair = bHere;
+      bHere.underRepair = false;
+      bHere.repairTurnsLeft = 0;
+      bHere.repairerId = null;
     }
   }
 
@@ -396,6 +402,7 @@ export function sacrificeUnit(state, team, unitId) {
     popFreed,
     cargoCount,
     cancelledConstruction,
+    cancelledRepair,
     popStatus
   };
 }
@@ -480,7 +487,9 @@ export function canCombineUnits(unit, target, state = null) {
     state &&
     Array.isArray(state.buildings) &&
     state.buildings.some(
-      b => b.underConstruction && (b.builderId === unit.id || b.builderId === target.id)
+      b =>
+        (b.underConstruction && (b.builderId === unit.id || b.builderId === target.id)) ||
+        (b.underRepair && (b.repairerId === unit.id || b.repairerId === target.id))
     )
   ) {
     return false;
@@ -779,7 +788,7 @@ export function moveUnit(state, unitId, toX, toY) {
     if (occ && occ.team !== unit.team) {
       // Stop right before the hidden unit and end unit's action (classic Advance Wars trap!)
       const [prevX, prevY] = path[i - 1];
-      if (prevX !== unit.x) unit.facing = prevX > unit.x ? 1 : -1;
+      unit.facing = unit.team === 1 ? 1 : -1;
       unit.x = prevX;
       unit.y = prevY;
       unit.moved = true;
@@ -789,7 +798,7 @@ export function moveUnit(state, unitId, toX, toY) {
   }
 
   const movedTile = toX !== unit.x || toY !== unit.y;
-  if (toX !== unit.x) unit.facing = toX > unit.x ? 1 : -1;
+  unit.facing = unit.team === 1 ? 1 : -1;
 
   const occ = getUnitAt(state, toX, toY);
   if (
@@ -1135,13 +1144,6 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
     ? getBuildingById(state, result.defenderId)
     : getUnitById(state, result.defenderId);
 
-  if (!isTower && targetX !== attacker.x) {
-    attacker.facing = targetX > attacker.x ? 1 : -1;
-  }
-  if (!result.isBuilding && attacker.x !== defender.x) {
-    defender.facing = attacker.x > defender.x ? 1 : -1;
-  }
-
   if (state.stats) {
     if (state.stats[attacker.team]) {
       state.stats[attacker.team].damageDealt += result.damage;
@@ -1150,6 +1152,16 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
       state.stats[defender.team].damageDealt += result.counterDamage;
     }
   }
+
+  const cancelRepairIfRepairerDied = deadUnit => {
+    if (!deadUnit || deadUnit.type !== 'villager') return;
+    const bAt = getBuildingAt(state, deadUnit.x, deadUnit.y);
+    if (bAt && bAt.team === deadUnit.team && bAt.underRepair && (!bAt.repairerId || bAt.repairerId === deadUnit.id)) {
+      bAt.underRepair = false;
+      bAt.repairTurnsLeft = 0;
+      bAt.repairerId = null;
+    }
+  };
 
   defender.hp = result.defenderEndHp;
   let combatMilestone = null;
@@ -1167,6 +1179,7 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
         };
       }
     } else {
+      cancelRepairIfRepairerDied(defender);
       const cargoLost = Array.isArray(defender.cargo) ? defender.cargo.length : 0;
       state.units = state.units.filter(u => u.id !== defender.id);
       if (state.stats && state.stats[defender.team]) {
@@ -1182,6 +1195,7 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
     attacker.moved = true;
     attacker.acted = true;
     if (result.attackerDestroyed) {
+      cancelRepairIfRepairerDied(attacker);
       const attCargoLost = Array.isArray(attacker.cargo) ? attacker.cargo.length : 0;
       state.units = state.units.filter(u => u.id !== attacker.id);
       if (state.stats && state.stats[attacker.team]) {
@@ -1200,7 +1214,7 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
 }
 
 /**
- * Villager Construction, Walls, Self-Demolition & Spawning (REQ-003, REQ-005, REQ-012, REQ-015)
+ * Villager Construction, 1-Turn Building Repair, Walls, Self-Demolition & Spawning (REQ-003, REQ-005, REQ-012, REQ-015)
  */
 export function getBuildableByVillager(state, villagerId) {
   const v = getUnitById(state, villagerId);
@@ -1258,6 +1272,82 @@ export function startVillagerBuild(state, villagerId, buildingType) {
   v.moved = true;
   v.acted = true;
   return { ok: true, building: site, cost };
+}
+
+/**
+ * Computes scaled Wood & Coin repair cost for a damaged building:
+ * scales proportionally with missing HP fraction and is strictly <= the effective cost of rebuilding it.
+ */
+export function getBuildingRepairCost(state, team, building) {
+  if (!building) return { wood: 0, coin: 0 };
+  const bDef = BUILDING_TYPES[building.type];
+  if (!bDef) return { wood: 0, coin: 0 };
+  const maxHp = building.maxHp || bDef.hp;
+  const missingHp = Math.max(0, maxHp - building.hp);
+  if (missingHp <= 0) return { wood: 0, coin: 0 };
+
+  const baseCap = bDef.repairMaxCost || bDef.cost || { wood: 0, coin: 0 };
+  const maxAllowed = getEffectiveCost(state, team, baseCap);
+  const frac = Math.min(1, missingHp / maxHp);
+
+  let wood = Math.min(maxAllowed.wood, Math.round(maxAllowed.wood * frac));
+  let coin = Math.min(maxAllowed.coin, Math.round(maxAllowed.coin * frac));
+  if (wood + coin === 0) {
+    if (maxAllowed.wood > 0) wood = 1;
+    else if (maxAllowed.coin > 0) coin = 1;
+  }
+  return { wood, coin };
+}
+
+export function getRepairableBuildingForVillager(state, villagerId) {
+  const v = getUnitById(state, villagerId);
+  if (!v || v.type !== 'villager' || v.acted || v.team !== state.activeTeam) return null;
+  if (isMandatorySacrificeActive(state, v.team)) return null;
+
+  const b = getBuildingAt(state, v.x, v.y);
+  if (!b || b.team !== v.team || b.underConstruction || b.underRepair) return null;
+  const bDef = BUILDING_TYPES[b.type];
+  if (!bDef || bDef.impassable) return null;
+
+  const maxHp = b.maxHp || bDef.hp;
+  if (b.hp >= maxHp) return null;
+
+  const cost = getBuildingRepairCost(state, v.team, b);
+  return {
+    building: b,
+    cost,
+    affordable: canAfford(state, v.team, cost),
+    missingHp: maxHp - b.hp,
+    maxHp
+  };
+}
+
+export function startVillagerRepair(state, villagerId) {
+  const v = getUnitById(state, villagerId);
+  if (v && isMandatorySacrificeActive(state, v.team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+  const info = getRepairableBuildingForVillager(state, villagerId);
+  if (!info) {
+    return { ok: false, reason: 'No damaged owned building here to repair.' };
+  }
+  if (!info.affordable) {
+    return { ok: false, reason: 'Insufficient Wood or Coin to repair.' };
+  }
+
+  spendResources(state, v.team, info.cost);
+  info.building.underRepair = true;
+  info.building.repairTurnsLeft = 1;
+  info.building.repairerId = v.id;
+  v.moved = true;
+  v.acted = true;
+  return {
+    ok: true,
+    building: info.building,
+    cost: info.cost,
+    missingHp: info.missingHp,
+    maxHp: info.maxHp
+  };
 }
 
 export function canPlaceWallAt(state, team, x, y) {
@@ -1601,8 +1691,15 @@ export function activateCommanderPower(state, team) {
   if (p.faction === 'egyptians') {
     for (const u of state.units) {
       if (u.team === team) {
-        u.moved = false;
-        u.acted = false;
+        const lockedOnJob = state.buildings.some(
+          b =>
+            (b.underConstruction && b.builderId === u.id) ||
+            (b.underRepair && b.repairerId === u.id)
+        );
+        if (!lockedOnJob) {
+          u.moved = false;
+          u.acted = false;
+        }
       }
     }
     for (const b of state.buildings) {
@@ -1627,6 +1724,34 @@ export function activateCommanderPower(state, team) {
   });
 
   return { ok: true, faction: p.faction, powerName };
+}
+
+/**
+ * Returns turn-start healing info for a unit:
+ * - Standing directly on an owned completed HQ or Town: +2 HP/turn
+ * - Standing orthogonally adjacent (up/down/left/right) to an owned completed HQ or Town: +1 HP/turn
+ */
+export function getUnitTurnHealInfo(state, unit) {
+  if (!state || !unit) return null;
+  const bUnder = getBuildingAt(state, unit.x, unit.y);
+  if (bUnder && bUnder.team === unit.team && !bUnder.underConstruction && BUILDING_TYPES[bUnder.type]?.heals > 0) {
+    return {
+      amount: BUILDING_TYPES[bUnder.type].heals,
+      building: bUnder,
+      adjacent: false
+    };
+  }
+  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    const nb = getBuildingAt(state, unit.x + dx, unit.y + dy);
+    if (nb && nb.team === unit.team && !nb.underConstruction && (BUILDING_TYPES[nb.type]?.adjacentHeals || 0) > 0) {
+      return {
+        amount: BUILDING_TYPES[nb.type].adjacentHeals,
+        building: nb,
+        adjacent: true
+      };
+    }
+  }
+  return null;
 }
 
 /**
@@ -1685,7 +1810,7 @@ export function endTurn(state) {
     }
   }
 
-  // 3. Complete 1-turn Under-Construction buildings & free Villager (DEC-005)
+  // 3. Complete 1-turn Under-Construction & 1-turn Under-Repair buildings & free Villager (DEC-005)
   for (const b of state.buildings) {
     if (b.team === nextTeam && b.underConstruction) {
       b.turnsLeft -= 1;
@@ -1699,23 +1824,46 @@ export function endTurn(state) {
           state.stats[nextTeam].buildingsBuilt += 1;
         }
       }
+    } else if (b.team === nextTeam && b.underRepair) {
+      b.repairTurnsLeft = (b.repairTurnsLeft || 1) - 1;
+      if (b.repairTurnsLeft <= 0) {
+        const prevHp = b.hp;
+        const fullHp = BUILDING_TYPES[b.type].hp;
+        b.underRepair = false;
+        b.repairTurnsLeft = 0;
+        b.repairerId = null;
+        b.hp = fullHp;
+        b.maxHp = fullHp;
+        b.acted = false;
+        state.turnEvents.push({
+          type: 'repair_complete',
+          x: b.x,
+          y: b.y,
+          buildingType: b.type,
+          restored: Math.max(0, fullHp - prevHp)
+        });
+      } else {
+        b.acted = false;
+      }
     } else if (b.team === nextTeam) {
       b.acted = false;
     }
   }
 
-  // 4. Refresh units, apply HQ/Town +2 HP healing, and auto-harvest +1 resources
+  // 4. Refresh units, apply HQ/Town healing (+2 HP on tile, +1 HP adjacent), and auto-harvest +1 resources
   for (const u of state.units) {
     if (u.team !== nextTeam) continue;
     u.moved = false;
     u.acted = false;
+    u.facing = u.team === 1 ? 1 : -1;
 
     const bUnder = getBuildingAt(state, u.x, u.y);
-    if (bUnder && bUnder.team === nextTeam && !bUnder.underConstruction && BUILDING_TYPES[bUnder.type].heals) {
-      if (u.hp < u.maxHp) {
-        const healed = Math.min(u.maxHp - u.hp, BUILDING_TYPES[bUnder.type].heals);
+    if (u.hp < u.maxHp) {
+      const healInfo = getUnitTurnHealInfo(state, u);
+      if (healInfo && healInfo.amount > 0) {
+        const healed = Math.min(u.maxHp - u.hp, healInfo.amount);
         u.hp += healed;
-        state.turnEvents.push({ type: 'heal', x: u.x, y: u.y, amount: healed });
+        state.turnEvents.push({ type: 'heal', x: u.x, y: u.y, amount: healed, adjacent: healInfo.adjacent });
       }
     }
 
@@ -1809,13 +1957,33 @@ export function describeUnitActivity(state, unit) {
   const terrainKey = state.grid[unit.y][unit.x];
   const tDef = TERRAIN_TYPES[terrainKey];
   const bHere = getBuildingAt(state, unit.x, unit.y);
+  const healInfo = unit.hp < unit.maxHp ? getUnitTurnHealInfo(state, unit) : null;
+
+  if (unit.type === 'villager' && bHere && bHere.underRepair) {
+    const bName = BUILDING_TYPES[bHere.type].name;
+    const fullHp = bHere.maxHp || BUILDING_TYPES[bHere.type].hp;
+    return {
+      icon: '🔧',
+      title: `Repairing ${bName}`,
+      detail: `Restores full ${fullHp} HP at the start of your next turn`,
+      tone: 'sky',
+      mapBadge: '🔧'
+    };
+  }
 
   if (bHere && bHere.type === 'gate') {
+    const canPatchGate =
+      unit.type === 'villager' &&
+      bHere.team === unit.team &&
+      !bHere.underRepair &&
+      bHere.hp < (bHere.maxHp || BUILDING_TYPES.gate.hp);
     return {
-      icon: '🚪',
-      title: 'Holding Open Wall Gate',
-      detail: 'Gate stays open while occupied (+3★ Defense Cover)',
-      tone: 'gold',
+      icon: canPatchGate ? '🔧' : '🚪',
+      title: canPatchGate ? 'Holding Damaged Wall Gate' : 'Holding Open Wall Gate',
+      detail: canPatchGate
+        ? `Gate open (${bHere.hp}/${bHere.maxHp || BUILDING_TYPES.gate.hp} HP) · Can repair in 1 turn`
+        : 'Gate stays open while occupied (+3★ Defense Cover)',
+      tone: canPatchGate ? 'sky' : 'gold',
       mapBadge: null
     };
   }
@@ -1829,6 +1997,22 @@ export function describeUnitActivity(state, unit) {
         detail: 'Completes at the start of your next turn',
         tone: 'sky',
         mapBadge: '🔨'
+      };
+    }
+    if (
+      bHere &&
+      bHere.team === unit.team &&
+      !bHere.underConstruction &&
+      !bHere.underRepair &&
+      bHere.hp < (bHere.maxHp || BUILDING_TYPES[bHere.type].hp)
+    ) {
+      const bName = BUILDING_TYPES[bHere.type].name;
+      return {
+        icon: '🔧',
+        title: `On Damaged ${bName} (${bHere.hp}/${bHere.maxHp || BUILDING_TYPES[bHere.type].hp} HP)`,
+        detail: 'Ready to repair to full HP in 1 turn',
+        tone: 'sky',
+        mapBadge: null
       };
     }
     if (!bHere && terrainKey === 'mountain') {
@@ -1883,11 +2067,13 @@ export function describeUnitActivity(state, unit) {
         mapBadge: null
       };
     }
-    if (bHere && bHere.team === unit.team && !bHere.underConstruction && BUILDING_TYPES[bHere.type].heals && unit.hp < unit.maxHp) {
+    if (healInfo) {
       return {
         icon: '⛺',
-        title: `Resting at ${BUILDING_TYPES[bHere.type].name}`,
-        detail: 'Recovering +2 HP at the start of your turn',
+        title: healInfo.adjacent
+          ? `Recuperating near ${BUILDING_TYPES[healInfo.building.type].name}`
+          : `Resting at ${BUILDING_TYPES[healInfo.building.type].name}`,
+        detail: `Recovering +${healInfo.amount} HP at the start of your turn`,
         tone: 'emerald',
         mapBadge: null
       };
@@ -1921,11 +2107,13 @@ export function describeUnitActivity(state, unit) {
     };
   }
 
-  if (bHere && bHere.team === unit.team && !bHere.underConstruction && BUILDING_TYPES[bHere.type].heals && unit.hp < unit.maxHp) {
+  if (healInfo) {
     return {
       icon: '➕',
-      title: `Garrisoned & Healing (${BUILDING_TYPES[bHere.type].name})`,
-      detail: 'Recovering +2 HP at the start of your turn',
+      title: healInfo.adjacent
+        ? `Recuperating near ${BUILDING_TYPES[healInfo.building.type].name}`
+        : `Garrisoned & Healing (${BUILDING_TYPES[healInfo.building.type].name})`,
+      detail: `Recovering +${healInfo.amount} HP at the start of your turn`,
       tone: 'emerald',
       mapBadge: null
     };
@@ -2141,7 +2329,10 @@ export function deserializeGameState(snapshot) {
     buildings: snapshot.buildings.map(b => ({ ...b })),
     units: snapshot.units.map(u => ({
       ...u,
-      cargo: Array.isArray(u.cargo) ? u.cargo.map(c => ({ ...c })) : []
+      facing: u.team === 1 ? 1 : -1,
+      cargo: Array.isArray(u.cargo)
+        ? u.cargo.map(c => ({ ...c, facing: (c.team || u.team) === 1 ? 1 : -1 }))
+        : []
     })),
     turnEvents: []
   };

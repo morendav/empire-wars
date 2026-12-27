@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227e';
+} from './constants.js?v=20261227f';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227e';
+} from './engine.js?v=20261227f';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -153,7 +153,7 @@ export class BattlefieldRenderer {
             }
           };
           const bust = attempt > 0 ? `&retry=${attempt}` : '';
-          img.src = `${basePath}/${file}?v=20261227e${bust}`;
+          img.src = `${basePath}/${file}?v=20261227f${bust}`;
         };
         tryLoad();
       });
@@ -767,12 +767,12 @@ export class BattlefieldRenderer {
 
       const curHp = tf && tf.overrideHp !== undefined ? tf.overrideHp : b.hp;
       const maxHp = BUILDING_TYPES[b.type].hp;
-      if ((curHp < maxHp || b.underConstruction) && curHp > 0) {
+      if ((curHp < maxHp || b.underConstruction || b.underRepair) && curHp > 0) {
         const barW = T - 12;
         const pct = Math.max(0, Math.min(1, curHp / maxHp));
         ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
         ctx.fillRect(bx + 6, by + T - 9, barW, 6);
-        ctx.fillStyle = b.underConstruction ? '#38bdf8' : (b.team === 1 ? '#22c55e' : '#ef4444');
+        ctx.fillStyle = b.underConstruction || b.underRepair ? '#38bdf8' : (b.team === 1 ? '#22c55e' : '#ef4444');
         ctx.fillRect(bx + 7, by + T - 8, (barW - 2) * pct, 4);
       }
       ctx.restore();
@@ -844,7 +844,8 @@ export class BattlefieldRenderer {
       ctx.translate(bx + T / 2, by + T / 2 - 3);
       if (tf && tf.rot) ctx.rotate(tf.rot);
       const uScale = tf ? tf.scale : 1;
-      ctx.scale((u.facing === -1 ? -1 : 1) * uScale, uScale);
+      // Advance Wars fixed team facing: Team 1 (Player) always faces right (+1), Team 2 (AI) always faces left (-1)
+      ctx.scale((u.team === 2 ? -1 : 1) * uScale, uScale);
       if (isExhausted) {
         ctx.globalAlpha = 0.72;
       }
@@ -898,7 +899,7 @@ export class BattlefieldRenderer {
         ctx.stroke();
       }
 
-      // Bottom-left Live Activity Mini-Badge for working Villagers (🪙 / 🪵 / 🥩 / 🔨)
+      // Bottom-left Live Activity Mini-Badge for working Villagers (🪙 / 🪵 / 🥩 / 🔨 / 🔧)
       if (!tf && u.type === 'villager' && !u.isBuilding) {
         const act = describeUnitActivity(state, u);
         if (act && act.mapBadge) {
@@ -959,7 +960,7 @@ export class BattlefieldRenderer {
           ctx.save();
           ctx.globalAlpha = 0.55;
           ctx.translate((pm.toX + 0.5) * T, (pm.toY + 0.5) * T - 3);
-          if (pm.toX < movingUnit.x || (pm.toX === movingUnit.x && movingUnit.facing === -1)) {
+          if (movingUnit.team === 2) {
             ctx.scale(-1, 1);
           }
           ctx.drawImage(uImg, -T * 0.48, -T * 0.48, T * 0.96, T * 0.96);

@@ -15,7 +15,7 @@ import {
   SAVE_SLOT_COUNT,
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename
-} from './constants.js?v=20261227e';
+} from './constants.js?v=20261227f';
 import {
   createGameState,
   restartGameState,
@@ -40,6 +40,9 @@ import {
   executeCombat,
   getBuildableByVillager,
   startVillagerBuild,
+  getBuildingRepairCost,
+  getRepairableBuildingForVillager,
+  startVillagerRepair,
   canPlaceWallAt,
   placeWall,
   flipWallOrientation,
@@ -64,12 +67,12 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227e';
-import { runAiTurn } from './ai.js?v=20261227e';
-import { VfxManager } from './vfx.js?v=20261227e';
-import { BattlefieldRenderer } from './renderer.js?v=20261227e';
+} from './engine.js?v=20261227f';
+import { runAiTurn } from './ai.js?v=20261227f';
+import { VfxManager } from './vfx.js?v=20261227f';
+import { BattlefieldRenderer } from './renderer.js?v=20261227f';
 
-const BUILD_ASSET_VERSION = '20261227e';
+const BUILD_ASSET_VERSION = '20261227f';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -798,16 +801,17 @@ async function executeConfirmedMove(movingId, toX, toY) {
   if (movedUnit && !movedUnit.acted) {
     const postTargets = getAttackTargets(state, movedUnit.id, false);
     const canBuild = getBuildableByVillager(state, movedUnit.id).length > 0;
+    const canRepair = Boolean(getRepairableBuildingForVillager(state, movedUnit.id));
     const canUnload =
       movedUnit.type === 'wagon' &&
       movedUnit.cargo.length > 0 &&
       getWagonDropTiles(state, movedUnit.id).length > 0;
 
-    if (postTargets.length > 0 || canBuild || canUnload) {
-      // Post-move: auto-open popover if Villager can Build or Wagon can Unload without obscuring red enemy targets
+    if (postTargets.length > 0 || canBuild || canRepair || canUnload) {
+      // Post-move: auto-open popover if Villager can Build/Repair or Wagon can Unload without obscuring red enemy targets
       selectTile(movedUnit.x, movedUnit.y, {
         activateEntity: true,
-        openPopover: (canBuild || canUnload) && postTargets.length === 0
+        openPopover: (canBuild || canRepair || canUnload) && postTargets.length === 0
       });
       return;
     }
@@ -1500,6 +1504,8 @@ function renderUnitQuickPill(myTurn) {
     const fObj = FACTIONS[activeUnit.faction];
     const act = describeUnitActivity(state, activeUnit);
     const bldgHere = getBuildingAt(state, activeUnit.x, activeUnit.y);
+    const repairInfo =
+      activeUnit.type === 'villager' ? getRepairableBuildingForVillager(state, activeUnit.id) : null;
     const targetsCount = uiState.attackTargets ? uiState.attackTargets.length : 0;
 
     if (quickPillThumbEl) {
@@ -1511,7 +1517,9 @@ function renderUnitQuickPill(myTurn) {
     }
     if (quickPillSubEl) {
       let subText = '';
-      if (activeUnit.type === 'villager' && act && act.mapBadge === '🪙') {
+      if (repairInfo) {
+        subText = `🔧 Repair ${BUILDING_TYPES[repairInfo.building.type].name} (${repairInfo.building.hp}/${repairInfo.maxHp} HP)`;
+      } else if (activeUnit.type === 'villager' && act && act.mapBadge === '🪙') {
         subText = '⛏️ +1 Coin/turn';
       } else if (activeUnit.type === 'villager' && act && state.grid[activeUnit.y][activeUnit.x] === 'forest') {
         subText = '🪓 +1 Wood/turn';
@@ -1531,7 +1539,7 @@ function renderUnitQuickPill(myTurn) {
         subText = `Move ${uDef.move} · Tap cyan tile`;
       }
       quickPillSubEl.textContent = subText;
-      quickPillSubEl.style.color = targetsCount > 0 ? '#fca5a5' : '#86efac';
+      quickPillSubEl.style.color = targetsCount > 0 ? '#fca5a5' : repairInfo ? '#7dd3fc' : '#86efac';
     }
 
     if (quickPillWaitBtn) {
@@ -1559,7 +1567,7 @@ function renderUnitQuickPill(myTurn) {
       }
     }
     if (quickPillActionsBtn) {
-      quickPillActionsBtn.textContent = 'Actions ▴';
+      quickPillActionsBtn.textContent = repairInfo ? '🔧 Repair ▴' : 'Actions ▴';
     }
     return;
   }
@@ -1844,8 +1852,41 @@ function renderTilePopover(myTurn) {
       ${strongAgainstHtml}
     `;
 
+    const formatRepairCost = rCost => {
+      const parts = [];
+      if (rCost.wood > 0) parts.push(`${rCost.wood}🪵`);
+      if (rCost.coin > 0) parts.push(`${rCost.coin}🪙`);
+      return parts.length > 0 ? parts.join(' ') : 'Free';
+    };
+
     const actionBlocks = [];
     if (myTurn && !mustSac && visUnit.team === 1 && !visUnit.acted) {
+      // 1-Turn Civilian Repair option when standing on a damaged owned building
+      const repairInfo = getRepairableBuildingForVillager(state, visUnit.id);
+      if (repairInfo) {
+        const rb = repairInfo.building;
+        const rbDef = BUILDING_TYPES[rb.type];
+        const discount = state.players[1].costDiscountActive;
+        const rbHouseVar = rb.variant === 2 ? 2 : 1;
+        const rbSprite =
+          rb.type === 'gate'
+            ? `building_wall_gate_open.png?v=${BUILD_ASSET_VERSION}`
+            : rb.type === 'house'
+            ? `building_${fObj.spritePrefix}_house_${rbHouseVar}.png`
+            : `building_${fObj.spritePrefix}_${rb.type}.png`;
+        actionBlocks.push(`
+          <button id="repairBldgBtn" type="button" class="action-item-btn" ${!repairInfo.affordable ? 'disabled' : ''}>
+            <span class="action-item-left">
+              <img src="./assets/sprites/${rbSprite}" alt="${escapeHtml(rbDef.name)}" />
+              <span>
+                <strong style="display:block;font-size:0.8rem;">🔧 Repair ${escapeHtml(rbDef.name)} (${rb.hp} → ${repairInfo.maxHp} HP)</strong>
+                <span style="font-size:0.7rem;color:var(--text-muted);">1-turn repair · Frees Villager</span>
+              </span>
+            </span>
+            <span class="cost-tag ${discount ? 'discounted' : ''}">${formatRepairCost(repairInfo.cost)}</span>
+          </button>`);
+      }
+
       // Villager construction options
       const buildOptions = getBuildableByVillager(state, visUnit.id);
       if (buildOptions.length > 0) {
@@ -1930,6 +1971,13 @@ function renderTilePopover(myTurn) {
     popoverScrollBodyEl.innerHTML =
       actionBlocks.length > 0 ? `<div class="action-list">${actionBlocks.join('')}</div>` : '';
   } else if (bldg) {
+    const formatRepairCost = rCost => {
+      const parts = [];
+      if (rCost.wood > 0) parts.push(`${rCost.wood}🪵`);
+      if (rCost.coin > 0) parts.push(`${rCost.coin}🪙`);
+      return parts.length > 0 ? parts.join(' ') : 'Free';
+    };
+
     const bDef = BUILDING_TYPES[bldg.type];
     const fObj = FACTIONS[bldg.faction];
     const isOccupiedGate = bldg.type === 'gate' && Boolean(unit);
@@ -1948,7 +1996,11 @@ function renderTilePopover(myTurn) {
         : `building_${fObj.spritePrefix}_${bldg.type}.png`;
 
     const ownerNote = bldg.team === 1 ? 'Your Structure' : `Enemy (${fObj.name})`;
-    const buildStateNote = bldg.underConstruction ? ' · Completes Next Turn' : '';
+    const buildStateNote = bldg.underConstruction
+      ? ' · Completes Next Turn'
+      : bldg.underRepair
+      ? ' · 🔧 Repairing (Full HP Next Turn)'
+      : '';
     const popPill = bDef.popBonus
       ? `<span class="stat-pill" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">${
           bldg.underConstruction ? `+${bDef.popBonus} Pop When Built` : `+${bDef.popBonus} Pop Cap`
@@ -1979,6 +2031,35 @@ function renderTilePopover(myTurn) {
 
     const bBlocks = [];
     if (myTurn && !mustSac && bldg.team === 1) {
+      // 0. Damaged Building Repair Option / Cost Preview
+      const bMaxHp = bldg.maxHp || bDef.hp;
+      if (!bldg.underConstruction && !bldg.underRepair && !bDef.impassable && bldg.hp < bMaxHp) {
+        const villagerRepair =
+          unit && unit.team === 1 && unit.type === 'villager' && !unit.acted
+            ? getRepairableBuildingForVillager(state, unit.id)
+            : null;
+        if (villagerRepair) {
+          const discount = state.players[1].costDiscountActive;
+          bBlocks.push(`
+            <button id="repairBldgBtn" type="button" class="action-item-btn" ${!villagerRepair.affordable ? 'disabled' : ''}>
+              <span class="action-item-left">
+                <img src="./assets/sprites/${bSprite}" alt="${escapeHtml(bDef.name)}" />
+                <span>
+                  <strong style="display:block;font-size:0.8rem;">🔧 Repair ${escapeHtml(bDef.name)} (${bldg.hp} → ${bMaxHp} HP)</strong>
+                  <span style="font-size:0.7rem;color:var(--text-muted);">1-turn repair · Uses Villager on tile</span>
+                </span>
+              </span>
+              <span class="cost-tag ${discount ? 'discounted' : ''}">${formatRepairCost(villagerRepair.cost)}</span>
+            </button>`);
+        } else {
+          const estCost = getBuildingRepairCost(state, 1, bldg);
+          bBlocks.push(`
+            <div class="pop-cap-notice-card" style="border-color:rgba(56,189,248,0.42);color:#bae6fd;">
+              🔧 Damaged (${bldg.hp}/${bMaxHp} HP) — Move a Villager onto this structure to repair in 1 turn (${formatRepairCost(estCost)}).
+            </div>`);
+        }
+      }
+
       // 1. Unit Training Options
       if (!bldg.underConstruction && !bldg.acted && bDef.spawns.length > 0 && !unit) {
         const discount = state.players[1].costDiscountActive;
@@ -2070,6 +2151,20 @@ function renderTilePopover(myTurn) {
   popoverScrollBodyEl.scrollTop = prevScrollTop;
 
   // Bind Popover Action Listeners
+  document.getElementById('repairBldgBtn')?.addEventListener('click', () => {
+    const repairer = unit && unit.team === 1 && unit.type === 'villager' ? unit : null;
+    if (!repairer) return;
+    const res = startVillagerRepair(state, repairer.id);
+    if (res.ok) {
+      vfx.spawnBurst(x, y, 'sparks');
+      vfx.addFloatingText(x, y, '🔧 Repairing', '#38bdf8', 0.95);
+      addLog(
+        `Villager started repairing ${BUILDING_TYPES[res.building.type].name} (restores ${res.maxHp} HP next turn).`
+      );
+      selectTile(x, y, { activateEntity: false, openPopover: false });
+    }
+  });
+
   popoverScrollBodyEl.querySelectorAll('[data-vbuild]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (!visUnit) return;
@@ -2407,6 +2502,12 @@ function showTurnStartPopups(team) {
       if (team === 1) {
         vfx.spawnBurst(ev.x, ev.y, 'dust');
         addLog(`${BUILDING_TYPES[ev.buildingType].name} finished construction at [${ev.x}, ${ev.y}]! Villager is free.`);
+      }
+    } else if (ev.type === 'repair_complete') {
+      if (team === 1) {
+        vfx.spawnBurst(ev.x, ev.y, 'sparks');
+        vfx.addFloatingText(ev.x, ev.y, `🔧 +${ev.restored} HP`, '#4ade80', 1.0);
+        addLog(`${BUILDING_TYPES[ev.buildingType].name} repaired to full HP at [${ev.x}, ${ev.y}]! Villager is free.`);
       }
     } else if (ev.type === 'over_cap_grace' && team === 1) {
       addLog(`⚠️ Over Population Cap (${ev.current}/${ev.cap}) — 1 Turn Grace to build Houses or Towns!`);
