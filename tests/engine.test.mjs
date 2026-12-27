@@ -34,6 +34,8 @@ import {
   canEndTurn,
   sacrificeUnit,
   restartGameState,
+  getEnemyThreatRange,
+  computeTeamArmyValue,
   endTurn
 } from '../src/engine.js';
 import { runAiTurn } from '../src/ai.js';
@@ -789,6 +791,225 @@ test('DEC-022 & CRIT-018: restartGameState deterministically restores exact Day 
   assert.equal(restarted.units.length, 4);     // Only the 4 starting Villagers
   assert.deepEqual(restarted.grid, day1GridSnapshot);
 });
+
+test('DEC-024 & CRIT-019: Enemy Threat Range Preview preserves ranged dead-zones, melee Move+1 reach, Guard Tower rings, and Fog safety', () => {
+  const s = createGameState({ fogOfWar: true, mapSize: 'small', seed: 101 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) s.grid[y][x] = 'prairie';
+  }
+
+  // Fog-hidden enemy in far corner (14, 2) must return null when Player only has vision near bottom-left
+  const farEnemy = s.units.find(u => u.team === 2);
+  assert.equal(getEnemyThreatRange(s, 1, farEnemy.id, false), null);
+
+  // Place a friendly Scout at (6, 8) (vision 5) so enemies at (8, 8) are clearly spotted!
+  s.units.push({
+    id: 3001,
+    x: 6,
+    y: 8,
+    team: 1,
+    faction: 'egyptians',
+    type: 'scout',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+
+  // 1. Enemy Archer at (8, 8): Move-or-Fire (Range 2..3 from (8,8), Dead-Zone at distance 1!)
+  s.units.push({
+    id: 3002,
+    x: 8,
+    y: 8,
+    team: 2,
+    faction: 'greeks',
+    type: 'archer',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+  const archerThreat = getEnemyThreatRange(s, 1, 3002, false);
+  assert.ok(archerThreat);
+  assert.equal(archerThreat.isRanged, true);
+  // Distance 1 tiles are in deadZoneTiles and NOT in attackTiles
+  assert.equal(archerThreat.deadZoneTiles.has('8,7'), true);
+  assert.equal(archerThreat.attackTiles.has('8,7'), false);
+  // Distance 2 and 3 tiles ARE in attackTiles
+  assert.equal(archerThreat.attackTiles.has('8,6'), true);
+  assert.equal(archerThreat.attackTiles.has('8,5'), true);
+  // Distance 4 tile is NOT in Archer's Range 2-3 fire ring
+  assert.equal(archerThreat.attackTiles.has('8,4'), false);
+  // Move reach (Move 3 on prairie) includes '8,5' in moveTiles
+  assert.equal(archerThreat.moveTiles.has('8,5'), true);
+
+  // 2. Enemy Spearman at (9, 8): Melee Move 3 + Range 1 -> reaches distance 4 (e.g. (9, 4))!
+  s.units.push({
+    id: 3003,
+    x: 9,
+    y: 8,
+    team: 2,
+    faction: 'greeks',
+    type: 'spearman',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+  const spearThreat = getEnemyThreatRange(s, 1, 3003, false);
+  assert.ok(spearThreat);
+  assert.equal(spearThreat.isRanged, false);
+  assert.equal(spearThreat.deadZoneTiles.size, 0);
+  assert.equal(spearThreat.moveTiles.has('9,5'), true);
+  assert.equal(spearThreat.attackTiles.has('9,4'), true); // Move 3 to (9,5) + Range 1 strike at (9,4)!
+
+  // 3. Enemy Guard Tower at (10, 8): Static Range 1..3
+  s.buildings.push({
+    id: 3004,
+    x: 10,
+    y: 8,
+    team: 2,
+    faction: 'greeks',
+    type: 'tower',
+    hp: 15,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false,
+    turnsLeft: 0
+  });
+  const towerThreat = getEnemyThreatRange(s, 1, 3004, true);
+  assert.ok(towerThreat);
+  assert.equal(towerThreat.moveTiles.size, 0);
+  assert.equal(towerThreat.attackTiles.has('10,7'), true);
+  assert.equal(towerThreat.attackTiles.has('10,5'), true);
+  assert.equal(towerThreat.attackTiles.has('10,4'), false);
+});
+
+test('DEC-024 & CRIT-021: Match statistics ledger & Army Value Timeline track harvest, training, combat, powers, Save/Load & Restart', () => {
+  const s = createGameState({
+    playerFaction: 'vikings',
+    aiFaction: 'greeks',
+    fogOfWar: false,
+    mapSize: 'small',
+    seed: 2026
+  });
+
+  // Day 1 baseline snapshot: 2 Villagers each -> 60 army value each
+  assert.equal(computeTeamArmyValue(s, 1), 60);
+  assert.equal(s.stats.timeline.length, 1);
+  assert.equal(s.stats.timeline[0].p1Value, 60);
+
+  // Train 1 Villager at Player HQ, place 1 Stone Wall, and activate Berserker Fury
+  const p1Hq = s.buildings.find(b => b.team === 1 && b.type === 'hq');
+  assert.equal(spawnUnit(s, 1, p1Hq.x, p1Hq.y, 'villager').ok, true);
+  assert.equal(s.stats[1].unitsTrained, 1);
+
+  assert.equal(placeWall(s, 1, p1Hq.x + 2, p1Hq.y).ok, true);
+  assert.equal(s.stats[1].buildingsBuilt, 1);
+
+  assert.equal(activateCommanderPower(s, 1).ok, true);
+  assert.equal(s.stats[1].powersUsed, 1);
+
+  // Station a Villager on Forest and advance full turn to verify harvest & Day 2 timeline entry
+  const v1 = s.units.find(u => u.team === 1 && u.type === 'villager' && !(u.x === p1Hq.x && u.y === p1Hq.y));
+  s.grid[v1.y][v1.x] = 'forest';
+  endTurn(s); // AI turn
+  endTurn(s); // Back to Player Day 2
+  assert.equal(s.day, 2);
+  assert.ok(s.stats[1].harvested.wood >= 1);
+  assert.ok(s.stats.timeline.some(pt => pt.day === 2));
+
+  // Combat tracking: place Player Knight adjacent to wounded Enemy Scout & Wall
+  s.units.push({
+    id: 4001,
+    x: 6,
+    y: 6,
+    team: 1,
+    faction: 'vikings',
+    type: 'knight',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+  s.units.push({
+    id: 4002,
+    x: 6,
+    y: 5,
+    team: 2,
+    faction: 'greeks',
+    type: 'scout',
+    hp: 3,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+  const atk = executeCombat(s, 4001, 6, 5, false);
+  assert.equal(atk.ok, true);
+  assert.ok(s.stats[1].damageDealt >= 3);
+  assert.equal(s.stats[2].unitsLost, 1);
+
+  // Round-trip through serialize/deserialize preserves stats & timeline
+  const loaded = deserializeGameState(JSON.parse(JSON.stringify(serializeGameState(s))));
+  assert.equal(loaded.stats[1].unitsTrained, 1);
+  assert.equal(loaded.stats[1].powersUsed, 1);
+  assert.equal(loaded.stats[2].unitsLost, 1);
+  assert.ok(loaded.stats.timeline.length >= 2);
+
+  // Restart resets stats cleanly back to Day 1
+  const restarted = restartGameState(loaded);
+  assert.equal(restarted.stats[1].unitsTrained, 0);
+  assert.equal(restarted.stats[1].damageDealt, 0);
+  assert.equal(restarted.stats.timeline.length, 1);
+});
+
+test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish/Veteran/Emperor) & Playstyles (Defensive/Aggressive/Balanced) run cleanly', () => {
+  const skirmishState = createGameState({
+    aiDifficulty: 'skirmish',
+    aiPlaystyle: 'defensive',
+    seed: 505
+  });
+  const emperorState = createGameState({
+    aiDifficulty: 'emperor',
+    aiPlaystyle: 'aggressive',
+    seed: 505
+  });
+
+  // Skirmish AI starts with 3 resources (-1), Emperor AI starts with 6 resources (+2) while Player always has 4
+  assert.deepEqual(skirmishState.players[1].resources, { meat: 4, wood: 4, coin: 4 });
+  assert.deepEqual(skirmishState.players[2].resources, { meat: 3, wood: 3, coin: 3 });
+  assert.deepEqual(emperorState.players[2].resources, { meat: 6, wood: 6, coin: 6 });
+
+  // Multi-turn simulation across all 3 playstyles executes cleanly without throwing and persists across Save/Load
+  for (const style of ['balanced', 'aggressive', 'defensive']) {
+    const sim = createGameState({
+      playerFaction: 'egyptians',
+      aiFaction: 'vikings',
+      aiDifficulty: 'emperor',
+      aiPlaystyle: style,
+      mapSize: 'small',
+      seed: 909
+    });
+    for (let turn = 0; turn < 4 && !sim.winner; turn++) {
+      endTurn(sim); // Switch to AI (Team 2)
+      const events = runAiTurn(sim);
+      assert.ok(Array.isArray(events));
+      if (!sim.winner) endTurn(sim); // Back to Player (Team 1)
+    }
+    const rehydrated = deserializeGameState(JSON.parse(JSON.stringify(serializeGameState(sim))));
+    assert.equal(rehydrated.aiDifficulty, 'emperor');
+    assert.equal(rehydrated.aiPlaystyle, style);
+    const restarted = restartGameState(rehydrated);
+    assert.equal(restarted.aiDifficulty, 'emperor');
+    assert.equal(restarted.aiPlaystyle, style);
+  }
+});
+
 
 
 

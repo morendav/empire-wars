@@ -1,9 +1,11 @@
-// Pure deterministic game rules engine for Empire Wars (CRIT-001 through CRIT-015)
+// Pure deterministic game rules engine for Empire Wars (CRIT-001 through CRIT-022)
 import {
   GRID_SIZE,
   MAP_SIZES,
   POWER_COOLDOWN,
   STARTING_RESOURCES,
+  AI_DIFFICULTIES,
+  AI_PLAYSTYLES,
   FACTIONS,
   TERRAIN_TYPES,
   UNIT_TYPES,
@@ -13,12 +15,91 @@ import {
 } from './constants.js';
 import { generateBalancedMap } from './map.js';
 
+function createEmptyTeamStats() {
+  return {
+    harvested: { meat: 0, wood: 0, coin: 0 },
+    unitsTrained: 0,
+    unitsLost: 0,
+    buildingsBuilt: 0,
+    buildingsRazed: 0,
+    damageDealt: 0,
+    powersUsed: 0
+  };
+}
+
+export function createInitialStats() {
+  return {
+    1: createEmptyTeamStats(),
+    2: createEmptyTeamStats(),
+    timeline: []
+  };
+}
+
+export function computeTeamArmyValue(state, team) {
+  if (!state) return 0;
+  let val = 0;
+  for (const u of state.units) {
+    if (u.team !== team) continue;
+    const def = UNIT_TYPES[u.type];
+    if (def) {
+      const base = ((def.cost.meat || 0) + (def.cost.coin || 0)) * 10;
+      val += Math.round(base * (Math.max(1, u.hp) / def.hp));
+    }
+    if (Array.isArray(u.cargo)) {
+      for (const c of u.cargo) {
+        const cDef = UNIT_TYPES[c.type];
+        if (cDef) {
+          const cBase = ((cDef.cost.meat || 0) + (cDef.cost.coin || 0)) * 10;
+          val += Math.round(cBase * (Math.max(1, c.hp) / cDef.hp));
+        }
+      }
+    }
+  }
+  for (const b of state.buildings) {
+    if (b.team !== team || b.underConstruction || b.type === 'hq') continue;
+    const bDef = BUILDING_TYPES[b.type];
+    if (bDef) {
+      val += ((bDef.cost.wood || 0) + (bDef.cost.coin || 0)) * 5;
+    }
+  }
+  return val;
+}
+
+export function recordTimelineSnapshot(state, milestone = null) {
+  if (!state) return;
+  if (!state.stats) state.stats = createInitialStats();
+  if (!Array.isArray(state.stats.timeline)) state.stats.timeline = [];
+
+  const day = state.day;
+  const p1Value = computeTeamArmyValue(state, 1);
+  const p2Value = computeTeamArmyValue(state, 2);
+  const p1Units = countTeamUnits(state, 1);
+  const p2Units = countTeamUnits(state, 2);
+
+  let entry = state.stats.timeline.find(item => item.day === day);
+  if (!entry) {
+    entry = { day, p1Value, p2Value, p1Units, p2Units, events: [] };
+    state.stats.timeline.push(entry);
+  } else {
+    entry.p1Value = p1Value;
+    entry.p2Value = p2Value;
+    entry.p1Units = p1Units;
+    entry.p2Units = p2Units;
+  }
+
+  if (milestone && !entry.events.some(ev => ev.label === milestone.label && ev.team === milestone.team)) {
+    entry.events.push(milestone);
+  }
+}
+
 export function createGameState({
   playerFaction = 'egyptians',
   aiFaction = 'greeks',
   fogOfWar = true,
   mapSize = 'small',
   mapDensity = 'medium',
+  aiDifficulty = 'veteran',
+  aiPlaystyle = 'balanced',
   seed = Date.now(),
   customMap = null
 } = {}) {
@@ -26,18 +107,24 @@ export function createGameState({
     typeof mapSize === 'number'
       ? mapSize
       : (MAP_SIZES[mapSize] ? MAP_SIZES[mapSize].size : GRID_SIZE);
+  const resolvedDiff = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
+  const resolvedStyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
   const mapData = customMap || generateBalancedMap(seed, resolvedSize, mapDensity);
   let nextId = 1;
 
   const state = {
     size: mapData.size || resolvedSize,
     mapDensity: mapData.density || mapDensity,
+    aiDifficulty: resolvedDiff,
+    aiPlaystyle: resolvedStyle,
     matchConfig: {
       playerFaction: FACTIONS[playerFaction] ? playerFaction : 'egyptians',
       aiFaction: FACTIONS[aiFaction] ? aiFaction : 'greeks',
       fogOfWar: Boolean(fogOfWar),
       mapSize: mapData.size || resolvedSize,
       mapDensity: mapData.density || mapDensity,
+      aiDifficulty: resolvedDiff,
+      aiPlaystyle: resolvedStyle,
       seed,
       initialGrid: mapData.grid.map(row => [...row])
     },
@@ -49,9 +136,10 @@ export function createGameState({
     winReason: null,
     nextId: 1,
     players: {
-      1: createPlayerState(1, playerFaction),
-      2: createPlayerState(2, aiFaction)
+      1: createPlayerState(1, playerFaction, 0),
+      2: createPlayerState(2, aiFaction, AI_DIFFICULTIES[resolvedDiff].startBonus)
     },
+    stats: createInitialStats(),
     buildings: [],
     units: [],
     turnEvents: []
@@ -107,11 +195,12 @@ export function createGameState({
   for (const pos of mapData.p2Villagers) addUnit(pos.x, pos.y, 2, 'villager');
 
   state.nextId = nextId;
+  recordTimelineSnapshot(state);
   return state;
 }
 
 /**
- * Restarts the current campaign back to Day 1 with the exact same map seed, initial grid, and factions.
+ * Restarts the current campaign back to Day 1 with the exact same map seed, initial grid, factions, and AI settings.
  */
 export function restartGameState(state) {
   if (!state) return createGameState();
@@ -123,6 +212,8 @@ export function restartGameState(state) {
       fogOfWar: state.fogOfWar,
       mapSize: cfg.mapSize || state.size,
       mapDensity: cfg.mapDensity || state.mapDensity || 'medium',
+      aiDifficulty: cfg.aiDifficulty || state.aiDifficulty || 'veteran',
+      aiPlaystyle: cfg.aiPlaystyle || state.aiPlaystyle || 'balanced',
       seed: cfg.seed
     });
     if (Array.isArray(cfg.initialGrid) && cfg.initialGrid.length === next.size) {
@@ -141,6 +232,8 @@ export function restartGameState(state) {
     fogOfWar: state.fogOfWar,
     mapSize: N,
     mapDensity: state.mapDensity || 'medium',
+    aiDifficulty: state.aiDifficulty || 'veteran',
+    aiPlaystyle: state.aiPlaystyle || 'balanced',
     customMap: {
       size: N,
       density: state.mapDensity || 'medium',
@@ -153,11 +246,15 @@ export function restartGameState(state) {
   });
 }
 
-function createPlayerState(team, faction) {
+function createPlayerState(team, faction, startBonus = 0) {
   return {
     team,
     faction: FACTIONS[faction] ? faction : 'egyptians',
-    resources: { ...STARTING_RESOURCES },
+    resources: {
+      meat: Math.max(0, STARTING_RESOURCES.meat + startBonus),
+      wood: Math.max(0, STARTING_RESOURCES.wood + startBonus),
+      coin: Math.max(0, STARTING_RESOURCES.coin + startBonus)
+    },
     powerCooldown: 0,
     meleeBoostActive: false,
     costDiscountActive: false,
@@ -278,6 +375,10 @@ export function sacrificeUnit(state, team, unitId) {
   }
 
   state.units = state.units.filter(u => u.id !== unit.id);
+  if (state.stats && state.stats[team]) {
+    state.stats[team].unitsLost += popFreed;
+  }
+  recordTimelineSnapshot(state);
   const popStatus = getPopulationStatus(state, team);
   checkWinCondition(state);
   return {
@@ -422,6 +523,146 @@ export function getReachableTiles(state, unitId) {
   }
 
   return { dist, parent, stoppable };
+}
+
+/**
+ * Enemy Threat Range Preview (REQ-017, DEC-024, CRIT-019):
+ * Projects an enemy unit's or enemy Guard Tower's full next-turn movement reach (`moveTiles`) and
+ * attack strike envelope (`attackTiles`), preserving Move-or-Fire minimum-range dead-zones (`deadZoneTiles`)
+ * on Archers (Range 2-3) and Catapults (Range 2-4) and strictly respecting Fog of War visibility.
+ */
+export function getEnemyThreatRange(state, viewerTeam, entityId, isTower = false) {
+  if (!state) return null;
+  const { visibleUnits } = computeVisibility(state, viewerTeam);
+  const moveTiles = new Set();
+  const attackTiles = new Set();
+  const deadZoneTiles = new Set();
+
+  if (isTower) {
+    const tower = getBuildingById(state, entityId);
+    if (!tower || tower.team === viewerTeam || tower.type !== 'tower' || tower.underConstruction) {
+      return null;
+    }
+    const bDef = BUILDING_TYPES.tower;
+    for (let y = 0; y < state.size; y++) {
+      for (let x = 0; x < state.size; x++) {
+        const d = Math.abs(x - tower.x) + Math.abs(y - tower.y);
+        if (d >= bDef.minRange && d <= bDef.maxRange) {
+          attackTiles.add(`${x},${y}`);
+        }
+      }
+    }
+    return {
+      entityId: tower.id,
+      isTower: true,
+      unitType: 'tower',
+      x: tower.x,
+      y: tower.y,
+      isRanged: true,
+      minRange: bDef.minRange,
+      maxRange: bDef.maxRange,
+      move: 0,
+      moveTiles,
+      attackTiles,
+      deadZoneTiles
+    };
+  }
+
+  const unit = getUnitById(state, entityId);
+  if (!unit || unit.team === viewerTeam || !visibleUnits.has(unit.id)) {
+    return null;
+  }
+
+  const uDef = UNIT_TYPES[unit.type];
+  const dist = new Map();
+  const stoppable = new Set();
+  const startKey = `${unit.x},${unit.y}`;
+  dist.set(startKey, 0);
+  stoppable.add(startKey);
+
+  // Dijkstra movement reach using only obstacles visible to viewerTeam (zero Fog-of-War leaks!)
+  const queue = [[unit.x, unit.y, 0]];
+  while (queue.length > 0) {
+    queue.sort((a, b) => a[2] - b[2]);
+    const [cx, cy, costSoFar] = queue.shift();
+    const cKey = `${cx},${cy}`;
+    if (costSoFar > dist.get(cKey)) continue;
+
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= state.size || ny < 0 || ny >= state.size) continue;
+
+      const b = getBuildingAt(state, nx, ny);
+      if (b && (b.type === 'wall' || b.team !== unit.team)) continue;
+
+      const occ = getUnitAt(state, nx, ny);
+      const occVisible = Boolean(occ && (occ.team === viewerTeam || visibleUnits.has(occ.id)));
+      if (occVisible && occ.team !== unit.team) continue;
+
+      const tDef = TERRAIN_TYPES[state.grid[ny][nx]];
+      const stepCost = b ? 1 : tDef.moveCost[uDef.unitClass];
+      if (!Number.isFinite(stepCost)) continue;
+
+      const newCost = costSoFar + stepCost;
+      const nKey = `${nx},${ny}`;
+      if (newCost <= uDef.move && (!dist.has(nKey) || newCost < dist.get(nKey))) {
+        dist.set(nKey, newCost);
+        queue.push([nx, ny, newCost]);
+        if (!occVisible) {
+          stoppable.add(nKey);
+          moveTiles.add(nKey);
+        }
+      }
+    }
+  }
+
+  if (uDef.ranged && uDef.maxRange > 0) {
+    // Move-OR-Fire ranged units (Archer 2-3, Catapult 2-4): can shoot minRange..maxRange from CURRENT position
+    for (let y = 0; y < state.size; y++) {
+      for (let x = 0; x < state.size; x++) {
+        const d = Math.abs(x - unit.x) + Math.abs(y - unit.y);
+        if (d >= uDef.minRange && d <= uDef.maxRange) {
+          attackTiles.add(`${x},${y}`);
+        } else if (d >= 1 && d < uDef.minRange) {
+          deadZoneTiles.add(`${x},${y}`);
+        }
+      }
+    }
+  } else if (!uDef.ranged && uDef.maxRange > 0) {
+    // Direct/Melee units: can Move AND Attack (Range 1 from any stoppable tile)
+    for (const sKey of stoppable) {
+      const [sx, sy] = sKey.split(',').map(Number);
+      for (let dy = -uDef.maxRange; dy <= uDef.maxRange; dy++) {
+        const rem = uDef.maxRange - Math.abs(dy);
+        const ny = sy + dy;
+        if (ny < 0 || ny >= state.size) continue;
+        for (let dx = -rem; dx <= rem; dx++) {
+          const d = Math.abs(dx) + Math.abs(dy);
+          if (d < uDef.minRange || d > uDef.maxRange) continue;
+          const nx = sx + dx;
+          if (nx >= 0 && nx < state.size && !(nx === unit.x && ny === unit.y)) {
+            attackTiles.add(`${nx},${ny}`);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    entityId: unit.id,
+    isTower: false,
+    unitType: unit.type,
+    x: unit.x,
+    y: unit.y,
+    isRanged: Boolean(uDef.ranged),
+    minRange: uDef.minRange,
+    maxRange: uDef.maxRange,
+    move: uDef.move,
+    moveTiles,
+    attackTiles,
+    deadZoneTiles
+  };
 }
 
 export function buildPath(parentMap, toX, toY) {
@@ -782,12 +1023,36 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
     defender.facing = attacker.x > defender.x ? 1 : -1;
   }
 
+  if (state.stats) {
+    if (state.stats[attacker.team]) {
+      state.stats[attacker.team].damageDealt += result.damage;
+    }
+    if (result.counterDamage > 0 && state.stats[defender.team]) {
+      state.stats[defender.team].damageDealt += result.counterDamage;
+    }
+  }
+
   defender.hp = result.defenderEndHp;
+  let combatMilestone = null;
   if (result.defenderDestroyed) {
     if (result.isBuilding) {
       state.buildings = state.buildings.filter(b => b.id !== defender.id);
+      if (state.stats && state.stats[attacker.team]) {
+        state.stats[attacker.team].buildingsRazed += 1;
+      }
+      if (defender.type !== 'wall' && defender.type !== 'gate') {
+        combatMilestone = {
+          team: attacker.team,
+          kind: 'raze',
+          label: `${attacker.team === 1 ? 'You' : 'AI'} razed ${BUILDING_TYPES[defender.type].name}`
+        };
+      }
     } else {
+      const cargoLost = Array.isArray(defender.cargo) ? defender.cargo.length : 0;
       state.units = state.units.filter(u => u.id !== defender.id);
+      if (state.stats && state.stats[defender.team]) {
+        state.stats[defender.team].unitsLost += 1 + cargoLost;
+      }
     }
   }
 
@@ -798,7 +1063,11 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
     attacker.moved = true;
     attacker.acted = true;
     if (result.attackerDestroyed) {
+      const attCargoLost = Array.isArray(attacker.cargo) ? attacker.cargo.length : 0;
       state.units = state.units.filter(u => u.id !== attacker.id);
+      if (state.stats && state.stats[attacker.team]) {
+        state.stats[attacker.team].unitsLost += 1 + attCargoLost;
+      }
     }
   }
 
@@ -806,6 +1075,7 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
   getPopulationStatus(state, 1);
   getPopulationStatus(state, 2);
 
+  recordTimelineSnapshot(state, combatMilestone);
   checkWinCondition(state);
   return { ok: true, combatResult: result };
 }
@@ -931,6 +1201,10 @@ export function placeWall(state, team, x, y) {
     shapeIndex: 0
   };
   state.buildings.push(wall);
+  if (state.stats && state.stats[team]) {
+    state.stats[team].buildingsBuilt += 1;
+  }
+  recordTimelineSnapshot(state);
   return { ok: true, building: wall, cost, clearedForest };
 }
 
@@ -1124,6 +1398,10 @@ export function spawnUnit(state, team, buildingX, buildingY, unitType) {
   };
   state.units.push(unit);
   b.acted = true;
+  if (state.stats && state.stats[team]) {
+    state.stats[team].unitsTrained += 1;
+  }
+  recordTimelineSnapshot(state);
   return { ok: true, unit, cost };
 }
 
@@ -1219,7 +1497,17 @@ export function activateCommanderPower(state, team) {
     p.costDiscountActive = true;
   }
 
-  return { ok: true, faction: p.faction, powerName: FACTIONS[p.faction].powerName };
+  const powerName = FACTIONS[p.faction].powerName;
+  if (state.stats && state.stats[team]) {
+    state.stats[team].powersUsed += 1;
+  }
+  recordTimelineSnapshot(state, {
+    team,
+    kind: 'power',
+    label: `${team === 1 ? 'You' : 'AI'} unleashed ${powerName}`
+  });
+
+  return { ok: true, faction: p.faction, powerName };
 }
 
 /**
@@ -1243,6 +1531,7 @@ export function endTurn(state) {
   const prevPlayer = state.players[state.activeTeam];
   prevPlayer.meleeBoostActive = false;
   prevPlayer.costDiscountActive = false;
+  recordTimelineSnapshot(state);
 
   // Switch active player
   state.activeTeam = state.activeTeam === 1 ? 2 : 1;
@@ -1257,6 +1546,17 @@ export function endTurn(state) {
   // 1. Tick 7-turn Commander Power cooldown
   if (nextPlayer.powerCooldown > 0) {
     nextPlayer.powerCooldown = Math.max(0, nextPlayer.powerCooldown - 1);
+  }
+
+  // 1b. AI Difficulty per-turn Coin tribute (e.g. Emperor +1 Coin/day)
+  if (nextTeam === 2) {
+    const diffDef = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
+    if (diffDef.turnCoinBonus > 0) {
+      nextPlayer.resources.coin += diffDef.turnCoinBonus;
+      if (state.stats && state.stats[2]) {
+        state.stats[2].harvested.coin += diffDef.turnCoinBonus;
+      }
+    }
   }
 
   // 2. Decay market trade pressure every 2 days
@@ -1276,6 +1576,9 @@ export function endTurn(state) {
         b.maxHp = BUILDING_TYPES[b.type].hp;
         b.acted = false;
         state.turnEvents.push({ type: 'build_complete', x: b.x, y: b.y, buildingType: b.type });
+        if (state.stats && state.stats[nextTeam]) {
+          state.stats[nextTeam].buildingsBuilt += 1;
+        }
       }
     } else if (b.team === nextTeam) {
       b.acted = false;
@@ -1301,6 +1604,9 @@ export function endTurn(state) {
       const res = TERRAIN_TYPES[state.grid[u.y][u.x]].resource;
       if (res) {
         nextPlayer.resources[res] += 1;
+        if (state.stats && state.stats[nextTeam]) {
+          state.stats[nextTeam].harvested[res] = (state.stats[nextTeam].harvested[res] || 0) + 1;
+        }
         state.turnEvents.push({ type: 'harvest', x: u.x, y: u.y, resource: res, amount: 1 });
       }
     }
@@ -1331,6 +1637,7 @@ export function endTurn(state) {
     });
   }
 
+  recordTimelineSnapshot(state);
   checkWinCondition(state);
   return state;
 }
@@ -1354,11 +1661,21 @@ export function checkWinCondition(state) {
     if (!hasHq) {
       state.winner = enemyTeam;
       state.winReason = `${FACTIONS[state.players[team].faction].name} Headquarters was destroyed!`;
+      recordTimelineSnapshot(state, {
+        team: enemyTeam,
+        kind: 'victory',
+        label: `${enemyTeam === 1 ? 'Victory' : 'Defeat'} — HQ Destroyed`
+      });
       return state.winner;
     }
     if (countTeamUnits(state, team) === 0) {
       state.winner = enemyTeam;
       state.winReason = `All ${FACTIONS[state.players[team].faction].name} units were eliminated!`;
+      recordTimelineSnapshot(state, {
+        team: enemyTeam,
+        kind: 'victory',
+        label: `${enemyTeam === 1 ? 'Victory' : 'Defeat'} — Army Eliminated`
+      });
       return state.winner;
     }
   }
@@ -1527,10 +1844,13 @@ export function describeUnitActivity(state, unit) {
  */
 export function serializeGameState(state) {
   if (!state) return null;
+  const rawStats = state.stats || createInitialStats();
   return {
     schemaVersion: 1,
     size: state.size,
     mapDensity: state.mapDensity || 'medium',
+    aiDifficulty: state.aiDifficulty || 'veteran',
+    aiPlaystyle: state.aiPlaystyle || 'balanced',
     matchConfig: state.matchConfig
       ? {
           ...state.matchConfig,
@@ -1558,6 +1878,24 @@ export function serializeGameState(state) {
         marketPressure: { ...state.players[2].marketPressure }
       }
     },
+    stats: {
+      1: {
+        ...createEmptyTeamStats(),
+        ...(rawStats[1] || {}),
+        harvested: { meat: 0, wood: 0, coin: 0, ...((rawStats[1] && rawStats[1].harvested) || {}) }
+      },
+      2: {
+        ...createEmptyTeamStats(),
+        ...(rawStats[2] || {}),
+        harvested: { meat: 0, wood: 0, coin: 0, ...((rawStats[2] && rawStats[2].harvested) || {}) }
+      },
+      timeline: Array.isArray(rawStats.timeline)
+        ? rawStats.timeline.map(entry => ({
+            ...entry,
+            events: Array.isArray(entry.events) ? entry.events.map(ev => ({ ...ev })) : []
+          }))
+        : []
+    },
     buildings: state.buildings.map(b => ({ ...b })),
     units: state.units.map(u => ({
       ...u,
@@ -1584,12 +1922,20 @@ export function deserializeGameState(snapshot) {
     return null;
   }
 
-  return {
+  const resolvedDiff = AI_DIFFICULTIES[snapshot.aiDifficulty] ? snapshot.aiDifficulty : 'veteran';
+  const resolvedStyle = AI_PLAYSTYLES[snapshot.aiPlaystyle] ? snapshot.aiPlaystyle : 'balanced';
+  const rawStats = snapshot.stats || createInitialStats();
+
+  const hydrated = {
     size: snapshot.size,
     mapDensity: snapshot.mapDensity || 'medium',
+    aiDifficulty: resolvedDiff,
+    aiPlaystyle: resolvedStyle,
     matchConfig: snapshot.matchConfig
       ? {
           ...snapshot.matchConfig,
+          aiDifficulty: snapshot.matchConfig.aiDifficulty || resolvedDiff,
+          aiPlaystyle: snapshot.matchConfig.aiPlaystyle || resolvedStyle,
           initialGrid: Array.isArray(snapshot.matchConfig.initialGrid)
             ? snapshot.matchConfig.initialGrid.map(row => [...row])
             : undefined
@@ -1640,6 +1986,24 @@ export function deserializeGameState(snapshot) {
         }
       }
     },
+    stats: {
+      1: {
+        ...createEmptyTeamStats(),
+        ...(rawStats[1] || {}),
+        harvested: { meat: 0, wood: 0, coin: 0, ...((rawStats[1] && rawStats[1].harvested) || {}) }
+      },
+      2: {
+        ...createEmptyTeamStats(),
+        ...(rawStats[2] || {}),
+        harvested: { meat: 0, wood: 0, coin: 0, ...((rawStats[2] && rawStats[2].harvested) || {}) }
+      },
+      timeline: Array.isArray(rawStats.timeline)
+        ? rawStats.timeline.map(entry => ({
+            ...entry,
+            events: Array.isArray(entry.events) ? entry.events.map(ev => ({ ...ev })) : []
+          }))
+        : []
+    },
     buildings: snapshot.buildings.map(b => ({ ...b })),
     units: snapshot.units.map(u => ({
       ...u,
@@ -1647,5 +2011,10 @@ export function deserializeGameState(snapshot) {
     })),
     turnEvents: []
   };
+
+  if (hydrated.stats.timeline.length === 0) {
+    recordTimelineSnapshot(hydrated);
+  }
+  return hydrated;
 }
 

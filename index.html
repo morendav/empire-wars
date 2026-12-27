@@ -37,6 +37,15 @@
         <button id="exitWallPaintBtn" type="button" class="btn btn-gold" style="padding:3px 10px;font-size:0.74rem;">Done</button>
       </div>
 
+      <!-- Corner Minimap / Radar Overview (Tap or drag to jump camera; 1-tap minimize) -->
+      <div id="minimapWidget" class="minimap-widget" aria-label="Tactical Radar Minimap">
+        <div class="minimap-bar">
+          <span class="minimap-title">RADAR</span>
+          <button id="minimapCollapseBtn" type="button" class="minimap-collapse-btn" title="Minimize or Expand Radar" aria-label="Toggle Radar Collapse">−</button>
+        </div>
+        <canvas id="minimapCanvas" class="minimap-canvas" width="128" height="128"></canvas>
+      </div>
+
       <!-- Desktop Subtle Zoom Pill (Mobile uses 2-finger pinch-to-zoom + Menu Fit button) -->
       <div class="zoom-controls-overlay" aria-label="Map Zoom Controls">
         <button id="zoomOutBtn" type="button" class="zoom-btn" title="Zoom Out">−</button>
@@ -69,7 +78,7 @@
         <button id="cancelMapSacrificeBtn" type="button" class="btn" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
       </div>
 
-      <!-- Compact 1-Line Edge-Docked Unit Pill ("Move First, Menu on Demand") -->
+      <!-- Compact 1-Line Edge-Docked Unit Pill ("Move First, Menu on Demand" + Enemy Threat Preview) -->
       <div id="unitQuickPill" class="unit-quick-pill" role="region" aria-label="Selected Unit Quick Bar">
         <img id="quickPillThumb" class="quick-pill-thumb" src="" alt="" />
         <div class="quick-pill-info">
@@ -87,7 +96,7 @@
       <!-- Quadrant-Smart Dynamic Floating Unit / Building / Wall Popover -->
       <div id="tilePopover" class="tile-popover" role="dialog" aria-label="Selected Tile Actions">
         <div class="popover-top-controls">
-          <button id="collapsePopoverToMapBtn" type="button" class="popover-map-btn" style="display:none;" title="Hide menu to view all movable squares">⇄ Move</button>
+          <button id="collapsePopoverToMapBtn" type="button" class="popover-map-btn" style="display:none;" title="Hide menu to view map highlights">⇄ Move</button>
           <button id="closePopoverBtn" type="button" class="popover-close-btn" aria-label="Close Menu and Unselect">✕</button>
         </div>
         <div id="popoverTabs" class="popover-tabs"></div>
@@ -113,6 +122,7 @@
 
         <div class="drawer-btn-stack">
           <button id="openReadmeBtn" type="button" class="drawer-action-btn">Read Me</button>
+          <button id="openWarLedgerBtn" type="button" class="drawer-action-btn">War Ledger &amp; Timeline</button>
           <button id="saveLoadBtn" type="button" class="drawer-action-btn">Save / Load</button>
 
           <button id="restartMatchBtn" type="button" class="drawer-action-btn">Restart</button>
@@ -130,6 +140,13 @@
         </div>
 
         <div class="drawer-toggles">
+          <div class="drawer-toggle-row">
+            <span class="drawer-toggle-name">Radar</span>
+            <button id="toggleRadarBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
           <div class="drawer-toggle-row">
             <span class="drawer-toggle-name">Fog</span>
             <button id="toggleFogBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
@@ -309,6 +326,15 @@
             <span>High</span>
           </div>
         </div>
+        <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:12px;">
+          4. AI Difficulty Tier
+        </div>
+        <div id="aiDifficultyCards" class="size-cards"></div>
+
+        <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:12px;">
+          5. AI Commander Playstyle
+        </div>
+        <div id="aiPlaystyleCards" class="size-cards"></div>
       </div>
 
       <div class="modal-footer-bar">
@@ -352,16 +378,44 @@
     </div>
   </div>
 
-  <!-- Victory / Defeat Modal -->
+  <!-- Post-Game Breakdown / War Ledger & Army Value Timeline Modal -->
   <div id="victoryModal" class="modal-backdrop">
-    <div class="modal-box" style="max-width:440px;text-align:center;">
-      <h2 id="victoryTitle" class="panel-title" style="font-size:1.45rem;margin-bottom:8px;">Victory!</h2>
-      <p id="victoryDesc" style="font-size:0.9rem;color:var(--text-sand);margin:0 0 18px;"></p>
-      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
-        <button id="victoryRestartBtn" type="button" class="btn" style="padding:10px 20px;font-size:0.88rem;">
+    <div class="modal-box setup-modal-box war-ledger-box">
+      <div class="modal-header-bar">
+        <div>
+          <h2 id="victoryTitle" class="panel-title" style="font-size:1.22rem;">Glorious Victory!</h2>
+          <div id="victoryDesc" style="font-size:0.8rem;color:var(--text-sand);margin-top:2px;"></div>
+        </div>
+        <button id="closeWarLedgerBtn" type="button" class="btn" style="padding:5px 11px;font-size:0.75rem;display:none;">Resume</button>
+      </div>
+
+      <div class="modal-scroll-body">
+        <div class="ledger-chart-card">
+          <div class="ledger-chart-header">
+            <span class="ledger-chart-title">Army &amp; Base Value Timeline</span>
+            <div id="warLedgerLegend" class="ledger-legend"></div>
+          </div>
+          <div id="warLedgerSvgWrap" class="ledger-svg-wrap"></div>
+          <div id="warLedgerMilestones" class="ledger-milestones"></div>
+        </div>
+
+        <table class="ledger-table" aria-label="Match Statistics Breakdown">
+          <thead>
+            <tr>
+              <th class="ledger-metric-col">Campaign Metric</th>
+              <th id="ledgerPlayerColHead" class="ledger-val-col" style="color:var(--accent-gold-bright);">You</th>
+              <th id="ledgerAiColHead" class="ledger-val-col" style="color:#fca5a5;">AI</th>
+            </tr>
+          </thead>
+          <tbody id="warLedgerTableBody"></tbody>
+        </table>
+      </div>
+
+      <div id="victoryFooterActions" class="modal-footer-bar" style="justify-content:flex-end;">
+        <button id="victoryRestartBtn" type="button" class="btn" style="padding:8px 15px;font-size:0.82rem;">
           Restart Same Map
         </button>
-        <button id="playAgainBtn" type="button" class="btn btn-gold" style="padding:10px 22px;font-size:0.88rem;">
+        <button id="playAgainBtn" type="button" class="btn btn-gold" style="padding:8px 17px;font-size:0.82rem;">
           New Campaign
         </button>
       </div>

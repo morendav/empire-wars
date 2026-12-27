@@ -1707,3 +1707,222 @@ html, body {
   color: #86efac;
   white-space: nowrap;
 }
+
+/* ==================== 10. CORNER MINIMAP / RADAR OVERVIEW ==================== */
+.minimap-widget {
+  position: absolute;
+  top: 10px;
+  left: 10px;
+  display: flex;
+  flex-direction: column;
+  background: rgba(13, 20, 30, 0.92);
+  border: 1.5px solid var(--border-gold-bright);
+  border-radius: 10px;
+  padding: 4px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
+  backdrop-filter: blur(5px);
+  z-index: 16;
+  transition: top 0.16s ease;
+  user-select: none;
+}
+
+.minimap-widget.hidden {
+  display: none;
+}
+
+.minimap-widget.shifted-down {
+  top: 62px;
+}
+
+.minimap-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 0 2px 3px;
+}
+
+.minimap-title {
+  font-size: 0.61rem;
+  font-weight: 900;
+  letter-spacing: 0.09em;
+  color: var(--accent-gold-bright);
+}
+
+.minimap-collapse-btn {
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  border: 1px solid rgba(226, 212, 183, 0.25);
+  background: rgba(24, 35, 50, 0.9);
+  color: var(--text-ivory);
+  font-family: inherit;
+  font-size: 0.76rem;
+  font-weight: 900;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+}
+
+.minimap-collapse-btn:hover {
+  border-color: var(--accent-gold-bright);
+}
+
+.minimap-canvas {
+  display: block;
+  width: 106px;
+  height: 106px;
+  border-radius: 6px;
+  border: 1px solid rgba(226, 212, 183, 0.24);
+  cursor: crosshair;
+  touch-action: none;
+}
+
+.minimap-widget.collapsed {
+  padding: 4px 7px;
+}
+
+.minimap-widget.collapsed .minimap-bar {
+  padding-bottom: 0;
+}
+
+.minimap-widget.collapsed .minimap-canvas {
+  display: none;
+}
+
+@media (max-width: 640px) {
+  .minimap-canvas {
+    width: 82px;
+    height: 82px;
+  }
+}
+
+/* Enemy Threat Preview accent on #unitQuickPill */
+.unit-quick-pill.threat-mode {
+  border-color: #f87171;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.75), 0 0 14px rgba(239, 68, 68, 0.28);
+}
+
+/* ==================== 11. POST-GAME WAR LEDGER & ARMY VALUE TIMELINE ==================== */
+.war-ledger-box {
+  max-width: 620px;
+}
+
+.ledger-chart-card {
+  background: rgba(10, 15, 23, 0.82);
+  border: 1px solid rgba(217, 164, 65, 0.35);
+  border-radius: 11px;
+  padding: 10px 11px;
+  margin-bottom: 11px;
+}
+
+.ledger-chart-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-bottom: 6px;
+}
+
+.ledger-chart-title {
+  font-size: 0.76rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent-gold-bright);
+}
+
+.ledger-legend {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-size: 0.72rem;
+  font-weight: 800;
+}
+
+.ledger-legend-dot {
+  display: inline-block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  margin-right: 4px;
+  vertical-align: middle;
+}
+
+.ledger-svg-wrap {
+  width: 100%;
+  overflow: hidden;
+}
+
+.ledger-svg-wrap svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.ledger-milestones {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 8px;
+}
+
+.ledger-milestone-chip {
+  font-size: 0.68rem;
+  font-weight: 700;
+  padding: 3px 7px;
+  border-radius: 999px;
+  background: rgba(24, 35, 52, 0.9);
+  border: 1px solid rgba(229, 169, 59, 0.38);
+  color: var(--text-ivory);
+}
+
+.ledger-milestone-chip.enemy {
+  border-color: rgba(248, 113, 113, 0.48);
+  color: #fecaca;
+}
+
+.ledger-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.78rem;
+  background: rgba(10, 15, 23, 0.72);
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.ledger-table th,
+.ledger-table td {
+  padding: 7px 9px;
+  border-bottom: 1px solid rgba(226, 212, 183, 0.1);
+}
+
+.ledger-table th {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  background: rgba(22, 32, 46, 0.9);
+  color: var(--text-sand);
+}
+
+.ledger-table tr:last-child td {
+  border-bottom: none;
+}
+
+.ledger-metric-col {
+  text-align: left;
+  color: var(--text-sand);
+  font-weight: 700;
+}
+
+.ledger-val-col {
+  text-align: right;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+}
+

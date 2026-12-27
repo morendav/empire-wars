@@ -1,5 +1,11 @@
-// Tactical Single-Player AI Opponent (CRIT-001)
-import { TERRAIN_TYPES, UNIT_TYPES, BUILDING_TYPES } from './constants.js';
+// Tactical Single-Player AI Opponent with Difficulty Tiers & Playstyles (CRIT-001, CRIT-022)
+import {
+  TERRAIN_TYPES,
+  UNIT_TYPES,
+  BUILDING_TYPES,
+  AI_DIFFICULTIES,
+  AI_PLAYSTYLES
+} from './constants.js';
 import {
   getUnitAt,
   getBuildingAt,
@@ -12,6 +18,9 @@ import {
   executeCombat,
   getBuildableByVillager,
   startVillagerBuild,
+  canPlaceWallAt,
+  placeWall,
+  convertWallToGate,
   spawnUnit,
   executeMarketTrade,
   getMarketRates,
@@ -23,12 +32,17 @@ import {
   sacrificeUnit
 } from './engine.js';
 
+function getAiProfile(state) {
+  const diff = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
+  const style = AI_PLAYSTYLES[state.aiPlaystyle || 'balanced'] || AI_PLAYSTYLES.balanced;
+  return { diff, style: style.id };
+}
+
 function pickAiSacrificeUnit(state, team) {
   const myUnits = state.units.filter(u => u.team === team);
   if (myUnits.length === 0) return null;
   const villagerCount = myUnits.filter(u => u.type === 'villager').length;
 
-  // Prefer lowest tactical value / wounded units; keep at least 1 Villager if military units exist
   const scored = myUnits.map(u => {
     const def = UNIT_TYPES[u.type];
     const baseCost = (def.cost.meat || 0) + (def.cost.coin || 0) * 1.3;
@@ -46,6 +60,44 @@ function pickAiSacrificeUnit(state, team) {
 }
 
 /**
+ * Defensive AI helper: places 1 protective Stone Wall (and converts a center segment to a Gate)
+ * along a forward perimeter ring ~3 tiles toward map center from AI's HQ when surplus resources allow.
+ */
+function maybeFortifyPerimeter(state, team) {
+  const r = state.players[team].resources;
+  if (r.wood < 5 || r.coin < 4) return;
+  const myHq = state.buildings.find(b => b.team === team && b.type === 'hq');
+  if (!myHq) return;
+
+  const myWalls = state.buildings.filter(b => b.team === team && (b.type === 'wall' || b.type === 'gate'));
+  const maxWalls = state.size >= 24 ? 5 : 3;
+  if (myWalls.length >= maxWalls) return;
+
+  const mid = Math.floor(state.size / 2);
+  const dirX = mid >= myHq.x ? 1 : -1;
+  const dirY = mid >= myHq.y ? 1 : -1;
+
+  // Candidate choke tiles 3 squares forward from HQ without blocking HQ adjacent exit lanes
+  const candidates = [
+    { x: myHq.x + dirX * 3, y: myHq.y + dirY * 1, makeGate: true },
+    { x: myHq.x + dirX * 3, y: myHq.y, makeGate: false },
+    { x: myHq.x + dirX * 3, y: myHq.y + dirY * 2, makeGate: false },
+    { x: myHq.x + dirX * 1, y: myHq.y + dirY * 3, makeGate: true },
+    { x: myHq.x, y: myHq.y + dirY * 3, makeGate: false }
+  ];
+
+  for (const cand of candidates) {
+    if (canPlaceWallAt(state, team, cand.x, cand.y)) {
+      const placed = placeWall(state, team, cand.x, cand.y);
+      if (placed.ok && cand.makeGate) {
+        convertWallToGate(state, team, cand.x, cand.y);
+      }
+      break;
+    }
+  }
+}
+
+/**
  * Executes the AI turn step-by-step and returns an array of animation events
  * (moves, combatResults, powerActivation, sacrifices) so the UI can play visible AI actions smoothly.
  */
@@ -54,6 +106,7 @@ export function runAiTurn(state) {
   const aiPlayer = state.players[team];
   const enemyTeam = team === 1 ? 2 : 1;
   const events = [];
+  const { diff, style } = getAiProfile(state);
 
   if (state.winner) return events;
 
@@ -75,34 +128,42 @@ export function runAiTurn(state) {
 
   if (state.winner) return events;
 
-  // 1. Greeks / Vikings pre-turn Commander Power activation
-  if (aiPlayer.powerCooldown === 0) {
+  // 1. Greeks / Vikings pre-turn Commander Power activation (scaled by AI difficulty & playstyle)
+  if (aiPlayer.powerCooldown === 0 && state.day >= diff.powerMinDay) {
     const totalRes = aiPlayer.resources.meat + aiPlayer.resources.wood + aiPlayer.resources.coin;
     const myMelee = state.units.filter(u => u.team === team && !UNIT_TYPES[u.type].ranged && u.type !== 'villager');
-    if (aiPlayer.faction === 'greeks' && totalRes >= 7) {
+    const greekResThreshold = style === 'defensive' ? 6 : 7;
+    const vikingMeleeThreshold = style === 'aggressive' ? 1 : 2;
+    if (aiPlayer.faction === 'greeks' && totalRes >= greekResThreshold) {
       const res = activateCommanderPower(state, team);
       if (res.ok) events.push({ kind: 'power', ...res });
-    } else if (aiPlayer.faction === 'vikings' && myMelee.length >= 2) {
+    } else if (aiPlayer.faction === 'vikings' && myMelee.length >= vikingMeleeThreshold) {
       const res = activateCommanderPower(state, team);
       if (res.ok) events.push({ kind: 'power', ...res });
     }
   }
 
-  // 2. Smart Market Balancing if stockpiled >= 6 of one resource and short on Coin/Wood/Meat
-  for (let i = 0; i < 3; i++) {
+  // 2. Smart Market Balancing (trade passes governed by difficulty)
+  const surplusTrigger = diff.id === 'emperor' ? 5 : 6;
+  for (let i = 0; i < diff.tradePasses; i++) {
     const r = aiPlayer.resources;
     const rates = getMarketRates(state, team);
-    if (r.meat >= 6 && r.coin <= 2 && r.meat >= rates.sell_meat.giveAmt) {
+    if (r.meat >= surplusTrigger && r.coin <= 2 && r.meat >= rates.sell_meat.giveAmt) {
       executeMarketTrade(state, team, 'sell_meat');
-    } else if (r.wood >= 6 && r.coin <= 2 && r.wood >= rates.sell_wood.giveAmt) {
+    } else if (r.wood >= surplusTrigger && r.coin <= 2 && r.wood >= rates.sell_wood.giveAmt) {
       executeMarketTrade(state, team, 'sell_wood');
-    } else if (r.coin >= 6 && r.wood <= 1 && r.coin >= rates.buy_wood.giveAmt) {
+    } else if (r.coin >= surplusTrigger && r.wood <= 1 && r.coin >= rates.buy_wood.giveAmt) {
       executeMarketTrade(state, team, 'buy_wood');
-    } else if (r.coin >= 6 && r.meat <= 1 && r.coin >= rates.buy_meat.giveAmt) {
+    } else if (r.coin >= surplusTrigger && r.meat <= 1 && r.coin >= rates.buy_meat.giveAmt) {
       executeMarketTrade(state, team, 'buy_meat');
     } else {
       break;
     }
+  }
+
+  // 2b. Defensive AI fortifies forward perimeter with Stone Walls / Gate when surplus allows
+  if (style === 'defensive') {
+    maybeFortifyPerimeter(state, team);
   }
 
   // 3. Fire AI Guard Towers at best target in range
@@ -111,7 +172,7 @@ export function runAiTurn(state) {
     if (state.winner) break;
     const targets = getAttackTargets(state, tower.id, true);
     if (targets.length > 0) {
-      const best = pickBestAttackTarget(state, tower.id, targets, true);
+      const best = pickBestAttackTarget(state, tower.id, targets, true, diff, style);
       if (best) {
         const res = executeCombat(state, tower.id, best.x, best.y, true);
         if (res.ok) events.push({ kind: 'combat', combatResult: res.combatResult });
@@ -121,25 +182,23 @@ export function runAiTurn(state) {
 
   // 4. Act with all AI units (Combat units first, then Villagers, then Egyptians reset if available!)
   const actPass = () => {
-    // 4a. Military units
     const combatUnits = state.units.filter(u => u.team === team && u.type !== 'villager' && !u.acted);
     for (const unit of combatUnits) {
       if (state.winner || unit.acted) continue;
-      handleAiMilitaryUnit(state, unit, enemyTeam, events);
+      handleAiMilitaryUnit(state, unit, enemyTeam, events, diff, style);
     }
 
-    // 4b. Villagers (harvest resources or construct needed Houses / production buildings / Towns)
     const villagers = state.units.filter(u => u.team === team && u.type === 'villager' && !u.acted);
     for (const v of villagers) {
       if (state.winner || v.acted) continue;
-      handleAiVillager(state, v, events);
+      handleAiVillager(state, v, events, style);
     }
   };
 
   actPass();
 
   // Egyptians Commander Power: reset after acting to take a huge double turn!
-  if (!state.winner && aiPlayer.faction === 'egyptians' && aiPlayer.powerCooldown === 0 && state.day >= 2) {
+  if (!state.winner && aiPlayer.faction === 'egyptians' && aiPlayer.powerCooldown === 0 && state.day >= diff.powerMinDay) {
     const res = activateCommanderPower(state, team);
     if (res.ok) {
       events.push({ kind: 'power', ...res });
@@ -147,25 +206,33 @@ export function runAiTurn(state) {
     }
   }
 
-  // 5. Spawn new units from unoccupied AI production buildings (respecting Pop Cap)
+  // 5. Spawn new units from unoccupied AI production buildings (respecting Pop Cap, Difficulty & Playstyle)
   if (!state.winner) {
-    spawnAiUnits(state, team);
+    spawnAiUnits(state, team, diff, style);
   }
 
   return events;
 }
 
-function pickBestAttackTarget(state, attackerId, targets, isTower) {
+function pickBestAttackTarget(state, attackerId, targets, isTower, diff, style) {
   let best = null;
   let bestScore = -Infinity;
+  const focusMult = diff.focusFireWeight || 1.0;
+
   for (const t of targets) {
     const prev = previewCombat(state, attackerId, t.x, t.y, isTower);
     if (!prev) continue;
-    let score = prev.damage * 10 - prev.counterDamage * 4;
-    if (prev.defenderDestroyed) score += 45;
-    if (prev.isBuilding && prev.defenderType === 'hq') score += 80;
-    if (prev.isBuilding && prev.defenderType === 'house') score += 20;
-    if (!prev.isBuilding && prev.defenderType === 'catapult') score += 25;
+    let score = prev.damage * 10 - prev.counterDamage * (style === 'aggressive' ? 2.5 : 4.2);
+    if (prev.defenderDestroyed) score += Math.round(48 * focusMult);
+    if (!prev.isBuilding && prev.defenderEndHp > 0) {
+      score += (10 - prev.defenderEndHp) * 2.5 * focusMult;
+    }
+    if (prev.isBuilding && prev.defenderType === 'hq') score += 85;
+    if (prev.isBuilding && prev.defenderType === 'house') score += 22;
+    if (!prev.isBuilding && prev.defenderType === 'catapult') score += 28;
+    if (style === 'aggressive' && !prev.isBuilding && prev.defenderType === 'villager') {
+      score += 32;
+    }
     if (score > bestScore) {
       bestScore = score;
       best = t;
@@ -174,14 +241,14 @@ function pickBestAttackTarget(state, attackerId, targets, isTower) {
   return best;
 }
 
-function handleAiMilitaryUnit(state, unit, enemyTeam, events) {
+function handleAiMilitaryUnit(state, unit, enemyTeam, events, diff, style) {
   const uDef = UNIT_TYPES[unit.type];
 
   // Ranged unit (Archer / Catapult): check if an enemy is ALREADY in range before moving!
   if (uDef.ranged) {
     const immediateTargets = getAttackTargets(state, unit.id, false);
     if (immediateTargets.length > 0) {
-      const best = pickBestAttackTarget(state, unit.id, immediateTargets, false);
+      const best = pickBestAttackTarget(state, unit.id, immediateTargets, false, diff, style);
       if (best) {
         const res = executeCombat(state, unit.id, best.x, best.y, false);
         if (res.ok) events.push({ kind: 'combat', combatResult: res.combatResult });
@@ -190,64 +257,94 @@ function handleAiMilitaryUnit(state, unit, enemyTeam, events) {
     }
   }
 
-  // Compute reachable destinations
   const { parent, stoppable } = getReachableTiles(state, unit.id);
+  const myHq = state.buildings.find(b => b.team === unit.team && b.type === 'hq') || { x: unit.x, y: unit.y };
   const enemyHq = state.buildings.find(b => b.team === enemyTeam && b.type === 'hq');
   const enemyUnits = state.units.filter(u => u.team === enemyTeam);
   const enemyBuildings = state.buildings.filter(b => b.team === enemyTeam);
+  const myCombatCount = state.units.filter(u => u.team === unit.team && u.type !== 'villager').length;
 
-  // Pick goal point (nearest enemy unit, or enemy HQ)
+  // Pick goal point based on AI Playstyle (Aggressive hunts Villagers/HQ; Defensive guards perimeter until army >= 5 or threats near base)
   let goal = enemyHq || { x: 2, y: 13 };
   let minGoalDist = Infinity;
-  for (const eu of enemyUnits) {
-    const d = Math.abs(eu.x - unit.x) + Math.abs(eu.y - unit.y);
-    if (d < minGoalDist) {
-      minGoalDist = d;
-      goal = eu;
+
+  if (style === 'defensive' && myCombatCount < 5 && uDef.unitClass !== 'siege') {
+    // Intercept enemies encroaching within half-map distance of AI HQ; otherwise hold forward guard post near AI buildings
+    let nearestIntruder = null;
+    let intruderDist = Infinity;
+    const alertRadius = Math.max(8, Math.floor(state.size * 0.52));
+    for (const eu of enemyUnits) {
+      const dHq = Math.abs(eu.x - myHq.x) + Math.abs(eu.y - myHq.y);
+      if (dHq <= alertRadius && dHq < intruderDist) {
+        intruderDist = dHq;
+        nearestIntruder = eu;
+      }
     }
-  }
-  if (uDef.unitClass === 'siege' && enemyBuildings.length > 0) {
-    for (const eb of enemyBuildings) {
-      const d = Math.abs(eb.x - unit.x) + Math.abs(eb.y - unit.y);
+    if (nearestIntruder) {
+      goal = nearestIntruder;
+    } else {
+      const mid = Math.floor(state.size / 2);
+      goal = {
+        x: Math.round(myHq.x + (mid - myHq.x) * 0.42),
+        y: Math.round(myHq.y + (mid - myHq.y) * 0.42)
+      };
+    }
+  } else {
+    for (const eu of enemyUnits) {
+      let d = Math.abs(eu.x - unit.x) + Math.abs(eu.y - unit.y);
+      if (style === 'aggressive' && eu.type === 'villager') {
+        d -= 3; // Raiders prioritize hunting exposed Villagers
+      }
       if (d < minGoalDist) {
         minGoalDist = d;
-        goal = eb;
+        goal = eu;
+      }
+    }
+    if (uDef.unitClass === 'siege' && enemyBuildings.length > 0) {
+      for (const eb of enemyBuildings) {
+        const d = Math.abs(eb.x - unit.x) + Math.abs(eb.y - unit.y);
+        if (d < minGoalDist) {
+          minGoalDist = d;
+          goal = eb;
+        }
       }
     }
   }
 
-  // Evaluate every stoppable square
+  const distWeight = style === 'aggressive' ? 5.2 : style === 'defensive' ? 3.5 : 4.0;
+  const coverWeight = style === 'defensive' ? 2.8 : style === 'aggressive' ? 1.0 : 1.6;
+
   let bestDest = { x: unit.x, y: unit.y };
   let bestTileScore = -Infinity;
 
   for (const key of stoppable) {
     const [tx, ty] = key.split(',').map(Number);
-    // Avoid loading into wagons in basic AI pass so units fight directly
     const occ = getUnitAt(state, tx, ty);
     if (occ && occ.id !== unit.id) continue;
 
-    let score = -(Math.abs(tx - goal.x) + Math.abs(ty - goal.y)) * 4;
-    score += TERRAIN_TYPES[state.grid[ty][tx]].stars * 1.5;
+    let score = -(Math.abs(tx - goal.x) + Math.abs(ty - goal.y)) * distWeight;
+    score += TERRAIN_TYPES[state.grid[ty][tx]].stars * coverWeight;
 
     if (!uDef.ranged) {
-      // Bonus if adjacent to an attackable enemy!
       for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
         const ax = tx + dx, ay = ty + dy;
         const eu = getUnitAt(state, ax, ay);
         const eb = getBuildingAt(state, ax, ay);
-        if (eu && eu.team === enemyTeam) score += 60 + (10 - eu.hp) * 2;
-        else if (eb && eb.team === enemyTeam) score += eb.type === 'hq' ? 90 : (uDef.unitClass === 'siege' ? 65 : 25);
+        if (eu && eu.team === enemyTeam) {
+          score += 62 + (10 - eu.hp) * 2.5 * (diff.focusFireWeight || 1);
+          if (style === 'aggressive' && eu.type === 'villager') score += 25;
+        } else if (eb && eb.team === enemyTeam) {
+          score += eb.type === 'hq' ? 92 : uDef.unitClass === 'siege' ? 68 : 25;
+        }
       }
     } else {
-      // Ranged unit wants to step to distance 2..maxRange from goal for next turn
       const dGoal = Math.abs(tx - goal.x) + Math.abs(ty - goal.y);
-      if (dGoal >= uDef.minRange && dGoal <= uDef.maxRange) score += 20;
+      if (dGoal >= uDef.minRange && dGoal <= uDef.maxRange) score += 24;
     }
 
-    // Do not block own unoccupied production building if avoidable
     const bHere = getBuildingAt(state, tx, ty);
     if (bHere && bHere.team === unit.team && BUILDING_TYPES[bHere.type].spawns.length > 0 && unit.hp >= 8) {
-      score -= 10;
+      score -= 12;
     }
 
     if (score > bestTileScore) {
@@ -264,11 +361,10 @@ function handleAiMilitaryUnit(state, unit, enemyTeam, events) {
     }
   }
 
-  // If melee unit can now attack an adjacent enemy, strike!
   if (!unit.acted && !uDef.ranged) {
     const targets = getAttackTargets(state, unit.id, false);
     if (targets.length > 0) {
-      const best = pickBestAttackTarget(state, unit.id, targets, false);
+      const best = pickBestAttackTarget(state, unit.id, targets, false, diff, style);
       if (best) {
         const res = executeCombat(state, unit.id, best.x, best.y, false);
         if (res.ok) {
@@ -281,12 +377,13 @@ function handleAiMilitaryUnit(state, unit, enemyTeam, events) {
   }
 }
 
-function handleAiVillager(state, villager, events) {
+function handleAiVillager(state, villager, events, style) {
   const team = villager.team;
   const myBuildings = state.buildings.filter(b => b.team === team);
   const hasBarracks = myBuildings.some(b => b.type === 'barracks');
   const hasStables = myBuildings.some(b => b.type === 'stables');
   const hasWorkshop = myBuildings.some(b => b.type === 'workshop');
+  const towerCount = myBuildings.filter(b => b.type === 'tower').length;
 
   const pop = getPopulationStatus(state, team);
   const pendingPopBonus = myBuildings
@@ -294,28 +391,32 @@ function handleAiVillager(state, villager, events) {
     .reduce((sum, b) => sum + (BUILDING_TYPES[b.type]?.popBonus || 0), 0);
   const needsHousingUrgently = pop.overCap || pop.current + 1 >= pop.cap + pendingPopBonus;
 
+  const canBuildType = type =>
+    canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES[type].cost));
+
   let desiredBuild = null;
-  if (needsHousingUrgently && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.house.cost))) {
+  if (needsHousingUrgently && canBuildType('house')) {
     desiredBuild = 'house';
-  } else if (!hasBarracks && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.barracks.cost))) {
+  } else if (!hasBarracks && canBuildType('barracks')) {
     desiredBuild = 'barracks';
-  } else if (
-    pop.current + 2 >= pop.cap + pendingPopBonus &&
-    canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.house.cost))
-  ) {
-    desiredBuild = 'house';
-  } else if (hasBarracks && !hasStables && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.stables.cost))) {
-    desiredBuild = 'stables';
-  } else if (hasStables && !hasWorkshop && canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.workshop.cost))) {
-    desiredBuild = 'workshop';
+  } else if (style === 'aggressive') {
+    if (!hasStables && canBuildType('stables')) desiredBuild = 'stables';
+    else if (pop.current + 2 >= pop.cap + pendingPopBonus && canBuildType('house')) desiredBuild = 'house';
+    else if (!hasWorkshop && canBuildType('workshop')) desiredBuild = 'workshop';
+  } else if (style === 'defensive') {
+    if (towerCount < 2 && canBuildType('tower')) desiredBuild = 'tower';
+    else if (pop.current + 2 >= pop.cap + pendingPopBonus && canBuildType('house')) desiredBuild = 'house';
+    else if (!hasWorkshop && canBuildType('workshop')) desiredBuild = 'workshop';
+    else if (!hasStables && canBuildType('stables')) desiredBuild = 'stables';
+  } else {
+    if (pop.current + 2 >= pop.cap + pendingPopBonus && canBuildType('house')) desiredBuild = 'house';
+    else if (!hasStables && canBuildType('stables')) desiredBuild = 'stables';
+    else if (!hasWorkshop && canBuildType('workshop')) desiredBuild = 'workshop';
   }
 
   const { parent, stoppable } = getReachableTiles(state, villager.id);
+  const canAffordTown = canBuildType('town');
 
-  // Check if standing on or can reach an unclaimed Town site when affordable
-  const canAffordTown = canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES.town.cost));
-
-  // If already on a resource tile and we don't urgently need this villager to build a missing Barracks or urgent House, keep harvesting!
   const curTerrain = state.grid[villager.y][villager.x];
   if (
     TERRAIN_TYPES[curTerrain].resource &&
@@ -327,10 +428,7 @@ function handleAiVillager(state, villager, events) {
     return;
   }
 
-  // Otherwise look for a great stoppable square (town_site to build town, prairie near HQ to build desiredBuild, or nearest open resource tile)
   const myHq = myBuildings.find(b => b.type === 'hq') || { x: villager.x, y: villager.y };
-
-  // Find nearest unoccupied resource or town site across the whole map
   const goals = [];
   for (let y = 0; y < state.size; y++) {
     for (let x = 0; x < state.size; x++) {
@@ -361,6 +459,14 @@ function handleAiVillager(state, villager, events) {
       const dHq = Math.abs(tx - myHq.x) + Math.abs(ty - myHq.y);
       if (desiredBuild === 'house') {
         score += 92 - Math.min(8, dHq) * 2;
+      } else if (desiredBuild === 'tower') {
+        // Place Guard Towers slightly forward of HQ toward map center
+        const mid = Math.floor(state.size / 2);
+        const towardCenter =
+          Math.abs(myHq.x - mid) + Math.abs(myHq.y - mid) - (Math.abs(tx - mid) + Math.abs(ty - mid));
+        if (dHq >= 2 && dHq <= 6) {
+          score += 80 + towardCenter * 2;
+        }
       } else if (dHq >= 2 && dHq <= 5) {
         score += 75 - dHq * 3;
       }
@@ -405,7 +511,7 @@ function handleAiVillager(state, villager, events) {
   }
 }
 
-function spawnAiUnits(state, team) {
+function spawnAiUnits(state, team, diff, style) {
   const pop = getPopulationStatus(state, team);
   if (pop.atCap) return;
 
@@ -415,47 +521,73 @@ function spawnAiUnits(state, team) {
     b => b.team === team && !b.underConstruction && !b.acted && BUILDING_TYPES[b.type].spawns.length > 0
   );
 
-  // Sort military buildings first once we have >= 3 villagers, else HQ/Towns first
+  const minEcoVillagers = style === 'aggressive' ? 3 : 4;
   prodBuildings.sort((a, b) => {
     const aCiv = a.type === 'hq' || a.type === 'town' ? 1 : 0;
     const bCiv = b.type === 'hq' || b.type === 'town' ? 1 : 0;
-    return villagerCount < 4 ? bCiv - aCiv : aCiv - bCiv;
+    return villagerCount < minEcoVillagers ? bCiv - aCiv : aCiv - bCiv;
   });
+
+  const baseMaxVillagers = state.size >= 32 ? 9 : state.size >= 24 ? 7 : 5;
+  const maxVillagers =
+    style === 'aggressive' ? Math.max(3, baseMaxVillagers - 2) : baseMaxVillagers;
+
+  let militarySpawns = 0;
 
   for (const b of prodBuildings) {
     if (getPopulationStatus(state, team).atCap) break;
     if (getUnitAt(state, b.x, b.y)) continue;
 
-    const maxVillagers = state.size >= 32 ? 9 : state.size >= 24 ? 7 : 5;
     if (b.type === 'hq' || b.type === 'town') {
       if (villagerCount < maxVillagers) {
         const res = spawnUnit(state, team, b.x, b.y, 'villager');
         if (res.ok) villagerCount++;
       }
-    } else if (b.type === 'barracks') {
-      const choices = ['knight', 'archer', 'spearman'];
+      continue;
+    }
+
+    if (militarySpawns >= diff.maxMilitarySpawnsPerTurn) continue;
+
+    if (b.type === 'barracks') {
+      const choices =
+        style === 'defensive'
+          ? ['archer', 'spearman', 'knight']
+          : style === 'aggressive'
+          ? ['knight', 'spearman', 'archer']
+          : ['knight', 'archer', 'spearman'];
       for (const c of choices) {
         if (canAfford(state, team, getEffectiveCost(state, team, UNIT_TYPES[c].cost))) {
-          if (c === 'knight' && Math.random() < 0.35) continue;
-          spawnUnit(state, team, b.x, b.y, c);
-          break;
+          if (c === 'knight' && style === 'balanced' && Math.random() < 0.3) continue;
+          if (spawnUnit(state, team, b.x, b.y, c).ok) {
+            militarySpawns++;
+            break;
+          }
         }
       }
     } else if (b.type === 'stables') {
       const hasScout = myUnits.some(u => u.type === 'scout');
-      const choices = hasScout ? ['cavalry', 'scout'] : ['scout', 'cavalry'];
+      const choices =
+        style === 'aggressive'
+          ? ['cavalry', 'scout']
+          : hasScout
+          ? ['cavalry', 'scout']
+          : ['scout', 'cavalry'];
       for (const c of choices) {
         if (canAfford(state, team, getEffectiveCost(state, team, UNIT_TYPES[c].cost))) {
-          spawnUnit(state, team, b.x, b.y, c);
-          break;
+          if (spawnUnit(state, team, b.x, b.y, c).ok) {
+            militarySpawns++;
+            break;
+          }
         }
       }
     } else if (b.type === 'workshop') {
-      const choices = ['catapult', 'ram'];
+      const choices = style === 'aggressive' ? ['ram', 'catapult'] : ['catapult', 'ram'];
       for (const c of choices) {
         if (canAfford(state, team, getEffectiveCost(state, team, UNIT_TYPES[c].cost))) {
-          spawnUnit(state, team, b.x, b.y, c);
-          break;
+          if (spawnUnit(state, team, b.x, b.y, c).ok) {
+            militarySpawns++;
+            break;
+          }
         }
       }
     }

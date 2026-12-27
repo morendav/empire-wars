@@ -875,6 +875,49 @@ export class BattlefieldRenderer {
       }
     }
 
+    // LAYER 7.5: Enemy Threat Range Preview (Amber Move Reach + Crimson Strike Zone + Ranged Dead-Zone)
+    if (uiState.threatPreview) {
+      const tp = uiState.threatPreview;
+
+      if (tp.moveTiles && tp.moveTiles.size > 0) {
+        for (const key of tp.moveTiles) {
+          if (tp.attackTiles && tp.attackTiles.has(key)) continue;
+          const [mx, my] = key.split(',').map(Number);
+          if (mx < minTileX || mx > maxTileX || my < minTileY || my > maxTileY) continue;
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.24)';
+          ctx.fillRect(mx * T + 2, my * T + 2, T - 4, T - 4);
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.82)';
+          ctx.lineWidth = 1.8;
+          ctx.strokeRect(mx * T + 3, my * T + 3, T - 6, T - 6);
+        }
+      }
+
+      if (tp.deadZoneTiles && tp.deadZoneTiles.size > 0) {
+        ctx.save();
+        ctx.setLineDash([5, 4]);
+        for (const key of tp.deadZoneTiles) {
+          const [dx, dy] = key.split(',').map(Number);
+          if (dx < minTileX || dx > maxTileX || dy < minTileY || dy > maxTileY) continue;
+          ctx.strokeStyle = 'rgba(253, 224, 71, 0.92)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(dx * T + 5, dy * T + 5, T - 10, T - 10);
+        }
+        ctx.restore();
+      }
+
+      if (tp.attackTiles && tp.attackTiles.size > 0) {
+        for (const key of tp.attackTiles) {
+          const [ax, ay] = key.split(',').map(Number);
+          if (ax < minTileX || ax > maxTileX || ay < minTileY || ay > maxTileY) continue;
+          ctx.fillStyle = 'rgba(239, 68, 68, 0.30)';
+          ctx.fillRect(ax * T + 2, ay * T + 2, T - 4, T - 4);
+          ctx.strokeStyle = 'rgba(252, 165, 165, 0.92)';
+          ctx.lineWidth = 2.1;
+          ctx.strokeRect(ax * T + 3, ay * T + 3, T - 6, T - 6);
+        }
+      }
+    }
+
     // LAYER 8: Selection 4-Corner Tactical Cursor & Next-Unit Spotlight Beacon
     if (uiState.selectedTile) {
       const sx = uiState.selectedTile.x * T;
@@ -887,7 +930,7 @@ export class BattlefieldRenderer {
         ctx.lineTo(sx + dx, sy + dy);
         ctx.lineTo(sx + dx + ix * 12, sy + dy);
         ctx.stroke();
-        ctx.strokeStyle = '#fde047';
+        ctx.strokeStyle = uiState.threatPreview ? '#f87171' : '#fde047';
         ctx.lineWidth = 2.2;
         ctx.stroke();
       }
@@ -968,6 +1011,129 @@ export class BattlefieldRenderer {
       ctx.fillText(txt, 26, 29);
       ctx.restore();
     }
+  }
+
+  /**
+   * Renders the Corner Minimap / Radar Overview (REQ-018, CRIT-020):
+   * Terrain colors, Fog of War dimming, buildings, friendly & spotted enemy units (`visibleUnits` only),
+   * and a live gold viewport rectangle tracking the current camera frustum.
+   */
+  renderMinimap(minimapCanvas, state) {
+    if (!minimapCanvas || !state) return;
+    const mCtx = minimapCanvas.getContext('2d');
+    if (!mCtx) return;
+
+    const N = state.size;
+    const cssSize = minimapCanvas.clientWidth || 100;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    const targetPx = Math.max(64, Math.round(cssSize * dpr));
+    if (minimapCanvas.width !== targetPx || minimapCanvas.height !== targetPx) {
+      minimapCanvas.width = targetPx;
+      minimapCanvas.height = targetPx;
+    }
+
+    const W = minimapCanvas.width;
+    const H = minimapCanvas.height;
+    const cell = W / N;
+    const { visibleTiles, visibleUnits } = computeVisibility(state, 1);
+
+    const RADAR_TERRAIN = {
+      prairie: '#65a326',
+      food: '#92be2a',
+      food_deer: '#8db929',
+      food_bunnies: '#95c12e',
+      forest: '#2b6320',
+      water: '#2382c4',
+      mountain: '#c6922c',
+      mountain_plain: '#7a756c',
+      town_site: '#a8997b'
+    };
+
+    mCtx.clearRect(0, 0, W, H);
+
+    // 1. Terrain & Fog of War
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        const tId = state.grid[y][x];
+        mCtx.fillStyle = RADAR_TERRAIN[tId] || '#65a326';
+        mCtx.fillRect(
+          Math.floor(x * cell),
+          Math.floor(y * cell),
+          Math.ceil(cell),
+          Math.ceil(cell)
+        );
+        if (state.fogOfWar && !visibleTiles.has(`${x},${y}`)) {
+          mCtx.fillStyle = 'rgba(10, 16, 26, 0.52)';
+          mCtx.fillRect(
+            Math.floor(x * cell),
+            Math.floor(y * cell),
+            Math.ceil(cell),
+            Math.ceil(cell)
+          );
+        }
+      }
+    }
+
+    // 2. Buildings (Walls subtle, Production/HQ bright)
+    for (const b of state.buildings) {
+      const inSight = !state.fogOfWar || visibleTiles.has(`${b.x},${b.y}`);
+      const cx = (b.x + 0.5) * cell;
+      const cy = (b.y + 0.5) * cell;
+      if (b.type === 'wall' || b.type === 'gate') {
+        mCtx.fillStyle = b.team === 1 ? 'rgba(226, 232, 240, 0.85)' : inSight ? 'rgba(248, 113, 113, 0.8)' : 'rgba(148, 163, 184, 0.45)';
+        mCtx.fillRect(cx - cell * 0.4, cy - cell * 0.4, Math.max(1.5, cell * 0.8), Math.max(1.5, cell * 0.8));
+      } else {
+        const sz = b.type === 'hq' ? Math.max(4.5, cell * 1.35) : Math.max(3.2, cell * 0.95);
+        mCtx.fillStyle = b.team === 1 ? '#fbbf24' : inSight ? '#ef4444' : 'rgba(239, 68, 68, 0.55)';
+        mCtx.fillRect(cx - sz / 2, cy - sz / 2, sz, sz);
+        if (b.type === 'hq') {
+          mCtx.strokeStyle = '#ffffff';
+          mCtx.lineWidth = Math.max(1, dpr * 0.8);
+          mCtx.strokeRect(cx - sz / 2, cy - sz / 2, sz, sz);
+        }
+      }
+    }
+
+    // 3. Units (Friendly cyan-white, Spotted Enemies crimson — fogged enemies strictly hidden!)
+    for (const u of state.units) {
+      if (u.team !== 1 && !visibleUnits.has(u.id)) continue;
+      const cx = (u.x + 0.5) * cell;
+      const cy = (u.y + 0.5) * cell;
+      const r = Math.max(2.2, cell * 0.46);
+      mCtx.beginPath();
+      mCtx.arc(cx, cy, r, 0, Math.PI * 2);
+      mCtx.fillStyle = u.team === 1 ? '#38bdf8' : '#ef4444';
+      mCtx.fill();
+      mCtx.strokeStyle = '#0f172a';
+      mCtx.lineWidth = Math.max(0.9, dpr * 0.65);
+      mCtx.stroke();
+    }
+
+    // 4. Live Camera Viewport Box
+    const { worldW, worldH } = this.getVisibleWorldDims();
+    const worldTotal = N * this.tileSize;
+    if (worldTotal > 0) {
+      const vx = (this.camera.panX / worldTotal) * W;
+      const vy = (this.camera.panY / worldTotal) * H;
+      const vw = Math.min(W, (worldW / worldTotal) * W);
+      const vh = Math.min(H, (worldH / worldTotal) * H);
+      mCtx.strokeStyle = 'rgba(15, 23, 42, 0.85)';
+      mCtx.lineWidth = Math.max(2.4, dpr * 1.8);
+      mCtx.strokeRect(vx, vy, vw, vh);
+      mCtx.strokeStyle = '#fde047';
+      mCtx.lineWidth = Math.max(1.3, dpr * 1.05);
+      mCtx.strokeRect(vx, vy, vw, vh);
+    }
+  }
+
+  minimapClientToGrid(minimapCanvas, clientX, clientY, gridSize) {
+    const rect = minimapCanvas.getBoundingClientRect();
+    const nx = rect.width > 0 ? Math.max(0, Math.min(0.999, (clientX - rect.left) / rect.width)) : 0.5;
+    const ny = rect.height > 0 ? Math.max(0, Math.min(0.999, (clientY - rect.top) / rect.height)) : 0.5;
+    return {
+      x: Math.max(0, Math.min(gridSize - 1, Math.floor(nx * gridSize))),
+      y: Math.max(0, Math.min(gridSize - 1, Math.floor(ny * gridSize)))
+    };
   }
 
   drawPathArrow(ctx, path) {

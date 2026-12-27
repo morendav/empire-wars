@@ -4,6 +4,10 @@ import {
   MAP_SIZES,
   MAP_DENSITIES,
   MAP_DENSITY_ORDER,
+  AI_DIFFICULTIES,
+  AI_DIFFICULTY_ORDER,
+  AI_PLAYSTYLES,
+  AI_PLAYSTYLE_ORDER,
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
@@ -22,6 +26,7 @@ import {
   canAfford,
   computeVisibility,
   getReachableTiles,
+  getEnemyThreatRange,
   buildPath,
   moveUnit,
   waitUnit,
@@ -48,6 +53,7 @@ import {
   activateCommanderPower,
   getProjectedIncome,
   describeUnitActivity,
+  recordTimelineSnapshot,
   serializeGameState,
   deserializeGameState,
   getPopulationStatus,
@@ -62,6 +68,10 @@ import { BattlefieldRenderer } from './renderer.js';
 
 const canvasStage = document.getElementById('canvasStage');
 const canvas = document.getElementById('battleCanvas');
+
+const minimapWidgetEl = document.getElementById('minimapWidget');
+const minimapCanvasEl = document.getElementById('minimapCanvas');
+const minimapCollapseBtn = document.getElementById('minimapCollapseBtn');
 
 const movePopupEl = document.getElementById('moveConfirmPopup');
 const confirmMoveBtn = document.getElementById('confirmMoveBtn');
@@ -104,8 +114,12 @@ const renderer = new BattlefieldRenderer(canvas, vfx);
 
 let state = null;
 let chosenPlayerFaction = 'egyptians';
-let chosenMapSize = 'large';     // Default Large (32×32)
-let chosenMapDensity = 'medium'; // Default Medium density
+let chosenMapSize = 'large';        // Default Large (32×32)
+let chosenMapDensity = 'medium';    // Default Medium density
+let chosenAiDifficulty = 'veteran'; // Skirmish | Veteran | Emperor
+let chosenAiPlaystyle = 'balanced'; // Balanced | Aggressive | Defensive
+let showRadar = true;
+let radarCollapsed = false;
 let aiPlaybackRunning = false;
 let turnBannerTimer = null;
 
@@ -113,6 +127,7 @@ const uiState = {
   selectedTile: { x: 2, y: 12 },
   selectedUnitId: null,
   selectedTowerId: null,
+  threatPreview: null,
   reachable: null,
   pendingMove: null,
   pendingAttack: null,
@@ -355,9 +370,11 @@ function syncUnitQuickPillPosition() {
     state && !activeUnit && uiState.selectedTowerId
       ? getBuildingById(state, uiState.selectedTowerId)
       : null;
+  const threat = state ? uiState.threatPreview : null;
   const hasMapSelection = Boolean(
     (activeUnit && activeUnit.team === 1 && !activeUnit.acted) ||
-      (activeTower && uiState.attackTargets.length > 0)
+      (activeTower && uiState.attackTargets.length > 0) ||
+      threat
   );
 
   const shouldShow =
@@ -373,16 +390,18 @@ function syncUnitQuickPillPosition() {
     !uiState.mapSacrificeUnitId;
 
   if (!shouldShow) {
-    unitQuickPillEl.classList.remove('open');
+    unitQuickPillEl.classList.remove('open', 'threat-mode');
+    minimapWidgetEl?.classList.remove('shifted-down');
     return;
   }
 
   unitQuickPillEl.classList.add('open');
+  unitQuickPillEl.classList.toggle('threat-mode', Boolean(threat));
 
   const stageH = canvasStage.clientHeight;
   if (stageH <= 0) return;
 
-  const entity = activeUnit || activeTower;
+  const entity = activeUnit || activeTower || threat;
   const anchorPos = renderer.gridToCanvasCss(entity.x, entity.y);
   const halfTile = anchorPos.tileCss * 0.5;
 
@@ -402,6 +421,17 @@ function syncUnitQuickPillPosition() {
       const p = renderer.gridToCanvasCss(t.x, t.y);
       minDiamondY = Math.min(minDiamondY, p.y - halfTile);
       maxDiamondY = Math.max(maxDiamondY, p.y + halfTile);
+    }
+  }
+  if (threat) {
+    for (const setObj of [threat.moveTiles, threat.attackTiles]) {
+      if (!setObj) continue;
+      for (const key of setObj) {
+        const [gxStr, gyStr] = key.split(',');
+        const p = renderer.gridToCanvasCss(Number(gxStr), Number(gyStr));
+        minDiamondY = Math.min(minDiamondY, p.y - halfTile);
+        maxDiamondY = Math.max(maxDiamondY, p.y + halfTile);
+      }
     }
   }
 
@@ -424,11 +454,17 @@ function syncUnitQuickPillPosition() {
     unitQuickPillEl.classList.remove('dock-bottom');
     unitQuickPillEl.style.top = '8px';
     unitQuickPillEl.style.bottom = 'auto';
+    // Shift top-left minimap down on narrow viewports so top-docked quick pill never overlaps radar
+    const stageW = canvasStage.clientWidth;
+    const pillW = unitQuickPillEl.offsetWidth || 360;
+    const pillLeft = (stageW - pillW) / 2;
+    minimapWidgetEl?.classList.toggle('shifted-down', pillLeft < 132);
   } else {
     unitQuickPillEl.classList.add('dock-bottom');
     unitQuickPillEl.classList.remove('dock-top');
     unitQuickPillEl.style.bottom = `${8 + bottomInset}px`;
     unitQuickPillEl.style.top = 'auto';
+    minimapWidgetEl?.classList.remove('shifted-down');
   }
 }
 
@@ -449,6 +485,7 @@ function syncMovePopupPosition() {
 function clearSelectionModes() {
   uiState.selectedUnitId = null;
   uiState.selectedTowerId = null;
+  uiState.threatPreview = null;
   uiState.reachable = null;
   uiState.pendingMove = null;
   uiState.pendingAttack = null;
@@ -538,12 +575,16 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
     } else if (bldg && bldg.team === 1 && bldg.type === 'tower' && !bldg.underConstruction && !bldg.acted) {
       uiState.selectedTowerId = bldg.id;
       uiState.attackTargets = getAttackTargets(state, bldg.id, true);
+    } else if (visUnit && visUnit.team === 2) {
+      uiState.threatPreview = getEnemyThreatRange(state, 1, visUnit.id, false);
+    } else if (bldg && bldg.team === 2 && bldg.type === 'tower' && !bldg.underConstruction) {
+      uiState.threatPreview = getEnemyThreatRange(state, 1, bldg.id, true);
     }
   }
 
   const canWallHere = !visUnit && !bldg && canPlaceWallAt(state, 1, x, y);
 
-  // Default preferred tab even when full popover starts collapsed in Move-First mode
+  // Default preferred tab even when full popover starts collapsed in Move-First / Threat-Preview mode
   if (preferredTab) {
     uiState.popoverTab = preferredTab;
   } else if (visUnit && bldg) {
@@ -554,9 +595,11 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
     uiState.popoverTab = 'building';
   }
 
-  // Option 1 ("Move First, Menu on Demand"): keep map 100% unobstructed when selecting a ready unit or target-ready tower
+  // Option 1 ("Move First, Menu on Demand") + Enemy Threat Range Preview: keep map 100% unobstructed on 1st tap
   const preferUnobstructedMap = Boolean(
-    uiState.selectedUnitId || (uiState.selectedTowerId && uiState.attackTargets.length > 0)
+    uiState.selectedUnitId ||
+      (uiState.selectedTowerId && uiState.attackTargets.length > 0) ||
+      uiState.threatPreview
   );
   const shouldOpenFullPopover =
     openPopover === true || (openPopover === 'auto' && !preferUnobstructedMap);
@@ -599,16 +642,22 @@ function startNewMatch({
   aiFaction = 'greeks',
   fogOfWar = true,
   mapSize = chosenMapSize,
-  mapDensity = chosenMapDensity
+  mapDensity = chosenMapDensity,
+  aiDifficulty = chosenAiDifficulty,
+  aiPlaystyle = chosenAiPlaystyle
 } = {}) {
   chosenMapSize = MAP_SIZES[mapSize] ? mapSize : 'large';
   chosenMapDensity = MAP_DENSITIES[mapDensity] ? mapDensity : 'medium';
+  chosenAiDifficulty = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
+  chosenAiPlaystyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
   state = createGameState({
     playerFaction,
     aiFaction,
     fogOfWar,
     mapSize: chosenMapSize,
-    mapDensity: chosenMapDensity
+    mapDensity: chosenMapDensity,
+    aiDifficulty: chosenAiDifficulty,
+    aiPlaystyle: chosenAiPlaystyle
   });
   uiState.wallBuildMode = false;
   uiState.wallValidTiles = null;
@@ -620,11 +669,12 @@ function startNewMatch({
   document.getElementById('setupModal').classList.remove('open');
   syncSwitchUI(document.getElementById('toggleFogBtn'), state.fogOfWar);
   syncSwitchUI(document.getElementById('toggleGridBtn'), renderer.showGrid);
+  syncSwitchUI(document.getElementById('toggleRadarBtn'), showRadar);
 
   const p1FirstVillager = focusCameraOnStartingBase();
 
   addLog(
-    `Campaign started (${state.size}×${state.size}, ${MAP_DENSITIES[chosenMapDensity].label} density): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`
+    `Campaign started (${state.size}×${state.size}, ${MAP_DENSITIES[chosenMapDensity].label} density, ${AI_DIFFICULTIES[chosenAiDifficulty].label} · ${AI_PLAYSTYLES[chosenAiPlaystyle].label} AI): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`
   );
   showTurnBanner(state.day);
   selectTile(p1FirstVillager.x, p1FirstVillager.y, { activateEntity: false, openPopover: false });
@@ -764,11 +814,17 @@ cancelMapSacrificeBtn?.addEventListener('click', e => {
   refreshHud();
 });
 
-// Quick Pill Controls ("Move First, Menu on Demand")
+// Quick Pill Controls ("Move First, Menu on Demand" + Enemy Threat Range Preview)
 quickPillActionsBtn?.addEventListener('click', e => {
   e.stopPropagation();
   uiState.popoverOpen = true;
-  uiState.popoverTab = uiState.selectedUnitId ? 'unit' : 'building';
+  if (uiState.selectedUnitId) {
+    uiState.popoverTab = 'unit';
+  } else if (uiState.threatPreview && !uiState.threatPreview.isTower) {
+    uiState.popoverTab = 'unit';
+  } else {
+    uiState.popoverTab = 'building';
+  }
   refreshHud();
 });
 
@@ -872,7 +928,7 @@ async function handleBoardTap(clientX, clientY) {
     uiState.wagonDropTiles = [];
   }
 
-  // 3. 2nd-Tap Expand / 3rd-Tap Unselect on an already-selected unit or tower
+  // 3. 2nd-Tap Expand / 3rd-Tap Unselect on an already-selected unit, tower, or threat-previewed enemy
   if (uiState.selectedUnitId) {
     const selUnit = getUnitById(state, uiState.selectedUnitId);
     if (selUnit && selUnit.x === x && selUnit.y === y) {
@@ -900,6 +956,17 @@ async function handleBoardTap(clientX, clientY) {
       refreshHud();
       return;
     }
+  }
+  if (uiState.threatPreview && uiState.threatPreview.x === x && uiState.threatPreview.y === y) {
+    uiState.selectedTile = { x, y };
+    if (!uiState.popoverOpen) {
+      uiState.popoverOpen = true;
+      uiState.popoverTab = uiState.threatPreview.isTower ? 'building' : 'unit';
+    } else {
+      clearSelectionModes();
+    }
+    refreshHud();
+    return;
   }
 
   // 4. Stage Attack Confirmation Pill (with exact damage & counterattack forecast!) when tapping a Red Target
@@ -966,8 +1033,10 @@ async function handleBoardTap(clientX, clientY) {
     return;
   }
 
-  // 7. If a unit/tower was active and player tapped empty ground outside its range, cleanly deselect without opening Stone Wall menu
-  const hadActiveSelection = Boolean(uiState.selectedUnitId || uiState.selectedTowerId);
+  // 7. If a unit/tower/threat was active and player tapped empty ground outside its range, cleanly deselect without opening Stone Wall menu
+  const hadActiveSelection = Boolean(
+    uiState.selectedUnitId || uiState.selectedTowerId || uiState.threatPreview
+  );
   const { visibleUnits } = computeVisibility(state, 1);
   const tappedUnit = getUnitAt(state, x, y);
   const visTappedUnit =
@@ -1413,6 +1482,53 @@ function renderUnitQuickPill(myTurn) {
     if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
     if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
     if (quickPillActionsBtn) quickPillActionsBtn.textContent = 'Info ▴';
+    return;
+  }
+
+  // Enemy Threat Range Preview Quick Pill
+  if (uiState.threatPreview) {
+    const tp = uiState.threatPreview;
+    if (tp.isTower) {
+      const tower = getBuildingById(state, tp.entityId);
+      if (!tower) return;
+      const fObj = FACTIONS[tower.faction];
+      if (quickPillThumbEl) {
+        quickPillThumbEl.src = `./assets/sprites/building_${fObj.spritePrefix}_tower.png`;
+        quickPillThumbEl.alt = 'Enemy Guard Tower';
+      }
+      if (quickPillTitleEl) {
+        quickPillTitleEl.textContent = `Enemy Guard Tower · ${tower.hp} HP`;
+      }
+      if (quickPillSubEl) {
+        quickPillSubEl.textContent = `⚠️ Strike Range ${tp.minRange}–${tp.maxRange} (Red)`;
+        quickPillSubEl.style.color = '#fca5a5';
+      }
+    } else {
+      const enemyUnit = getUnitById(state, tp.entityId);
+      if (!enemyUnit) return;
+      const uDef = UNIT_TYPES[enemyUnit.type];
+      const fObj = FACTIONS[enemyUnit.faction];
+      if (quickPillThumbEl) {
+        quickPillThumbEl.src = `./assets/sprites/unit_${fObj.spritePrefix}_${enemyUnit.type}.png`;
+        quickPillThumbEl.alt = uDef.name;
+      }
+      if (quickPillTitleEl) {
+        quickPillTitleEl.textContent = `Enemy ${uDef.name} · ${enemyUnit.hp} HP`;
+      }
+      if (quickPillSubEl) {
+        if (tp.isRanged && tp.minRange > 1) {
+          quickPillSubEl.textContent = `⚠️ Fire ${tp.minRange}–${tp.maxRange} (Blind: 1) · Move ${tp.move}`;
+        } else if (tp.maxRange > 0) {
+          quickPillSubEl.textContent = `⚠️ Move ${tp.move} + Melee Strike Zone`;
+        } else {
+          quickPillSubEl.textContent = `⚠️ Transport Reach: Move ${tp.move}`;
+        }
+        quickPillSubEl.style.color = '#fca5a5';
+      }
+    }
+    if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
+    if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
+    if (quickPillActionsBtn) quickPillActionsBtn.textContent = 'Stats ▴';
   }
 }
 
@@ -1460,18 +1576,22 @@ function renderTilePopover(myTurn) {
   const pop = getPopulationStatus(state, 1);
   const mustSac = myTurn && pop.mustSacrifice;
 
-  // Toggle "⇄ Move / ⇄ Map" quick-collapse button whenever an active unit or target-ready tower has map highlights
+  // Toggle "⇄ Move / 🎯 Targets / ⚠️ Range" quick-collapse button whenever map highlights exist
   const activeSelUnit =
     myTurn && uiState.selectedUnitId ? getUnitById(state, uiState.selectedUnitId) : null;
   const canReturnToMapHighlights = Boolean(
     (activeSelUnit && !activeSelUnit.acted && (!activeSelUnit.moved || uiState.attackTargets.length > 0)) ||
-      (myTurn && uiState.selectedTowerId && uiState.attackTargets.length > 0)
+      (myTurn && uiState.selectedTowerId && uiState.attackTargets.length > 0) ||
+      uiState.threatPreview
   );
   if (collapsePopoverToMapBtn) {
     if (canReturnToMapHighlights) {
       collapsePopoverToMapBtn.style.display = 'inline-flex';
-      collapsePopoverToMapBtn.textContent =
-        activeSelUnit && !activeSelUnit.moved ? '⇄ Move' : '🎯 Targets';
+      collapsePopoverToMapBtn.textContent = uiState.threatPreview
+        ? '⚠️ Range'
+        : activeSelUnit && !activeSelUnit.moved
+        ? '⇄ Move'
+        : '🎯 Targets';
       tilePopoverEl.classList.add('has-map-btn');
     } else {
       collapsePopoverToMapBtn.style.display = 'none';
@@ -1980,17 +2100,199 @@ function renderTilePopover(myTurn) {
   });
 }
 
-function checkAndShowVictory() {
-  if (!state.winner) return false;
+function buildArmyTimelineSvg(timeline, p1Color, p2Color) {
+  const pts = Array.isArray(timeline) && timeline.length > 0
+    ? timeline
+    : [{ day: 1, p1Value: 60, p2Value: 60, events: [] }];
+  const W = 520;
+  const H = 152;
+  const padL = 38;
+  const padR = 16;
+  const padT = 16;
+  const padB = 26;
+  const plotW = W - padL - padR;
+  const plotH = H - padT - padB;
+
+  let maxVal = 80;
+  for (const pt of pts) {
+    maxVal = Math.max(maxVal, pt.p1Value || 0, pt.p2Value || 0);
+  }
+  maxVal = Math.ceil(maxVal / 20) * 20;
+
+  const xForIdx = idx =>
+    pts.length <= 1 ? padL + plotW * 0.5 : padL + (idx / (pts.length - 1)) * plotW;
+  const yForVal = v => padT + plotH - (Math.max(0, v) / maxVal) * plotH;
+
+  const p1Coords = pts.map((pt, i) => `${xForIdx(i).toFixed(1)},${yForVal(pt.p1Value).toFixed(1)}`);
+  const p2Coords = pts.map((pt, i) => `${xForIdx(i).toFixed(1)},${yForVal(pt.p2Value).toFixed(1)}`);
+
+  const p1Area =
+    pts.length > 1
+      ? `M ${xForIdx(0).toFixed(1)},${(padT + plotH).toFixed(1)} L ${p1Coords.join(' L ')} L ${xForIdx(
+          pts.length - 1
+        ).toFixed(1)},${(padT + plotH).toFixed(1)} Z`
+      : '';
+
+  const gridLines = [0, 0.5, 1]
+    .map(frac => {
+      const y = (padT + plotH * (1 - frac)).toFixed(1);
+      const label = Math.round(maxVal * frac);
+      return `
+        <line x1="${padL}" y1="${y}" x2="${W - padR}" y2="${y}" stroke="rgba(226,212,183,0.13)" stroke-dasharray="3,3" />
+        <text x="${padL - 6}" y="${Number(y) + 3.5}" text-anchor="end" fill="#9ca3af" font-size="10" font-weight="700">${label}</text>
+      `;
+    })
+    .join('');
+
+  const tickStep = Math.max(1, Math.ceil(pts.length / 7));
+  const xTicks = pts
+    .map((pt, i) => {
+      if (i !== 0 && i !== pts.length - 1 && i % tickStep !== 0) return '';
+      const x = xForIdx(i).toFixed(1);
+      return `<text x="${x}" y="${H - 7}" text-anchor="middle" fill="#cbd5e1" font-size="10" font-weight="700">D${pt.day}</text>`;
+    })
+    .join('');
+
+  const dots = pts
+    .map((pt, i) => {
+      const x = xForIdx(i).toFixed(1);
+      const y1 = yForVal(pt.p1Value).toFixed(1);
+      const y2 = yForVal(pt.p2Value).toFixed(1);
+      const hasEv = Array.isArray(pt.events) && pt.events.length > 0;
+      const r = hasEv ? 4.3 : pts.length <= 14 ? 3 : 2.2;
+      return `
+        <circle cx="${x}" cy="${y2}" r="${r}" fill="${p2Color}" stroke="#0b1018" stroke-width="1.2" />
+        <circle cx="${x}" cy="${y1}" r="${r}" fill="${p1Color}" stroke="#0b1018" stroke-width="1.2" />
+      `;
+    })
+    .join('');
+
+  return `
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="Army Value per Day Chart">
+      ${gridLines}
+      ${p1Area ? `<path d="${p1Area}" fill="${p1Color}" fill-opacity="0.11" />` : ''}
+      ${
+        pts.length > 1
+          ? `<polyline fill="none" stroke="${p2Color}" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" points="${p2Coords.join(' ')}" />
+             <polyline fill="none" stroke="${p1Color}" stroke-width="2.7" stroke-linecap="round" stroke-linejoin="round" points="${p1Coords.join(' ')}" />`
+          : ''
+      }
+      ${dots}
+      ${xTicks}
+    </svg>
+  `;
+}
+
+function openWarLedgerModal(isGameOver = false) {
+  if (!state) return;
+  recordTimelineSnapshot(state);
   uiState.popoverOpen = false;
   syncTilePopoverPosition();
+
   const modal = document.getElementById('victoryModal');
   const title = document.getElementById('victoryTitle');
   const desc = document.getElementById('victoryDesc');
-  title.textContent = state.winner === 1 ? 'Glorious Victory!' : 'Defeat';
-  title.style.color = state.winner === 1 ? '#fde047' : '#f87171';
-  desc.textContent = `${state.winReason} (Day ${state.day})`;
+  const closeBtn = document.getElementById('closeWarLedgerBtn');
+  const footerActions = document.getElementById('victoryFooterActions');
+
+  const p1 = state.players[1];
+  const p2 = state.players[2];
+  const p1Fac = FACTIONS[p1.faction];
+  const p2Fac = FACTIONS[p2.faction];
+  const diffDef = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
+  const styleDef = AI_PLAYSTYLES[state.aiPlaystyle || 'balanced'] || AI_PLAYSTYLES.balanced;
+
+  if (isGameOver && state.winner) {
+    title.textContent = state.winner === 1 ? 'Glorious Victory!' : 'Defeat';
+    title.style.color = state.winner === 1 ? '#fde047' : '#f87171';
+    desc.textContent = `${state.winReason} · Day ${state.day} (${diffDef.label} · ${styleDef.label} AI)`;
+    if (closeBtn) closeBtn.style.display = 'none';
+    if (footerActions) footerActions.style.display = 'flex';
+  } else {
+    title.textContent = `War Ledger — Day ${state.day}`;
+    title.style.color = 'var(--accent-gold-bright)';
+    desc.textContent = `${p1Fac.name} vs. ${p2Fac.name} (${diffDef.label} · ${styleDef.label} AI)`;
+    if (closeBtn) closeBtn.style.display = 'inline-flex';
+    if (footerActions) footerActions.style.display = state.winner ? 'flex' : 'none';
+  }
+
+  const p1Color = '#fbbf24';
+  const p2Color = '#f87171';
+
+  const legendEl = document.getElementById('warLedgerLegend');
+  if (legendEl) {
+    legendEl.innerHTML = `
+      <span style="color:${p1Color};"><i class="ledger-legend-dot" style="background:${p1Color};"></i>You (${escapeHtml(p1Fac.name)})</span>
+      <span style="color:${p2Color};"><i class="ledger-legend-dot" style="background:${p2Color};"></i>AI (${escapeHtml(p2Fac.name)})</span>
+    `;
+  }
+
+  const stats = state.stats || { 1: {}, 2: {}, timeline: [] };
+  const svgWrap = document.getElementById('warLedgerSvgWrap');
+  if (svgWrap) {
+    svgWrap.innerHTML = buildArmyTimelineSvg(stats.timeline, p1Color, p2Color);
+  }
+
+  const milestonesEl = document.getElementById('warLedgerMilestones');
+  if (milestonesEl) {
+    const chips = [];
+    for (const pt of stats.timeline || []) {
+      for (const ev of pt.events || []) {
+        chips.push(
+          `<span class="ledger-milestone-chip ${ev.team === 2 ? 'enemy' : ''}">D${pt.day}: ${escapeHtml(ev.label)}</span>`
+        );
+      }
+    }
+    milestonesEl.innerHTML =
+      chips.length > 0
+        ? chips.slice(-8).join('')
+        : `<span style="font-size:0.71rem;color:var(--text-muted);">Turning points (Commander Powers &amp; razed structures) appear here as the war unfolds.</span>`;
+  }
+
+  const p1Head = document.getElementById('ledgerPlayerColHead');
+  const p2Head = document.getElementById('ledgerAiColHead');
+  if (p1Head) p1Head.textContent = `You (${p1Fac.name})`;
+  if (p2Head) p2Head.textContent = `AI (${p2Fac.name})`;
+
+  const s1 = stats[1] || {};
+  const s2 = stats[2] || {};
+  const h1 = s1.harvested || { coin: 0, wood: 0, coin2: 0, meat: 0 };
+  const h2 = s2.harvested || { coin: 0, wood: 0, meat: 0 };
+  const tot1 = (h1.coin || 0) + (h1.wood || 0) + (h1.meat || 0);
+  const tot2 = (h2.coin || 0) + (h2.wood || 0) + (h2.meat || 0);
+
+  const rows = [
+    [
+      'Total Harvested (🪙/🪵/🥩)',
+      `${tot1} (${h1.coin || 0}🪙 ${h1.wood || 0}🪵 ${h1.meat || 0}🥩)`,
+      `${tot2} (${h2.coin || 0}🪙 ${h2.wood || 0}🪵 ${h2.meat || 0}🥩)`
+    ],
+    ['Units Trained / Lost', `${s1.unitsTrained || 0} / ${s1.unitsLost || 0}`, `${s2.unitsTrained || 0} / ${s2.unitsLost || 0}`],
+    ['Buildings Built / Razed', `${s1.buildingsBuilt || 0} / ${s1.buildingsRazed || 0}`, `${s2.buildingsBuilt || 0} / ${s2.buildingsRazed || 0}`],
+    ['Combat Damage Dealt', `${s1.damageDealt || 0} HP`, `${s2.damageDealt || 0} HP`],
+    ['Commander Powers Used', `${s1.powersUsed || 0}`, `${s2.powersUsed || 0}`]
+  ];
+
+  const tbody = document.getElementById('warLedgerTableBody');
+  if (tbody) {
+    tbody.innerHTML = rows
+      .map(
+        ([metric, v1, v2]) => `
+        <tr>
+          <td class="ledger-metric-col">${escapeHtml(metric)}</td>
+          <td class="ledger-val-col" style="color:#fde68a;">${escapeHtml(v1)}</td>
+          <td class="ledger-val-col" style="color:#fecaca;">${escapeHtml(v2)}</td>
+        </tr>`
+      )
+      .join('');
+  }
+
   modal.classList.add('open');
+}
+
+function checkAndShowVictory() {
+  if (!state.winner) return false;
+  openWarLedgerModal(true);
   return true;
 }
 
@@ -2063,7 +2365,7 @@ document.getElementById('powerBtn').addEventListener('click', () => {
   }
 });
 
-// Menu Drawer Open / Close / Read Me / Restart
+// Menu Drawer Open / Close / Read Me / War Ledger / Restart
 menuToggleBtn?.addEventListener('click', () => {
   if (menuDrawerEl?.classList.contains('open')) {
     closeMenuDrawer();
@@ -2085,6 +2387,14 @@ document.getElementById('readmeModal')?.addEventListener('click', e => {
   if (e.target.id === 'readmeModal') {
     e.currentTarget.classList.remove('open');
   }
+});
+
+document.getElementById('openWarLedgerBtn')?.addEventListener('click', () => {
+  closeMenuDrawer();
+  openWarLedgerModal(Boolean(state && state.winner));
+});
+document.getElementById('closeWarLedgerBtn')?.addEventListener('click', () => {
+  document.getElementById('victoryModal')?.classList.remove('open');
 });
 
 restartMatchBtn?.addEventListener('click', () => {
@@ -2385,6 +2695,62 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   selectTile(uiState.selectedTile.x, uiState.selectedTile.y, { activateEntity: false, openPopover: false });
 });
 
+function syncMinimapVisibility() {
+  if (!minimapWidgetEl) return;
+  minimapWidgetEl.classList.toggle('hidden', !showRadar);
+  minimapWidgetEl.classList.toggle('collapsed', radarCollapsed);
+  if (minimapCollapseBtn) {
+    minimapCollapseBtn.textContent = radarCollapsed ? '+' : '−';
+  }
+}
+
+document.getElementById('toggleRadarBtn')?.addEventListener('click', e => {
+  showRadar = !showRadar;
+  if (showRadar) radarCollapsed = false;
+  syncSwitchUI(e.currentTarget, showRadar);
+  syncMinimapVisibility();
+});
+
+minimapCollapseBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  radarCollapsed = !radarCollapsed;
+  syncMinimapVisibility();
+});
+
+let radarDragging = false;
+function jumpCameraFromMinimapEvent(clientX, clientY) {
+  if (!state || !minimapCanvasEl) return;
+  const { x, y } = renderer.minimapClientToGrid(minimapCanvasEl, clientX, clientY, state.size);
+  renderer.cameraTween = null;
+  renderer.centerOnTile(x, y);
+  syncMovePopupPosition();
+}
+
+minimapCanvasEl?.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  e.stopPropagation();
+  radarDragging = true;
+  minimapCanvasEl.setPointerCapture?.(e.pointerId);
+  jumpCameraFromMinimapEvent(e.clientX, e.clientY);
+});
+
+minimapCanvasEl?.addEventListener('pointermove', e => {
+  if (!radarDragging) return;
+  e.preventDefault();
+  e.stopPropagation();
+  jumpCameraFromMinimapEvent(e.clientX, e.clientY);
+});
+
+const stopRadarDrag = e => {
+  if (!radarDragging) return;
+  radarDragging = false;
+  if (e && minimapCanvasEl?.hasPointerCapture?.(e.pointerId)) {
+    minimapCanvasEl.releasePointerCapture(e.pointerId);
+  }
+};
+minimapCanvasEl?.addEventListener('pointerup', stopRadarDrag);
+minimapCanvasEl?.addEventListener('pointercancel', stopRadarDrag);
+
 document.getElementById('toggleFogBtn').addEventListener('click', e => {
   if (!state) return;
   state.fogOfWar = !state.fogOfWar;
@@ -2473,6 +2839,46 @@ function populateSetupModal() {
     });
   }
 
+  const diffContainer = document.getElementById('aiDifficultyCards');
+  if (diffContainer) {
+    diffContainer.innerHTML = AI_DIFFICULTY_ORDER.map(id => AI_DIFFICULTIES[id])
+      .map(
+        df => `
+        <button type="button" class="faction-card ${df.id === chosenAiDifficulty ? 'selected' : ''}" data-pick-diff="${df.id}" style="padding:8px 9px;">
+          <div style="font-weight:800;font-size:0.8rem;color:var(--text-ivory);">${escapeHtml(df.label)}</div>
+          <div style="font-size:0.68rem;color:var(--text-sand);margin-top:2px;line-height:1.28;">${escapeHtml(df.desc)}</div>
+        </button>`
+      )
+      .join('');
+
+    diffContainer.querySelectorAll('[data-pick-diff]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        chosenAiDifficulty = btn.dataset.pickDiff;
+        populateSetupModal();
+      });
+    });
+  }
+
+  const styleContainer = document.getElementById('aiPlaystyleCards');
+  if (styleContainer) {
+    styleContainer.innerHTML = AI_PLAYSTYLE_ORDER.map(id => AI_PLAYSTYLES[id])
+      .map(
+        ps => `
+        <button type="button" class="faction-card ${ps.id === chosenAiPlaystyle ? 'selected' : ''}" data-pick-style="${ps.id}" style="padding:8px 9px;">
+          <div style="font-weight:800;font-size:0.8rem;color:var(--text-ivory);">${escapeHtml(ps.label)}</div>
+          <div style="font-size:0.68rem;color:var(--text-sand);margin-top:2px;line-height:1.28;">${escapeHtml(ps.desc)}</div>
+        </button>`
+      )
+      .join('');
+
+    styleContainer.querySelectorAll('[data-pick-style]').forEach(btn => {
+      btn.addEventListener('click', () => {
+        chosenAiPlaystyle = btn.dataset.pickStyle;
+        populateSetupModal();
+      });
+    });
+  }
+
   updateDensityReadoutUI();
 }
 
@@ -2509,7 +2915,9 @@ document.getElementById('startMatchBtn').addEventListener('click', () => {
     aiFaction,
     fogOfWar,
     mapSize: chosenMapSize,
-    mapDensity: chosenMapDensity
+    mapDensity: chosenMapDensity,
+    aiDifficulty: chosenAiDifficulty,
+    aiPlaystyle: chosenAiPlaystyle
   });
 });
 
@@ -2525,19 +2933,27 @@ function loop(now) {
       updateZoomReadout();
       syncMovePopupPosition();
     }
-    if (state) renderer.render(state, uiState);
+    if (state) {
+      renderer.render(state, uiState);
+      if (showRadar && !radarCollapsed && minimapCanvasEl) {
+        renderer.renderMinimap(minimapCanvasEl, state);
+      }
+    }
   } catch (err) {
     console.error('Render frame error:', err);
   }
 }
 
+syncMinimapVisibility();
 populateSetupModal();
 startNewMatch({
   playerFaction: 'egyptians',
   aiFaction: 'greeks',
   fogOfWar: true,
   mapSize: 'large',
-  mapDensity: 'medium'
+  mapDensity: 'medium',
+  aiDifficulty: 'veteran',
+  aiPlaystyle: 'balanced'
 });
 requestAnimationFrame(loop);
 renderer.loadAllAssets('./assets/sprites');

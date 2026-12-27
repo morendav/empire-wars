@@ -33,6 +33,62 @@ export const MAP_DENSITIES = {
 export const POWER_COOLDOWN = 7;
 export const STARTING_RESOURCES = { meat: 4, wood: 4, coin: 4 };
 
+export const AI_DIFFICULTY_ORDER = ['skirmish', 'veteran', 'emperor'];
+export const AI_DIFFICULTIES = {
+  skirmish: {
+    id: 'skirmish',
+    label: 'Skirmish',
+    desc: 'Relaxed pace (-1 start resources, max 1 military spawn/turn)',
+    startBonus: -1,
+    turnCoinBonus: 0,
+    maxMilitarySpawnsPerTurn: 1,
+    tradePasses: 1,
+    powerMinDay: 4,
+    focusFireWeight: 0.6
+  },
+  veteran: {
+    id: 'veteran',
+    label: 'Veteran',
+    desc: 'Fair symmetric economy & smart combined-arms tactics',
+    startBonus: 0,
+    turnCoinBonus: 0,
+    maxMilitarySpawnsPerTurn: 99,
+    tradePasses: 3,
+    powerMinDay: 2,
+    focusFireWeight: 1.0
+  },
+  emperor: {
+    id: 'emperor',
+    label: 'Emperor',
+    desc: 'Ruthless AI (+2 start resources, +1 Coin/day & lethal focus-fire)',
+    startBonus: 2,
+    turnCoinBonus: 1,
+    maxMilitarySpawnsPerTurn: 99,
+    tradePasses: 4,
+    powerMinDay: 1,
+    focusFireWeight: 1.45
+  }
+};
+
+export const AI_PLAYSTYLE_ORDER = ['balanced', 'aggressive', 'defensive'];
+export const AI_PLAYSTYLES = {
+  balanced: {
+    id: 'balanced',
+    label: 'Balanced',
+    desc: 'Steady economy & combined-arms mix'
+  },
+  aggressive: {
+    id: 'aggressive',
+    label: 'Aggressive',
+    desc: 'Early Cavalry & melee rush targeting Villagers & HQ'
+  },
+  defensive: {
+    id: 'defensive',
+    label: 'Defensive',
+    desc: 'Fortifies with Guard Towers, Walls, Archers & Siege'
+  }
+};
+
 export const FACTIONS = {
   egyptians: {
     id: 'egyptians',
