@@ -114,7 +114,7 @@ const renderer = new BattlefieldRenderer(canvas, vfx);
 
 let state = null;
 let chosenPlayerFaction = 'egyptians';
-let chosenMapSize = 'large';        // Default Large (32×32)
+let chosenMapSize = 'medium';       // Default Medium (20×20)
 let chosenMapDensity = 'medium';    // Default Medium density
 let chosenAiDifficulty = 'veteran'; // Skirmish | Veteran | Emperor
 let chosenAiPlaystyle = 'balanced'; // Balanced | Aggressive | Defensive
@@ -203,11 +203,18 @@ function showTurnBanner(turnNum) {
   }, 1500);
 }
 
-function getAvailablePlayerUnits() {
+function getAvailablePlayerUnits(category = 'all') {
   if (!state) return [];
-  const untouched = state.units.filter(u => u.team === 1 && !u.acted && !u.moved);
+  const matchesCategory = u => {
+    const isCiv = UNIT_TYPES[u.type]?.unitClass === 'civilian';
+    if (category === 'civilian') return isCiv;
+    if (category === 'military') return !isCiv;
+    return true;
+  };
+  const pool = state.units.filter(u => u.team === 1 && !u.acted && !u.buildingTargetId && matchesCategory(u));
+  const untouched = pool.filter(u => !u.moved);
   if (untouched.length > 0) return untouched;
-  return state.units.filter(u => u.team === 1 && !u.acted);
+  return pool;
 }
 
 function spawnMarketGainFloater(anchorRect, resourceKey) {
@@ -617,11 +624,11 @@ function getDefaultGameplayZoom(gridSize) {
   // Choose an opening zoom that gives comfortable ~36-46px tactile tiles across both portrait phones and wide desktops
   const { width, height } = renderer.getViewportCssSize();
   const maxAxis = Math.max(width, height);
-  if (gridSize >= 32) {
-    return maxAxis < 780 ? 2.15 : 1.75;
-  }
   if (gridSize >= 24) {
     return maxAxis < 780 ? 1.65 : 1.35;
+  }
+  if (gridSize >= 20) {
+    return maxAxis < 780 ? 1.42 : 1.18;
   }
   return maxAxis < 780 ? 1.25 : 1.05;
 }
@@ -646,7 +653,7 @@ function startNewMatch({
   aiDifficulty = chosenAiDifficulty,
   aiPlaystyle = chosenAiPlaystyle
 } = {}) {
-  chosenMapSize = MAP_SIZES[mapSize] ? mapSize : 'large';
+  chosenMapSize = MAP_SIZES[mapSize] ? mapSize : 'medium';
   chosenMapDensity = MAP_DENSITIES[mapDensity] ? mapDensity : 'medium';
   chosenAiDifficulty = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
   chosenAiPlaystyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
@@ -1274,13 +1281,13 @@ function refreshHud() {
     popChipEl.classList.toggle('over-cap', pop.overCap);
   }
 
-  // Wall Paint Mode Top Pill
+  // Wall Builder Mode Top Pill
   const wallBannerEl = document.getElementById('wallPaintBanner');
   if (wallBannerEl) {
     const wc = getEffectiveCost(state, 1, BUILDING_TYPES.wall.cost);
     const wallTextEl = document.getElementById('wallPaintText');
     if (wallTextEl) {
-      wallTextEl.textContent = `🧱 Wall Paint (${wc.wood}🪵 ${wc.coin}🪙) — Tap green squares`;
+      wallTextEl.textContent = `🧱 Wall Builder Mode (${wc.wood}🪵 ${wc.coin}🪙) — Tap green squares to build`;
     }
     wallBannerEl.classList.toggle('open', Boolean(uiState.wallBuildMode));
   }
@@ -1306,12 +1313,18 @@ function refreshHud() {
   const myTurn = state.activeTeam === 1 && !aiPlaybackRunning && !state.winner;
   const mustSac = myTurn && pop.mustSacrifice;
 
-  // Next Idle Unit Button
-  const availUnits = getAvailablePlayerUnits();
-  const nextUnitBtn = document.getElementById('nextUnitBtn');
-  if (nextUnitBtn) {
-    nextUnitBtn.textContent = `Next Unit (${availUnits.length})`;
-    nextUnitBtn.disabled = !myTurn || mustSac || availUnits.length === 0;
+  // Next Idle Civilian & Next Idle Military Buttons
+  const availCiv = getAvailablePlayerUnits('civilian');
+  const availMil = getAvailablePlayerUnits('military');
+  const nextCivBtn = document.getElementById('nextCivBtn');
+  if (nextCivBtn) {
+    nextCivBtn.textContent = `Next Civilian (${availCiv.length})`;
+    nextCivBtn.disabled = !myTurn || mustSac || availCiv.length === 0;
+  }
+  const nextMilBtn = document.getElementById('nextMilBtn');
+  if (nextMilBtn) {
+    nextMilBtn.textContent = `Next Military (${availMil.length})`;
+    nextMilBtn.disabled = !myTurn || mustSac || availMil.length === 0;
   }
 
   // Commander Power Button
@@ -1632,7 +1645,7 @@ function renderTilePopover(myTurn) {
             <span class="cost-tag ${state.players[1].costDiscountActive ? 'discounted' : ''}">${wc.wood}🪵 ${wc.coin}🪙</span>
           </button>
           <button id="enterWallPaintBtn" type="button" class="btn btn-slate" style="width:100%;">
-            🧱 Paint Multiple Walls
+            🧱 Wall Builder Mode
           </button>
         </div>
       `;
@@ -2317,10 +2330,11 @@ function showTurnStartPopups(team) {
 }
 
 // ==================== BOTTOM CONTROLS & MENU DRAWER ====================
-let nextUnitCursor = 0;
-document.getElementById('nextUnitBtn').addEventListener('click', () => {
+const nextUnitCursors = { civilian: 0, military: 0 };
+
+function focusNextUnitByCategory(category) {
   if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
-  const avail = getAvailablePlayerUnits();
+  const avail = getAvailablePlayerUnits(category);
   if (avail.length === 0) return;
 
   closeMenuDrawer();
@@ -2332,9 +2346,9 @@ document.getElementById('nextUnitBtn').addEventListener('click', () => {
   if (curIdx >= 0) {
     pickIdx = (curIdx + 1) % avail.length;
   } else {
-    pickIdx = nextUnitCursor % avail.length;
+    pickIdx = (nextUnitCursors[category] || 0) % avail.length;
   }
-  nextUnitCursor = pickIdx + 1;
+  nextUnitCursors[category] = pickIdx + 1;
 
   const target = avail[pickIdx];
   const minFocusZoom = getDefaultGameplayZoom(state.size);
@@ -2349,6 +2363,14 @@ document.getElementById('nextUnitBtn').addEventListener('click', () => {
   renderer.animateToTile(target.x, target.y, focusZoom, 260);
   updateZoomReadout();
   selectTile(target.x, target.y, { activateEntity: true, openPopover: 'auto' });
+}
+
+document.getElementById('nextCivBtn')?.addEventListener('click', () => {
+  focusNextUnitByCategory('civilian');
+});
+
+document.getElementById('nextMilBtn')?.addEventListener('click', () => {
+  focusNextUnitByCategory('military');
 });
 
 document.getElementById('powerBtn').addEventListener('click', () => {
@@ -2771,7 +2793,7 @@ function updateDensityReadoutUI() {
   const labelEl = document.getElementById('densityLabelText');
   const capEl = document.getElementById('densityCapReadout');
   const dCfg = MAP_DENSITIES[chosenMapDensity] || MAP_DENSITIES.medium;
-  const sCfg = MAP_SIZES[chosenMapSize] || MAP_SIZES.large;
+  const sCfg = MAP_SIZES[chosenMapSize] || MAP_SIZES.medium;
   const capTiles = Math.round(sCfg.size * sCfg.size * dCfg.capRatio);
 
   if (slider) slider.value = String(dCfg.index);
@@ -2950,7 +2972,7 @@ startNewMatch({
   playerFaction: 'egyptians',
   aiFaction: 'greeks',
   fogOfWar: true,
-  mapSize: 'large',
+  mapSize: 'medium',
   mapDensity: 'medium',
   aiDifficulty: 'veteran',
   aiPlaystyle: 'balanced'

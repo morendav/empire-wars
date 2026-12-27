@@ -296,21 +296,21 @@ test('CRIT-001 & CRIT-013: AI multi-turn simulation & win conditions (unit elimi
   assert.equal(s.winner, 1);
 });
 
-test('DEC-016: Configurable Map Sizes (16x16, 24x24, 32x32) & describeUnitActivity live work descriptions', () => {
+test('DEC-016: Configurable Map Sizes (16x16, 20x20, 24x24) & describeUnitActivity live work descriptions', () => {
   const sSmall = createGameState({ mapSize: 'small', seed: 101 });
   const sMed = createGameState({ mapSize: 'medium', seed: 101 });
   const sLarge = createGameState({ mapSize: 'large', seed: 101 });
 
   assert.equal(sSmall.size, 16);
-  assert.equal(sMed.size, 24);
-  assert.equal(sLarge.size, 32);
-  assert.equal(sLarge.grid.length, 32);
-  assert.equal(sLarge.grid[0].length, 32);
+  assert.equal(sMed.size, 20);
+  assert.equal(sLarge.size, 24);
+  assert.equal(sLarge.grid.length, 24);
+  assert.equal(sLarge.grid[0].length, 24);
 
-  // Rotational symmetry holds on 32x32 Large map
-  for (let y = 0; y < 32; y++) {
-    for (let x = 0; x < 32; x++) {
-      assert.equal(sLarge.grid[y][x], sLarge.grid[31 - y][31 - x]);
+  // Rotational symmetry holds on 24x24 Large map
+  for (let y = 0; y < 24; y++) {
+    for (let x = 0; x < 24; x++) {
+      assert.equal(sLarge.grid[y][x], sLarge.grid[23 - y][23 - x]);
     }
   }
 
@@ -341,7 +341,7 @@ test('DEC-017: Low, Medium & High Map Density non-prairie tile caps scale cleanl
   const countFeatures = grid =>
     grid.reduce((acc, row) => acc + row.filter(cell => cell !== 'prairie').length, 0);
 
-  for (const [sizeKey, n] of [['small', 16], ['medium', 24], ['large', 32]]) {
+  for (const [sizeKey, n] of [['small', 16], ['medium', 20], ['large', 24]]) {
     const low = createGameState({ mapSize: sizeKey, mapDensity: 'low', seed: 77 });
     const med = createGameState({ mapSize: sizeKey, mapDensity: 'medium', seed: 77 });
     const high = createGameState({ mapSize: sizeKey, mapDensity: 'high', seed: 77 });

@@ -2,9 +2,9 @@
 
 export const GRID_SIZE = 16;
 export const MAP_SIZES = {
-  small:  { id: 'small',  size: 16, label: 'Small (16×16)',  desc: 'Fast skirmish' },
-  medium: { id: 'medium', size: 24, label: 'Medium (24×24)', desc: 'Balanced theater' },
-  large:  { id: 'large',  size: 32, label: 'Large (32×32)',  desc: 'Epic 2× map' }
+  small:  { id: 'small',  size: 16, label: 'Small (16×16)',  desc: 'Fast skirmish (256 tiles)' },
+  medium: { id: 'medium', size: 20, label: 'Medium (20×20)', desc: 'Balanced theater (400 tiles)' },
+  large:  { id: 'large',  size: 24, label: 'Large (24×24)',  desc: 'Grand campaign (576 tiles)' }
 };
 export const MAP_DENSITY_ORDER = ['low', 'medium', 'high'];
 export const MAP_DENSITIES = {

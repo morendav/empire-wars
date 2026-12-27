@@ -72,11 +72,18 @@ export class BattlefieldRenderer {
 
     manifest.under_construction = 'building_under_construction.png';
     manifest.wall_straight = 'building_wall_straight.png';
+    manifest.wall_vertical = 'building_wall_vertical.png';
+    manifest.wall_vertical_cont = 'building_wall_vertical_cont.png';
     manifest.wall_corner = 'building_wall_corner.png';
+    manifest.wall_corner_ne = 'building_wall_corner_ne.png';
     manifest.wall_t = 'building_wall_t.png';
+    manifest.wall_t_north = 'building_wall_t_north.png';
+    manifest.wall_t_east = 'building_wall_t_east.png';
     manifest.wall_cross = 'building_wall_cross.png';
     manifest.wall_gate_closed = 'building_wall_gate_closed.png';
     manifest.wall_gate_open = 'building_wall_gate_open.png';
+    manifest.wall_gate_v_closed = 'building_wall_gate_v_closed.png';
+    manifest.wall_gate_v_open = 'building_wall_gate_v_open.png';
 
     const bTypes = ['hq', 'town', 'barracks', 'stables', 'workshop', 'tower'];
     const uTypes = ['villager', 'spearman', 'archer', 'knight', 'scout', 'cavalry', 'wagon', 'catapult', 'ram'];
@@ -336,24 +343,46 @@ export class BattlefieldRenderer {
     };
   }
 
-  getWallSpriteAndRotation(state, b) {
+  /**
+   * Maps a wall's 4-neighbor bitmask (1=N, 2=E, 4=S, 8=W) to an upright 2.5D perspective sprite
+   * and optional horizontal mirror (`flipX`), NEVER rotating front-facing stone masonry 90° or 180°.
+   */
+  getWallSpriteTransform(state, b) {
+    const realMask = getWallConnectionMask(state, b.x, b.y, b.team);
     const ovMask = WALL_SHAPES[b.shapeIndex || 0].mask;
-    const mask = ovMask !== null ? ovMask : getWallConnectionMask(state, b.x, b.y, b.team);
+    const mask = ovMask !== null ? ovMask : realMask;
+    const continuesSouth = (realMask & 4) !== 0 && (mask & 4) !== 0;
 
-    const HP = Math.PI / 2;
     switch (mask) {
-      case 1: case 4: case 5:  return ['wall_straight', HP];
-      case 2: case 8: case 10: case 0: return ['wall_straight', 0];
-      case 3:  return ['wall_corner', 0];
-      case 6:  return ['wall_corner', HP];
-      case 12: return ['wall_corner', HP * 2];
-      case 9:  return ['wall_corner', HP * 3];
-      case 14: return ['wall_t', 0];
-      case 13: return ['wall_t', HP];
-      case 11: return ['wall_t', HP * 2];
-      case 7:  return ['wall_t', HP * 3];
-      case 15: return ['wall_cross', 0];
-      default: return ['wall_straight', 0];
+      case 1:
+      case 4:
+      case 5:
+        return { key: continuesSouth ? 'wall_vertical_cont' : 'wall_vertical', flipX: false };
+      case 2:
+      case 8:
+      case 10:
+      case 0:
+        return { key: 'wall_straight', flipX: false };
+      case 6:  // E + S (top-left corner)
+        return { key: 'wall_corner', flipX: false };
+      case 12: // W + S (top-right corner — horizontal mirror of E + S)
+        return { key: 'wall_corner', flipX: true };
+      case 3:  // N + E (bottom-left corner)
+        return { key: 'wall_corner_ne', flipX: false };
+      case 9:  // N + W (bottom-right corner — horizontal mirror of N + E)
+        return { key: 'wall_corner_ne', flipX: true };
+      case 14: // W + E + S (T-junction branching South)
+        return { key: 'wall_t', flipX: false };
+      case 11: // W + E + N (T-junction branching North)
+        return { key: 'wall_t_north', flipX: false };
+      case 7:  // N + S + E (T-junction branching East)
+        return { key: 'wall_t_east', flipX: false };
+      case 13: // N + S + W (T-junction branching West — horizontal mirror of N + S + E)
+        return { key: 'wall_t_east', flipX: true };
+      case 15: // N + E + S + W (4-way cross)
+        return { key: 'wall_cross', flipX: false };
+      default:
+        return { key: 'wall_straight', flipX: false };
     }
   }
 
@@ -390,11 +419,12 @@ export class BattlefieldRenderer {
   }
 
   /**
-   * Draws a horizontal or vertical Gate centered at local (0, 0) with procedural double-door hinge swing.
+   * Draws an upright 2.5D horizontal or vertical Gate centered at local (0, 0) with procedural double-door swing.
    */
-  drawAnimatedGate(ctx, T, openProgress) {
-    const closedImg = this.images.wall_gate_closed;
-    const openImg = this.images.wall_gate_open;
+  drawAnimatedGate(ctx, T, openProgress, orient = 'horizontal') {
+    const isVert = orient === 'vertical';
+    const closedImg = isVert ? this.images.wall_gate_v_closed : this.images.wall_gate_closed;
+    const openImg = isVert ? this.images.wall_gate_v_open : this.images.wall_gate_open;
     const hasClosed = Boolean(closedImg && closedImg.complete && closedImg.naturalWidth > 0);
     const hasOpen = Boolean(openImg && openImg.complete && openImg.naturalWidth > 0);
 
@@ -413,44 +443,74 @@ export class BattlefieldRenderer {
       return;
     }
 
-    // Intermediate swing [0.02 .. 0.98]: draw open gateway underneath, then fold both closed wooden door leaves
-    // inward toward their stone gatehouse tower hinges (0.375 and 0.625)!
     if (hasOpen) {
       ctx.drawImage(openImg, -T / 2, -T / 2, T, T);
     }
     if (hasClosed) {
       const sw = closedImg.naturalWidth;
       const sh = closedImg.naturalHeight;
-      const leafFrac = 0.125;
-      const foldW = leafFrac * T * (1 - openProgress);
-      if (foldW > 0.5) {
-        ctx.save();
-        ctx.globalAlpha *= 1 - openProgress * 0.35;
-        // Left door leaf hinged at x = 37.5%
-        ctx.drawImage(
-          closedImg,
-          0.375 * sw,
-          0,
-          leafFrac * sw,
-          sh,
-          -T / 2 + 0.375 * T,
-          -T / 2,
-          foldW,
-          T
-        );
-        // Right door leaf hinged at x = 62.5%
-        ctx.drawImage(
-          closedImg,
-          0.5 * sw,
-          0,
-          leafFrac * sw,
-          sh,
-          -T / 2 + 0.625 * T - foldW,
-          -T / 2,
-          foldW,
-          T
-        );
-        ctx.restore();
+      if (isVert) {
+        // Vertical 2.5D gate: fold North & South oak door leaves toward the two upright gatehouse towers
+        const leafFrac = 0.095;
+        const foldH = leafFrac * T * (1 - openProgress);
+        if (foldH > 0.5) {
+          ctx.save();
+          ctx.globalAlpha *= 1 - openProgress * 0.35;
+          ctx.drawImage(
+            closedImg,
+            0,
+            0.405 * sh,
+            sw,
+            leafFrac * sh,
+            -T / 2,
+            -T / 2 + 0.405 * T,
+            T,
+            foldH
+          );
+          ctx.drawImage(
+            closedImg,
+            0,
+            0.5 * sh,
+            sw,
+            leafFrac * sh,
+            -T / 2,
+            -T / 2 + 0.595 * T - foldH,
+            T,
+            foldH
+          );
+          ctx.restore();
+        }
+      } else {
+        // Horizontal 2.5D gate: fold left & right oak door leaves inward toward the archway jambs (0.435 & 0.565)
+        const leafFrac = 0.065;
+        const foldW = leafFrac * T * (1 - openProgress);
+        if (foldW > 0.5) {
+          ctx.save();
+          ctx.globalAlpha *= 1 - openProgress * 0.35;
+          ctx.drawImage(
+            closedImg,
+            0.435 * sw,
+            0,
+            leafFrac * sw,
+            sh,
+            -T / 2 + 0.435 * T,
+            -T / 2,
+            foldW,
+            T
+          );
+          ctx.drawImage(
+            closedImg,
+            0.5 * sw,
+            0,
+            leafFrac * sw,
+            sh,
+            -T / 2 + 0.565 * T - foldW,
+            -T / 2,
+            foldW,
+            T
+          );
+          ctx.restore();
+        }
       }
     }
   }
@@ -565,9 +625,11 @@ export class BattlefieldRenderer {
       }
     }
 
-    // LAYER 3: Buildings, Connected Rotated Walls & Animated Gates
+    // LAYER 3: Buildings, Upright 2.5D Connected Walls & Animated Gates (top-to-bottom Y-sorted)
     const dyingGhosts = this.vfx.getDyingGhosts();
-    const buildingsToDraw = [...state.buildings, ...dyingGhosts.filter(g => g.isBuilding)];
+    const buildingsToDraw = [...state.buildings, ...dyingGhosts.filter(g => g.isBuilding)].sort(
+      (a, b) => a.y - b.y || a.x - b.x
+    );
 
     for (const b of buildingsToDraw) {
       if (b.x < minTileX - 1 || b.x > maxTileX + 1 || b.y < minTileY - 1 || b.y > maxTileY + 1) continue;
@@ -581,12 +643,12 @@ export class BattlefieldRenderer {
       if (tf) ctx.globalAlpha = tf.alpha;
 
       if (b.type === 'wall') {
-        const [wKey, rot] = this.getWallSpriteAndRotation(state, b);
+        const { key: wKey, flipX } = this.getWallSpriteTransform(state, b);
         const wImg = this.images[wKey];
         if (wImg && wImg.complete && wImg.naturalWidth > 0) {
           ctx.save();
           ctx.translate(bx + T / 2, by + T / 2);
-          ctx.rotate(rot);
+          if (flipX) ctx.scale(-1, 1);
           if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
           ctx.drawImage(wImg, -T / 2, -T / 2, T, T);
           ctx.restore();
@@ -599,26 +661,28 @@ export class BattlefieldRenderer {
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.6;
         ctx.beginPath();
-        ctx.arc(bx + T / 2, by + T / 2, 4.2, 0, Math.PI * 2);
+        ctx.arc(bx + T / 2, by + T * 0.52, 4.0, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
       } else if (b.type === 'gate') {
         const orient = getGateOrientation(state, b);
-        const rot = orient === 'vertical' ? Math.PI / 2 : 0;
         const openProg = tf ? 0 : this.updateAndGetGateOpenProgress(state, b, dtSec);
 
         ctx.save();
         ctx.translate(bx + T / 2, by + T / 2);
-        ctx.rotate(rot);
         if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
-        this.drawAnimatedGate(ctx, T, openProg);
+        this.drawAnimatedGate(ctx, T, openProg, orient);
 
-        // Place ownership emblem on the flanking gatehouse tower so the center doorway stays clear
+        // Place ownership emblem on the flanking gatehouse tower so the doorway stays clear
         ctx.fillStyle = b.team === 1 ? fac.color : '#ef4444';
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.arc(-T * 0.19, -T * 0.08, 3.8, 0, Math.PI * 2);
+        if (orient === 'vertical') {
+          ctx.arc(0, -T * 0.21, 3.8, 0, Math.PI * 2);
+        } else {
+          ctx.arc(-T * 0.19, -T * 0.05, 3.8, 0, Math.PI * 2);
+        }
         ctx.fill();
         ctx.stroke();
         ctx.restore();

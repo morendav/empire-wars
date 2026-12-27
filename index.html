@@ -31,9 +31,9 @@
     <main id="canvasStage" class="playable-map-stage" aria-label="Tactical Battlefield">
       <canvas id="battleCanvas" width="1280" height="720"></canvas>
 
-      <!-- Active Continuous Wall-Paint Mode Strip -->
+      <!-- Active Continuous Wall Builder Mode Strip -->
       <div id="wallPaintBanner" class="wall-paint-banner" role="status">
-        <span id="wallPaintText">🧱 Wall Paint Mode — Tap green squares to build</span>
+        <span id="wallPaintText">🧱 Wall Builder Mode — Tap green squares to build</span>
         <button id="exitWallPaintBtn" type="button" class="btn btn-gold" style="padding:3px 10px;font-size:0.74rem;">Done</button>
       </div>
 
@@ -209,8 +209,11 @@
         <button id="powerBtn" type="button" class="btn btn-gold bottom-btn" title="Activate 7-Turn Faction Commander Power">
           ⚡ Sun Decree
         </button>
-        <button id="nextUnitBtn" type="button" class="btn btn-slate bottom-btn" title="Select and center on the next idle unit">
-          Next Unit (2)
+        <button id="nextCivBtn" type="button" class="btn btn-slate bottom-btn" title="Select and center on the next idle civilian unit">
+          Next Civilian (2)
+        </button>
+        <button id="nextMilBtn" type="button" class="btn btn-slate bottom-btn" disabled title="Select and center on the next idle military unit">
+          Next Military (0)
         </button>
         <button id="endTurnBtn" type="button" class="btn btn-emerald bottom-btn" title="Finish your turn and let the AI act">
           End Turn
@@ -262,7 +265,7 @@
             <h3>IV. Base Building, Stone Walls &amp; Gates</h3>
             <ul>
               <li><strong>Villager Structures (1 Turn):</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, and <strong>Guard Towers</strong> on open Plains.</li>
-              <li><strong>Instant Stone Walls &amp; Gates:</strong> Tap any empty Plains or Forest square within your Line of Sight to erect an impassable <strong>Stone Wall</strong> without a Villager (clearing Forest into Plains). Straight horizontal or vertical wall segments can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
+              <li><strong>Instant Stone Walls &amp; Gates:</strong> Tap any empty Plains or Forest square within your Line of Sight to erect an impassable <strong>Stone Wall</strong> without a Villager (clearing Forest into Plains), or activate <strong>Wall Builder Mode</strong> to place multiple walls rapidly. Straight horizontal or vertical wall segments can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
             </ul>
           </section>
 
@@ -317,7 +320,7 @@
         <div class="density-slider-card">
           <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
             <span id="densityLabelText" style="font-weight:800;font-size:0.84rem;color:var(--accent-gold-bright);">Medium Density</span>
-            <span id="densityCapReadout" style="font-size:0.73rem;color:var(--text-sand);">Max ~246 feature tiles</span>
+            <span id="densityCapReadout" style="font-size:0.73rem;color:var(--text-sand);">Cap: 96 non-plains tiles (20×20)</span>
           </div>
           <input id="mapDensitySlider" class="density-range" type="range" min="0" max="2" step="1" value="1" aria-label="Map Terrain Density" />
           <div class="density-ticks">

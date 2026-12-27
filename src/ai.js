@@ -70,7 +70,7 @@ function maybeFortifyPerimeter(state, team) {
   if (!myHq) return;
 
   const myWalls = state.buildings.filter(b => b.team === team && (b.type === 'wall' || b.type === 'gate'));
-  const maxWalls = state.size >= 24 ? 5 : 3;
+  const maxWalls = state.size >= 20 ? 5 : 3;
   if (myWalls.length >= maxWalls) return;
 
   const mid = Math.floor(state.size / 2);
@@ -528,7 +528,7 @@ function spawnAiUnits(state, team, diff, style) {
     return villagerCount < minEcoVillagers ? bCiv - aCiv : aCiv - bCiv;
   });
 
-  const baseMaxVillagers = state.size >= 32 ? 9 : state.size >= 24 ? 7 : 5;
+  const baseMaxVillagers = state.size >= 24 ? 8 : state.size >= 20 ? 6 : 5;
   const maxVillagers =
     style === 'aggressive' ? Math.max(3, baseMaxVillagers - 2) : baseMaxVillagers;
 

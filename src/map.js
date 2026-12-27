@@ -74,21 +74,20 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
     extraMountainPairs.push([5, hy]);
   }
 
-  // 2. Symmetric neutral Town sites scaled by map size
+  // 2. Symmetric neutral Town sites scaled by map size (16, 20, 24)
   const baseTowns = [
     [5, hy - 2],
     [2, Math.max(4, hy - 6)]
   ];
-  if (densityCfg.id !== 'low' || N >= 24) {
-    baseTowns.push([Math.min(N - 4, 9), Math.max(4, hy - 3)]);
+  if (densityCfg.id !== 'low' || N >= 20) {
+    baseTowns.push([Math.min(N - 4, 8), Math.max(4, hy - 3)]);
+  }
+  if (N >= 20) {
+    baseTowns.push([6, Math.max(4, hy - 6)]);
   }
   if (N >= 24) {
-    baseTowns.push([8, hy - 6]);
+    baseTowns.push([9, hy - 6]);
     if (densityCfg.id !== 'low') baseTowns.push([3, Math.floor(N * 0.42)]);
-  }
-  if (N >= 32) {
-    baseTowns.push([12, hy - 4], [11, hy - 9]);
-    if (densityCfg.id !== 'low') baseTowns.push([6, Math.floor(N * 0.45)]);
   }
   for (const [tx, ty] of baseTowns) {
     setSym(tx, ty, 'town_site');
@@ -96,7 +95,7 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
 
   // 3. Diagonal winding central river with wider dry fords on Low density
   for (let i = 0; i < N; i++) {
-    const wave = Math.round(Math.sin((i / (N - 1)) * Math.PI * (N >= 24 ? 3 : 2)) * 1.3);
+    const wave = Math.round(Math.sin((i / (N - 1)) * Math.PI * (N >= 20 ? 3 : 2)) * 1.3);
     const rx = i;
     const ry = Math.min(N - 1, Math.max(0, N - 1 - i + wave));
     const mod = i % 5;
