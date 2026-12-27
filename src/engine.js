@@ -32,6 +32,15 @@ export function createGameState({
   const state = {
     size: mapData.size || resolvedSize,
     mapDensity: mapData.density || mapDensity,
+    matchConfig: {
+      playerFaction: FACTIONS[playerFaction] ? playerFaction : 'egyptians',
+      aiFaction: FACTIONS[aiFaction] ? aiFaction : 'greeks',
+      fogOfWar: Boolean(fogOfWar),
+      mapSize: mapData.size || resolvedSize,
+      mapDensity: mapData.density || mapDensity,
+      seed,
+      initialGrid: mapData.grid.map(row => [...row])
+    },
     grid: mapData.grid.map(row => [...row]),
     day: 1,
     activeTeam: 1, // 1 = Human Player, 2 = AI Opponent
@@ -99,6 +108,49 @@ export function createGameState({
 
   state.nextId = nextId;
   return state;
+}
+
+/**
+ * Restarts the current campaign back to Day 1 with the exact same map seed, initial grid, and factions.
+ */
+export function restartGameState(state) {
+  if (!state) return createGameState();
+  const cfg = state.matchConfig;
+  if (cfg && typeof cfg.seed === 'number') {
+    const next = createGameState({
+      playerFaction: cfg.playerFaction || state.players[1].faction,
+      aiFaction: cfg.aiFaction || state.players[2].faction,
+      fogOfWar: state.fogOfWar,
+      mapSize: cfg.mapSize || state.size,
+      mapDensity: cfg.mapDensity || state.mapDensity || 'medium',
+      seed: cfg.seed
+    });
+    if (Array.isArray(cfg.initialGrid) && cfg.initialGrid.length === next.size) {
+      next.grid = cfg.initialGrid.map(row => [...row]);
+      next.matchConfig.initialGrid = cfg.initialGrid.map(row => [...row]);
+    }
+    return next;
+  }
+
+  const N = state.size;
+  const p1Hq = { x: 2, y: N - 3 };
+  const p2Hq = { x: N - 3, y: 2 };
+  return createGameState({
+    playerFaction: state.players[1].faction,
+    aiFaction: state.players[2].faction,
+    fogOfWar: state.fogOfWar,
+    mapSize: N,
+    mapDensity: state.mapDensity || 'medium',
+    customMap: {
+      size: N,
+      density: state.mapDensity || 'medium',
+      grid: state.grid.map(row => [...row]),
+      p1Hq,
+      p2Hq,
+      p1Villagers: [{ x: p1Hq.x, y: p1Hq.y - 1 }, { x: p1Hq.x + 1, y: p1Hq.y }],
+      p2Villagers: [{ x: p2Hq.x, y: p2Hq.y + 1 }, { x: p2Hq.x - 1, y: p2Hq.y }]
+    }
+  });
 }
 
 function createPlayerState(team, faction) {
@@ -1479,6 +1531,14 @@ export function serializeGameState(state) {
     schemaVersion: 1,
     size: state.size,
     mapDensity: state.mapDensity || 'medium',
+    matchConfig: state.matchConfig
+      ? {
+          ...state.matchConfig,
+          initialGrid: Array.isArray(state.matchConfig.initialGrid)
+            ? state.matchConfig.initialGrid.map(row => [...row])
+            : undefined
+        }
+      : null,
     grid: state.grid.map(row => [...row]),
     day: state.day,
     activeTeam: state.activeTeam,
@@ -1527,6 +1587,14 @@ export function deserializeGameState(snapshot) {
   return {
     size: snapshot.size,
     mapDensity: snapshot.mapDensity || 'medium',
+    matchConfig: snapshot.matchConfig
+      ? {
+          ...snapshot.matchConfig,
+          initialGrid: Array.isArray(snapshot.matchConfig.initialGrid)
+            ? snapshot.matchConfig.initialGrid.map(row => [...row])
+            : undefined
+        }
+      : null,
     grid: snapshot.grid.map(row => [...row]),
     day: Math.max(1, Number(snapshot.day) || 1),
     activeTeam: snapshot.activeTeam === 2 ? 2 : 1,

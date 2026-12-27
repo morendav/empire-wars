@@ -2,166 +2,263 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
   <title>Empire Wars — Turn-Based Ancient Tactics</title>
-  <meta name="description" content="Turn-based grid tactics combining Advance Wars combat clarity with Age of Empires resource gathering, walls, and ancient factions." />
+  <meta name="description" content="Turn-based grid tactics combining Advance Wars combat clarity with Age of Empires resource gathering, walls, gates, and ancient factions." />
   <link rel="stylesheet" href="./styles.css" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Commander & Economy Bar -->
-    <header class="top-hud">
-      <div class="commander-cluster">
-        <img id="hudCommanderPortrait" class="commander-portrait" src="./assets/sprites/portrait_commander_egyptian.png" alt="Commander Portrait" />
-        <div>
-          <div class="title-row">
-            <h1 class="game-title">Empire Wars</h1>
-            <span id="hudDayBadge" class="day-badge">DAY 1</span>
-            <span id="hudTurnPill" class="turn-pill">Your Turn</span>
-          </div>
-          <div class="resource-strip">
-            <div class="res-chip" title="Meat (Food) — Used to train all units">
-              <img src="./assets/sprites/icon_resource_meat.png" alt="Meat" />
-              <span id="resMeat">4</span>
-              <span id="incMeat" class="res-income">(+0/t)</span>
-            </div>
-            <div class="res-chip" title="Wood — Used to construct all buildings &amp; walls">
-              <img src="./assets/sprites/icon_resource_wood.png" alt="Wood" />
-              <span id="resWood">4</span>
-              <span id="incWood" class="res-income">(+0/t)</span>
-            </div>
-            <div class="res-chip" title="Coin (Gold Ore) — Used for units, buildings &amp; market trades">
-              <img src="./assets/sprites/icon_resource_coin.png" alt="Coin" />
-              <span id="resCoin">4</span>
-              <span id="incCoin" class="res-income">(+0/t)</span>
-            </div>
-            <div id="popChip" class="res-chip pop-chip" title="Population / Housing Capacity — HQ (+5), Town (+3), House (+5)">
-              <svg class="pop-chip-icon" viewBox="0 0 24 24" aria-hidden="true">
-                <path fill="currentColor" d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm8 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 2c-3.87 0-7 1.98-7 4.5V20h14v-1.5c0-2.52-3.13-4.5-7-4.5Zm8 1c-.68 0-1.33.08-1.93.22 1.21.92 1.93 2.1 1.93 3.43V20h5v-1.35C22 16.58 19.65 15 17 15Z"/>
-              </svg>
-              <span id="resPop">2 / 5</span>
-            </div>
-          </div>
-        </div>
-      </div>
+    <!-- Top Banner: Menu Trigger + Inline Terrain Inspector -->
+    <header class="top-banner" aria-label="Menu and Terrain Inspector">
+      <div class="top-banner-inner">
+        <button id="menuToggleBtn" type="button" class="menu-trigger-btn" aria-expanded="false" aria-controls="menuDrawer">
+          <svg class="menu-bars-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z" />
+          </svg>
+          <span>MENU</span>
+        </button>
 
-      <div class="hud-actions">
-        <button id="nextUnitBtn" class="btn" title="Select and center on the next friendly unit that hasn't moved or acted yet">
-          Next Unit (2)
-        </button>
-        <button id="powerBtn" class="btn btn-gold" title="Activate 7-Turn Faction Commander Power">
-          Power: Ready
-        </button>
-        <button id="wallModeBtn" class="btn" title="Place instant non-traversable Walls in Line of Sight on Plains or Forest (1 Wood, 1 Coin)">
-          Build Wall (1🪵 1🪙)
-        </button>
-        <button id="marketBtn" class="btn" title="Open Dynamic Supply &amp; Demand Market">
-          Market
-        </button>
-        <button id="saveLoadBtn" class="btn" title="Open 3-Slot Manual Save &amp; Load Menu">
-          Save / Load
-        </button>
-        <button id="endTurnBtn" class="btn btn-emerald" title="Finish your turn and let the AI opponent act">
-          End Turn
-        </button>
+        <div class="top-divider" aria-hidden="true"></div>
+
+        <div id="terrainSummary" class="top-terrain-strip" aria-live="polite"></div>
+
+        <div id="tileCoordsLabel" class="top-coords-label">[2, 28] · In Sight</div>
       </div>
     </header>
 
-    <!-- Main Tactical Grid + Right Command Inspector -->
-    <main class="battle-workspace">
-      <section class="board-frame" aria-label="Tactical Battlefield">
-        <div id="canvasStage" class="canvas-stage">
-          <canvas id="battleCanvas" width="1024" height="1024"></canvas>
+    <!-- Full-Bleed Playable Map Viewport (100% between Top and Bottom Banners) -->
+    <main id="canvasStage" class="playable-map-stage" aria-label="Tactical Battlefield">
+      <canvas id="battleCanvas" width="1280" height="720"></canvas>
 
-          <!-- Floating On-Map Zoom Controls (Pinch, Wheel, or Tap) -->
-          <div class="zoom-controls-overlay" aria-label="Map Zoom Controls">
-            <button id="zoomOutBtn" type="button" class="zoom-btn" title="Zoom Out">−</button>
-            <span id="zoomReadout" style="font-size:0.74rem;font-weight:800;color:var(--text-sand);min-width:38px;text-align:center;">1.0×</span>
-            <button id="zoomInBtn" type="button" class="zoom-btn" title="Zoom In">+</button>
-            <button id="zoomFitBtn" type="button" class="zoom-btn" title="Fit Entire Map">Fit</button>
-          </div>
+      <!-- Active Continuous Wall-Paint Mode Strip -->
+      <div id="wallPaintBanner" class="wall-paint-banner" role="status">
+        <span id="wallPaintText">🧱 Wall Paint Mode — Tap green squares to build</span>
+        <button id="exitWallPaintBtn" type="button" class="btn btn-gold" style="padding:3px 10px;font-size:0.74rem;">Done</button>
+      </div>
 
-          <!-- Brief Start-of-Turn Banner ("Turn X") -->
-          <div id="turnBanner" class="turn-start-banner" aria-live="polite">
-            <div id="turnBannerTitle" class="turn-banner-title">Turn 1</div>
-            <div id="turnBannerSub" class="turn-banner-sub">Your Turn</div>
-          </div>
+      <!-- Desktop Subtle Zoom Pill (Mobile uses 2-finger pinch-to-zoom + Menu Fit button) -->
+      <div class="zoom-controls-overlay" aria-label="Map Zoom Controls">
+        <button id="zoomOutBtn" type="button" class="zoom-btn" title="Zoom Out">−</button>
+        <span id="zoomReadout" class="zoom-readout">1.0×</span>
+        <button id="zoomInBtn" type="button" class="zoom-btn" title="Zoom In">+</button>
+        <button id="zoomFitBtn" type="button" class="zoom-btn" title="Fit Map">Fit</button>
+      </div>
 
-          <!-- Floating Move / Cancel Confirmation Pop-Up -->
-          <div id="moveConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Unit Move">
-            <button id="confirmMoveBtn" type="button" class="btn btn-emerald" style="padding:5px 11px;font-size:0.78rem;">✓ Move</button>
-            <button id="cancelMoveBtn" type="button" class="btn btn-danger" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
-          </div>
+      <!-- Brief Start-of-Turn Splash ("Turn X") -->
+      <div id="turnBanner" class="turn-start-banner" aria-live="polite">
+        <div id="turnBannerTitle" class="turn-banner-title">Turn 1</div>
+        <div id="turnBannerSub" class="turn-banner-sub">Your Turn</div>
+      </div>
 
-          <!-- Floating Mandatory-Sacrifice Pop-Up (shown on unit tap when 1-turn over-cap grace expired) -->
-          <div id="sacrificeConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Unit Sacrifice">
-            <button id="confirmMapSacrificeBtn" type="button" class="btn btn-danger-solid" style="padding:5px 11px;font-size:0.78rem;">🔥 Sacrifice</button>
-            <button id="cancelMapSacrificeBtn" type="button" class="btn" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
-          </div>
+      <!-- Floating Move / Cancel Confirmation Pill -->
+      <div id="moveConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Unit Move">
+        <button id="confirmMoveBtn" type="button" class="btn btn-emerald" style="padding:5px 11px;font-size:0.78rem;">✓ Move</button>
+        <button id="cancelMoveBtn" type="button" class="btn btn-danger" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
+      </div>
 
-          <!-- Bottom-of-Map Over-Capacity 1-Turn Grace / Mandatory Sacrifice Warning Bar -->
-          <div id="popCapBanner" class="pop-cap-banner" role="status" aria-live="polite">
-            <span id="popCapBannerIcon" class="pop-cap-banner-icon">⚠️</span>
-            <span id="popCapBannerText" class="pop-cap-banner-text">Population Over Capacity — Build Houses or Towns!</span>
-          </div>
-        </div>
-      </section>
+      <!-- Floating Attack Forecast / Cancel Confirmation Pill -->
+      <div id="attackConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Attack">
+        <button id="confirmAttackBtn" type="button" class="btn btn-danger-solid" style="padding:5px 11px;font-size:0.78rem;">⚔️ Attack</button>
+        <button id="cancelAttackBtn" type="button" class="btn" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
+      </div>
 
-      <aside class="command-sidebar" aria-label="Tactical Inspector and Actions">
-        <!-- Dynamic Scarcity Market Drawer -->
-        <div id="marketDrawer" class="market-drawer">
-          <div class="panel-header" style="margin-bottom:2px;">
-            <h2 class="panel-title">Supply &amp; Demand Market</h2>
-            <button id="closeMarketBtn" class="btn" style="padding:3px 8px;font-size:0.72rem;">Close</button>
-          </div>
-          <div style="font-size:0.73rem;color:var(--text-sand);">
-            Rates adjust dynamically based on your scarcity &amp; recover every 2 days.
-          </div>
-          <div id="marketButtonsGrid" class="market-grid"></div>
-        </div>
+      <!-- Floating Mandatory-Sacrifice Pop-Up (shown on unit tap when 1-turn over-cap grace expired) -->
+      <div id="sacrificeConfirmPopup" class="move-confirm-popup" role="dialog" aria-label="Confirm Unit Sacrifice">
+        <button id="confirmMapSacrificeBtn" type="button" class="btn btn-danger-solid" style="padding:5px 11px;font-size:0.78rem;">🔥 Sacrifice</button>
+        <button id="cancelMapSacrificeBtn" type="button" class="btn" style="padding:5px 11px;font-size:0.78rem;">✕ Cancel</button>
+      </div>
 
-        <!-- Selected Unit or Building Action Card (placed top on mobile for immediate visibility) -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <h2 id="selectionPanelTitle" class="panel-title">Unit / Structure</h2>
-            <span id="selectionOwnerBadge" style="font-size:0.73rem;color:var(--text-sand);"></span>
-          </div>
-          <div id="selectionContent" style="font-size:0.8rem;color:var(--text-muted);">
-            Select a unit or building on the map to issue orders.
-          </div>
-        </div>
+      <!-- Quadrant-Smart Dynamic Floating Unit / Building / Wall Popover -->
+      <div id="tilePopover" class="tile-popover" role="dialog" aria-label="Selected Tile Actions">
+        <button id="closePopoverBtn" type="button" class="popover-close-btn" aria-label="Close Menu">✕</button>
+        <div id="popoverTabs" class="popover-tabs"></div>
+        <div id="popoverHeader" class="popover-header"></div>
+        <div id="popoverScrollBody" class="popover-scroll-body"></div>
+      </div>
 
-        <!-- Selected Tile / Terrain Card -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <h2 id="tilePanelTitle" class="panel-title">Terrain Inspector</h2>
-            <span id="tileCoordsLabel" style="font-size:0.74rem;color:var(--text-muted);">[2, 13]</span>
-          </div>
-          <div id="terrainSummary"></div>
+      <!-- Bottom-of-Map Over-Capacity 1-Turn Grace / Mandatory Sacrifice Warning Bar -->
+      <div id="popCapBanner" class="pop-cap-banner" role="status" aria-live="polite">
+        <span id="popCapBannerIcon" class="pop-cap-banner-icon">⚠️</span>
+        <span id="popCapBannerText" class="pop-cap-banner-text">Population Over Capacity — Build Houses or Towns!</span>
+      </div>
+
+      <!-- Slide-Out Left EMPIRE WARS Menu Drawer -->
+      <div id="menuDrawerBackdrop" class="menu-drawer-backdrop"></div>
+      <aside id="menuDrawer" class="menu-drawer" aria-label="Game Menu Drawer">
+        <button id="closeMenuDrawerBtn" type="button" class="drawer-close-btn" aria-label="Close Drawer">✕</button>
+
+        <div class="drawer-crest">
+          <div class="drawer-crest-title">EMPIRE<br />WARS</div>
+          <div class="drawer-crest-wings" aria-hidden="true"></div>
         </div>
 
-        <!-- Battle Log & Match Settings -->
-        <div class="panel-card">
-          <div class="panel-header">
-            <h2 class="panel-title">Battle Chronicle</h2>
-            <div style="display:flex;gap:5px;flex-wrap:wrap;">
-              <button id="toggleFogBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">Fog: ON</button>
-              <button id="toggleGridBtn" class="btn" style="padding:3px 8px;font-size:0.71rem;">Grid: ON</button>
-              <button id="newMatchBtn" class="btn btn-gold" style="padding:3px 9px;font-size:0.71rem;">New Campaign</button>
-            </div>
+        <div class="drawer-btn-stack">
+          <button id="openReadmeBtn" type="button" class="drawer-action-btn">Read Me</button>
+          <button id="saveLoadBtn" type="button" class="drawer-action-btn">Save / Load</button>
+
+          <button id="restartMatchBtn" type="button" class="drawer-action-btn">Restart</button>
+          <div id="restartConfirmRow" class="drawer-confirm-row">
+            <button id="confirmRestartBtn" type="button" class="btn btn-danger-solid" style="flex:1;padding:8px 10px;">Confirm Restart?</button>
+            <button id="cancelRestartBtn" type="button" class="btn" style="padding:8px 11px;">Cancel</button>
           </div>
+
+          <button id="newMatchBtn" type="button" class="drawer-action-btn">Start New Campaign</button>
+          <button id="drawerFitMapBtn" type="button" class="drawer-action-btn drawer-action-sub">Fit Entire Map</button>
+        </div>
+
+        <div class="drawer-diamond-divider" aria-hidden="true">
+          <span></span><i>◆</i><span></span>
+        </div>
+
+        <div class="drawer-toggles">
+          <div class="drawer-toggle-row">
+            <span class="drawer-toggle-name">Fog</span>
+            <button id="toggleFogBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+          <div class="drawer-toggle-row">
+            <span class="drawer-toggle-name">Grid</span>
+            <button id="toggleGridBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+        </div>
+
+        <div class="drawer-chronicle-box">
+          <div class="drawer-chronicle-title">Battle Chronicle</div>
           <div id="battleLog" class="battle-log"></div>
         </div>
       </aside>
     </main>
+
+    <!-- Bottom Banner: Faction + Day, Resources (+/day) & Pop Ratio, and Turn Actions -->
+    <footer class="bottom-banner" aria-label="Commander Economy and Turn Controls">
+      <div class="bottom-economy">
+        <div class="portrait-wrap" id="factionPortraitWrap" title="Your Faction Commander">
+          <img id="hudCommanderPortrait" class="commander-portrait" src="./assets/sprites/portrait_commander_egyptian.png" alt="Commander Portrait" />
+          <span id="hudDayBadge" class="portrait-day-badge">D1</span>
+        </div>
+
+        <div class="bottom-resources-grid">
+          <div class="bottom-res-item" title="Coin (Gold Ore) — Used for units, buildings &amp; Market trades">
+            <img src="./assets/sprites/icon_resource_coin.png" alt="Coin" />
+            <span id="resCoin" class="res-val">4</span>
+            <span id="incCoin" class="res-income">(+0/d)</span>
+          </div>
+          <div class="bottom-res-item" title="Wood — Used to construct buildings &amp; stone walls">
+            <img src="./assets/sprites/icon_resource_wood.png" alt="Wood" />
+            <span id="resWood" class="res-val">4</span>
+            <span id="incWood" class="res-income">(+0/d)</span>
+          </div>
+          <div class="bottom-res-item" title="Meat (Food) — Used to train all units">
+            <img src="./assets/sprites/icon_resource_meat.png" alt="Meat" />
+            <span id="resMeat" class="res-val">4</span>
+            <span id="incMeat" class="res-income">(+0/d)</span>
+          </div>
+          <div id="popChip" class="bottom-res-item pop-chip" title="Population / Housing Capacity — HQ (+5), Town (+3), House (+5)">
+            <svg class="pop-chip-icon" viewBox="0 0 24 24" aria-hidden="true">
+              <path fill="currentColor" d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm8 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 2c-3.87 0-7 1.98-7 4.5V20h14v-1.5c0-2.52-3.13-4.5-7-4.5Zm8 1c-.68 0-1.33.08-1.93.22 1.21.92 1.93 2.1 1.93 3.43V20h5v-1.35C22 16.58 19.65 15 17 15Z"/>
+            </svg>
+            <span id="resPop" class="res-val">2/5</span>
+          </div>
+        </div>
+      </div>
+
+      <div class="bottom-divider" aria-hidden="true"></div>
+
+      <div class="bottom-actions">
+        <button id="powerBtn" type="button" class="btn btn-gold bottom-btn" title="Activate 7-Turn Faction Commander Power">
+          ⚡ Sun Decree
+        </button>
+        <button id="nextUnitBtn" type="button" class="btn btn-slate bottom-btn" title="Select and center on the next idle unit">
+          Next Unit (2)
+        </button>
+        <button id="endTurnBtn" type="button" class="btn btn-emerald bottom-btn" title="Finish your turn and let the AI act">
+          End Turn
+        </button>
+      </div>
+    </footer>
   </div>
 
-  <!-- Faction, Map Size & Density Selection / New Campaign Modal (Mobile-Safe Scrollable + Sticky Footer) -->
+  <!-- Aged-Parchment "Read Me" Field Manual Scroll Modal -->
+  <div id="readmeModal" class="modal-backdrop">
+    <div class="parchment-scroll-shell" role="dialog" aria-labelledby="readmeTitle">
+      <div class="parchment-roller" aria-hidden="true"></div>
+      <div class="parchment-sheet">
+        <div class="parchment-header">
+          <div>
+            <div class="parchment-kicker">Imperial Commander's Codex</div>
+            <h2 id="readmeTitle" class="parchment-title">Empire Wars — Field Guide</h2>
+          </div>
+          <button id="closeReadmeBtn" type="button" class="parchment-close-btn">Close Scroll</button>
+        </div>
+
+        <div class="parchment-body">
+          <section class="parchment-section">
+            <h3>I. How to Win</h3>
+            <p>
+              Command your ancient army in turn-based tactical combat against the AI. Victory is achieved immediately when you either <strong>destroy the enemy Headquarters (0 HP)</strong> or <strong>eliminate all enemy units</strong> on the battlefield.
+            </p>
+          </section>
+
+          <section class="parchment-section">
+            <h3>II. Economy, Harvesting &amp; Market</h3>
+            <ul>
+              <li><strong>Non-Exhaustible Gathering:</strong> Station a <strong>Villager</strong> on a <strong>Forest</strong> (<code>+1 Wood/day</code>), <strong>Gold Mountain</strong> (<code>+1 Coin/day</code>), or <strong>Food square</strong>—Orchards, Deer, or Bunnies (<code>+1 Meat/day</code>). Rocky Mountains offer high-ground defense without Gold Ore.</li>
+              <li><strong>Resource Roles:</strong> All <strong>Units</strong> cost <code>Meat + Coin</code>. All <strong>Buildings &amp; Walls</strong> cost <code>Wood + Coin</code>.</li>
+              <li><strong>Market:</strong> Tap your <strong>Headquarters</strong> or any owned <strong>Town</strong> to access the <strong>Market</strong> and exchange surplus Meat or Wood for Coin (and vice versa). Exchange rates shift with scarcity and recover every 2 days.</li>
+            </ul>
+          </section>
+
+          <section class="parchment-section">
+            <h3>III. Population Cap, Houses &amp; Sacrificing</h3>
+            <ul>
+              <li><strong>Housing Capacity:</strong> Completed <strong>Headquarters</strong> grant <code>+5 Pop</code>, <strong>Towns</strong> grant <code>+3 Pop</code>, and <strong>Houses</strong> (built by Villagers on Plains for <code>2 Wood, 1 Coin</code>) grant <code>+5 Pop</code>. Soldiers riding inside Wagons still count toward Population.</li>
+              <li><strong>1-Turn Over-Cap Grace:</strong> If enemy raids destroy your Houses or Towns and push your army above capacity, a warning appears giving you <strong>1 full turn</strong> to start building new Houses or Towns. If you remain over capacity after your next turn's construction completes, you must <strong>Sacrifice</strong> surplus units before acting.</li>
+              <li><strong>Sacrificing:</strong> Tap any owned unit (even an exhausted one) and use the 2-tap <strong>Sacrifice</strong> button to remove it and free population slots immediately.</li>
+            </ul>
+          </section>
+
+          <section class="parchment-section">
+            <h3>IV. Base Building, Stone Walls &amp; Gates</h3>
+            <ul>
+              <li><strong>Villager Structures (1 Turn):</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, and <strong>Guard Towers</strong> on open Plains.</li>
+              <li><strong>Instant Stone Walls &amp; Gates:</strong> Tap any empty Plains or Forest square within your Line of Sight to erect an impassable <strong>Stone Wall</strong> without a Villager (clearing Forest into Plains). Straight horizontal or vertical wall segments can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
+            </ul>
+          </section>
+
+          <section class="parchment-section">
+            <h3>V. Combat &amp; Unit Counter Wheel</h3>
+            <ul>
+              <li><strong>Action Rules:</strong> Melee units can <strong>move and attack</strong> in the same turn (survivors strike back in melee). Ranged units (<strong>Archers</strong>, <strong>Catapults</strong>) must choose to either <strong>move OR fire</strong> and take no counterattack.</li>
+              <li><strong>Counter Wheel:</strong> <strong>Spearmen</strong> counter Cavalry &amp; Scouts (<code>1.5×</code>) · <strong>Cavalry</strong> counter Archers &amp; Siege (<code>1.4×</code>) · <strong>Archers</strong> counter Spearmen (<code>1.4×</code>) and pierce <strong>Knight</strong> armor (<code>1.25×</code> + 50% Armor Pierce) · <strong>Knights</strong> dominate head-on melee · <strong>Catapults &amp; Rams</strong> crush Buildings (<code>2×</code>) and Walls/Gates/Towers (<code>3×</code>).</li>
+            </ul>
+          </section>
+
+          <section class="parchment-section">
+            <h3>VI. Factions &amp; 7-Turn Commander Powers</h3>
+            <ul>
+              <li><strong>Egyptians — Sun Decree:</strong> Resets all friendly units and buildings that acted this turn so your army moves and strikes twice.</li>
+              <li><strong>Greeks — Athena's Patronage:</strong> Halves all unit and building resource costs (rounded up) for the current turn.</li>
+              <li><strong>Vikings — Berserker Fury:</strong> Boosts all friendly non-ranged (melee) damage by <code>1.5×</code> for the current turn.</li>
+            </ul>
+          </section>
+        </div>
+      </div>
+      <div class="parchment-roller" aria-hidden="true"></div>
+    </div>
+  </div>
+
+  <!-- Faction, Map Size & Density Selection / New Campaign Modal -->
   <div id="setupModal" class="modal-backdrop">
     <div class="modal-box setup-modal-box">
       <div class="modal-header-bar">
         <h2 class="panel-title" style="font-size:1.1rem;">Configure Campaign</h2>
-        <button id="closeSetupBtn" class="btn" style="padding:4px 10px;font-size:0.75rem;">Resume Current</button>
+        <button id="closeSetupBtn" type="button" class="btn" style="padding:4px 10px;font-size:0.75rem;">Resume Current</button>
       </div>
 
       <div class="modal-scroll-body">
@@ -211,7 +308,7 @@
             Fog
           </label>
         </div>
-        <button id="startMatchBtn" class="btn btn-gold" style="padding:9px 18px;font-size:0.86rem;">
+        <button id="startMatchBtn" type="button" class="btn btn-gold" style="padding:9px 18px;font-size:0.86rem;">
           Start Campaign
         </button>
       </div>
@@ -223,7 +320,7 @@
     <div class="modal-box setup-modal-box" style="max-width:540px;">
       <div class="modal-header-bar">
         <h2 class="panel-title" style="font-size:1.1rem;">Save / Load Campaign</h2>
-        <button id="closeSaveModalBtn" class="btn" style="padding:4px 10px;font-size:0.75rem;">Close</button>
+        <button id="closeSaveModalBtn" type="button" class="btn" style="padding:4px 10px;font-size:0.75rem;">Close</button>
       </div>
       <div class="modal-scroll-body">
         <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:10px;">
@@ -242,9 +339,14 @@
     <div class="modal-box" style="max-width:440px;text-align:center;">
       <h2 id="victoryTitle" class="panel-title" style="font-size:1.45rem;margin-bottom:8px;">Victory!</h2>
       <p id="victoryDesc" style="font-size:0.9rem;color:var(--text-sand);margin:0 0 18px;"></p>
-      <button id="playAgainBtn" class="btn btn-gold" style="padding:10px 24px;font-size:0.9rem;">
-        New Campaign
-      </button>
+      <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;">
+        <button id="victoryRestartBtn" type="button" class="btn" style="padding:10px 20px;font-size:0.88rem;">
+          Restart Same Map
+        </button>
+        <button id="playAgainBtn" type="button" class="btn btn-gold" style="padding:10px 22px;font-size:0.88rem;">
+          New Campaign
+        </button>
+      </div>
     </div>
   </div>
 

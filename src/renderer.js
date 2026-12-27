@@ -50,7 +50,8 @@ export class BattlefieldRenderer {
     this.loadedAssets = 0;
     this.failedAssets = 0;
 
-    // 2D Viewport Camera (zoom = 1.0 fits the entire N*T world into the square canvas)
+    // 2D Rectangular "Cover" Viewport Camera:
+    // At zoom = 1.0, the map spans 100% of the wider screen axis so zero empty dark bars ever appear.
     this.camera = {
       zoom: 1.0,
       minZoom: 1.0,
@@ -59,7 +60,8 @@ export class BattlefieldRenderer {
       panY: 0  // World-space top-left Y visible at viewport (0, 0)
     };
     this.worldSize = 16 * 64;
-    this.cssSize = 640;
+    this.cssWidth = 640;
+    this.cssHeight = 640;
   }
 
   buildManifest() {
@@ -180,44 +182,65 @@ export class BattlefieldRenderer {
     }
   }
 
-  // Camera Math
+  // Rectangular "Cover" Camera Math (Option 1 — DEC-022)
+  getViewportCssSize() {
+    const rect = this.canvas.getBoundingClientRect();
+    const w = Math.max(1, rect.width || this.cssWidth || 640);
+    const h = Math.max(1, rect.height || this.cssHeight || 640);
+    this.cssWidth = w;
+    this.cssHeight = h;
+    return { width: w, height: h };
+  }
+
+  getVisibleWorldDims(zoomOverride = this.camera.zoom) {
+    const { width, height } = this.getViewportCssSize();
+    const z = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, zoomOverride));
+    const basePxPerWorld = Math.max(width / this.worldSize, height / this.worldSize);
+    const pxPerWorld = basePxPerWorld * z;
+    return {
+      worldW: Math.min(this.worldSize, width / pxPerWorld),
+      worldH: Math.min(this.worldSize, height / pxPerWorld),
+      pxPerWorld,
+      cssWidth: width,
+      cssHeight: height
+    };
+  }
+
   syncWorldSize(gridCells) {
     this.worldSize = gridCells * this.tileSize;
     this.clampCamera();
   }
 
-  get visibleWorldSpan() {
-    return this.worldSize / this.camera.zoom;
-  }
-
   clampCamera() {
     this.camera.zoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, this.camera.zoom));
-    const span = this.visibleWorldSpan;
-    const maxPan = Math.max(0, this.worldSize - span);
-    this.camera.panX = Math.min(maxPan, Math.max(0, this.camera.panX));
-    this.camera.panY = Math.min(maxPan, Math.max(0, this.camera.panY));
+    const { worldW, worldH } = this.getVisibleWorldDims(this.camera.zoom);
+    const maxPanX = Math.max(0, this.worldSize - worldW);
+    const maxPanY = Math.max(0, this.worldSize - worldH);
+    this.camera.panX = Math.min(maxPanX, Math.max(0, this.camera.panX));
+    this.camera.panY = Math.min(maxPanY, Math.max(0, this.camera.panY));
   }
 
   resetCamera(gridCells, focusTile = null, initialZoom = 1.0) {
     this.cameraTween = null;
     this.worldSize = gridCells * this.tileSize;
     this.camera.zoom = Math.min(this.camera.maxZoom, Math.max(1.0, initialZoom));
-    if (focusTile && this.camera.zoom > 1.01) {
+    if (focusTile) {
       this.centerOnTile(focusTile.x, focusTile.y);
     } else {
-      this.camera.panX = 0;
-      this.camera.panY = 0;
+      const { worldW, worldH } = this.getVisibleWorldDims(this.camera.zoom);
+      this.camera.panX = Math.max(0, (this.worldSize - worldW) / 2);
+      this.camera.panY = Math.max(0, (this.worldSize - worldH) / 2);
       this.clampCamera();
     }
   }
 
   centerOnTile(gx, gy) {
     this.cameraTween = null;
-    const span = this.visibleWorldSpan;
+    const { worldW, worldH } = this.getVisibleWorldDims(this.camera.zoom);
     const targetWorldX = (gx + 0.5) * this.tileSize;
     const targetWorldY = (gy + 0.5) * this.tileSize;
-    this.camera.panX = targetWorldX - span / 2;
-    this.camera.panY = targetWorldY - span / 2;
+    this.camera.panX = targetWorldX - worldW / 2;
+    this.camera.panY = targetWorldY - worldH / 2;
     this.clampCamera();
   }
 
@@ -226,10 +249,11 @@ export class BattlefieldRenderer {
    */
   animateToTile(gx, gy, targetZoom, durationMs = 260) {
     const endZoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, targetZoom));
-    const endSpan = this.worldSize / endZoom;
-    const maxPan = Math.max(0, this.worldSize - endSpan);
-    const endPanX = Math.min(maxPan, Math.max(0, (gx + 0.5) * this.tileSize - endSpan / 2));
-    const endPanY = Math.min(maxPan, Math.max(0, (gy + 0.5) * this.tileSize - endSpan / 2));
+    const { worldW, worldH } = this.getVisibleWorldDims(endZoom);
+    const maxPanX = Math.max(0, this.worldSize - worldW);
+    const maxPanY = Math.max(0, this.worldSize - worldH);
+    const endPanX = Math.min(maxPanX, Math.max(0, (gx + 0.5) * this.tileSize - worldW / 2));
+    const endPanY = Math.min(maxPanY, Math.max(0, (gy + 0.5) * this.tileSize - worldH / 2));
 
     this.cameraTween = {
       startTs: performance.now(),
@@ -262,25 +286,23 @@ export class BattlefieldRenderer {
   zoomAtNormalized(newZoom, normX = 0.5, normY = 0.5) {
     this.cameraTween = null;
     const clampedZoom = Math.min(this.camera.maxZoom, Math.max(this.camera.minZoom, newZoom));
-    const oldSpan = this.visibleWorldSpan;
-    const worldAnchorX = this.camera.panX + normX * oldSpan;
-    const worldAnchorY = this.camera.panY + normY * oldSpan;
+    const oldDims = this.getVisibleWorldDims(this.camera.zoom);
+    const worldAnchorX = this.camera.panX + normX * oldDims.worldW;
+    const worldAnchorY = this.camera.panY + normY * oldDims.worldH;
 
     this.camera.zoom = clampedZoom;
-    const newSpan = this.visibleWorldSpan;
-    this.camera.panX = worldAnchorX - normX * newSpan;
-    this.camera.panY = worldAnchorY - normY * newSpan;
+    const newDims = this.getVisibleWorldDims(clampedZoom);
+    this.camera.panX = worldAnchorX - normX * newDims.worldW;
+    this.camera.panY = worldAnchorY - normY * newDims.worldH;
     this.clampCamera();
   }
 
   panByCssPixels(deltaCssX, deltaCssY) {
     this.cameraTween = null;
-    const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0 || rect.height <= 0) return;
-    const worldPerCssX = this.visibleWorldSpan / rect.width;
-    const worldPerCssY = this.visibleWorldSpan / rect.height;
-    this.camera.panX -= deltaCssX * worldPerCssX;
-    this.camera.panY -= deltaCssY * worldPerCssY;
+    const { worldW, worldH, cssWidth, cssHeight } = this.getVisibleWorldDims();
+    if (cssWidth <= 0 || cssHeight <= 0) return;
+    this.camera.panX -= deltaCssX * (worldW / cssWidth);
+    this.camera.panY -= deltaCssY * (worldH / cssHeight);
     this.clampCamera();
   }
 
@@ -289,9 +311,9 @@ export class BattlefieldRenderer {
     if (rect.width <= 0 || rect.height <= 0) return { x: 0, y: 0 };
     const nx = (clientX - rect.left) / rect.width;
     const ny = (clientY - rect.top) / rect.height;
-    const span = this.visibleWorldSpan;
-    const wx = this.camera.panX + nx * span;
-    const wy = this.camera.panY + ny * span;
+    const { worldW, worldH } = this.getVisibleWorldDims();
+    const wx = this.camera.panX + nx * worldW;
+    const wy = this.camera.panY + ny * worldH;
     return {
       x: Math.min(gridCells - 1, Math.max(0, Math.floor(wx / this.tileSize))),
       y: Math.min(gridCells - 1, Math.max(0, Math.floor(wy / this.tileSize)))
@@ -302,16 +324,15 @@ export class BattlefieldRenderer {
    * Converts a grid square center (gx + 0.5, gy + 0.5) to CSS pixel coordinates relative to #battleCanvas.
    */
   gridToCanvasCss(gx, gy) {
-    const rect = this.canvas.getBoundingClientRect();
-    const span = this.visibleWorldSpan;
+    const { worldW, worldH, pxPerWorld, cssWidth, cssHeight } = this.getVisibleWorldDims();
     const wx = (gx + 0.5) * this.tileSize;
     const wy = (gy + 0.5) * this.tileSize;
     return {
-      x: ((wx - this.camera.panX) / span) * rect.width,
-      y: ((wy - this.camera.panY) / span) * rect.height,
-      tileCss: (this.tileSize / span) * rect.width,
-      canvasWidth: rect.width,
-      canvasHeight: rect.height
+      x: ((wx - this.camera.panX) / worldW) * cssWidth,
+      y: ((wy - this.camera.panY) / worldH) * cssHeight,
+      tileCss: this.tileSize * pxPerWorld,
+      canvasWidth: cssWidth,
+      canvasHeight: cssHeight
     };
   }
 
@@ -445,30 +466,33 @@ export class BattlefieldRenderer {
     const N = state.size;
     this.syncWorldSize(N);
 
-    // Match physical Retina device pixels cleanly (capped at 1280px so mobile GPUs stay fast & sharp)
-    const rect = this.canvas.getBoundingClientRect();
+    // Match physical Retina device pixels across the exact rectangular playable map viewport
+    const { worldW, worldH, cssWidth, cssHeight } = this.getVisibleWorldDims();
     const dpr = Math.min(2, window.devicePixelRatio || 1);
-    const targetPx = Math.min(1280, Math.max(512, Math.round((rect.width || 640) * dpr)));
-    if (this.canvas.width !== targetPx || this.canvas.height !== targetPx) {
-      this.canvas.width = targetPx;
-      this.canvas.height = targetPx;
+    const maxPhys = Math.max(cssWidth, cssHeight) * dpr;
+    const capRatio = maxPhys > 1920 ? 1920 / maxPhys : 1;
+    const targetW = Math.max(64, Math.round(cssWidth * dpr * capRatio));
+    const targetH = Math.max(64, Math.round(cssHeight * dpr * capRatio));
+    if (this.canvas.width !== targetW || this.canvas.height !== targetH) {
+      this.canvas.width = targetW;
+      this.canvas.height = targetH;
     }
 
-    const span = this.visibleWorldSpan;
-    const scale = this.canvas.width / span;
+    const scaleX = this.canvas.width / worldW;
+    const scaleY = this.canvas.height / worldH;
 
     // Frustum culling bounds in tile indices
     const minTileX = Math.max(0, Math.floor(this.camera.panX / T) - 1);
-    const maxTileX = Math.min(N - 1, Math.ceil((this.camera.panX + span) / T) + 1);
+    const maxTileX = Math.min(N - 1, Math.ceil((this.camera.panX + worldW) / T) + 1);
     const minTileY = Math.max(0, Math.floor(this.camera.panY / T) - 1);
-    const maxTileY = Math.min(N - 1, Math.ceil((this.camera.panY + span) / T) + 1);
+    const maxTileY = Math.min(N - 1, Math.ceil((this.camera.panY + worldH) / T) + 1);
 
     ctx.save();
     ctx.fillStyle = '#78b833';
     ctx.fillRect(0, 0, this.canvas.width, this.canvas.height);
 
-    // Apply Camera Viewport Transform (world -> physical canvas pixels)
-    ctx.scale(scale, scale);
+    // Apply Rectangular Camera Viewport Transform (world -> physical canvas pixels)
+    ctx.scale(scaleX, scaleY);
     ctx.translate(-this.camera.panX, -this.camera.panY);
 
     if (this.vfx.screenShake > 0) {
@@ -653,10 +677,14 @@ export class BattlefieldRenderer {
     if (uiState.attackTargets && uiState.attackTargets.length > 0) {
       for (const t of uiState.attackTargets) {
         const bx = t.x * T, by = t.y * T;
-        ctx.fillStyle = 'rgba(239, 68, 68, 0.28)';
+        const isPendingAtk =
+          uiState.pendingAttack &&
+          uiState.pendingAttack.targetX === t.x &&
+          uiState.pendingAttack.targetY === t.y;
+        ctx.fillStyle = isPendingAtk ? 'rgba(250, 204, 21, 0.36)' : 'rgba(239, 68, 68, 0.28)';
         ctx.fillRect(bx + 2, by + 2, T - 4, T - 4);
-        ctx.strokeStyle = '#ef4444';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = isPendingAtk ? '#fde047' : '#ef4444';
+        ctx.lineWidth = isPendingAtk ? 3.2 : 2.5;
         ctx.strokeRect(bx + 3, by + 3, T - 6, T - 6);
       }
     }

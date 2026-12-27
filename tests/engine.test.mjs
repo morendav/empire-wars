@@ -33,6 +33,7 @@ import {
   isMandatorySacrificeActive,
   canEndTurn,
   sacrificeUnit,
+  restartGameState,
   endTurn
 } from '../src/engine.js';
 import { runAiTurn } from '../src/ai.js';
@@ -752,6 +753,43 @@ test('DEC-021: 3-variant Food diversity (Orchard, Deer, Bunnies) & 2:1 Gold Ore 
   assert.equal(testState.players[1].resources.meat, 4);
   assert.equal(testState.players[1].resources.coin, 0);
 });
+
+test('DEC-022 & CRIT-018: restartGameState deterministically restores exact Day 1 seed, cleared forests, and factions across Save/Load', () => {
+  const s = createGameState({
+    playerFaction: 'vikings',
+    aiFaction: 'egyptians',
+    mapSize: 'medium',
+    mapDensity: 'high',
+    fogOfWar: false,
+    seed: 7777
+  });
+  const day1GridSnapshot = s.grid.map(row => [...row]);
+
+  // Clear a starter Forest tile with a Wall, spend resources, spawn a unit, and advance turns
+  const forestY = s.size - 5;
+  const forestX = 1;
+  assert.equal(s.grid[forestY][forestX], 'forest');
+  assert.equal(placeWall(s, 1, forestX, forestY).ok, true);
+  assert.equal(s.grid[forestY][forestX], 'prairie');
+
+  endTurn(s);
+  endTurn(s);
+  assert.equal(s.day, 2);
+
+  // Round-trip through serialize/deserialize and then restart!
+  const loaded = deserializeGameState(JSON.parse(JSON.stringify(serializeGameState(s))));
+  const restarted = restartGameState(loaded);
+
+  assert.equal(restarted.day, 1);
+  assert.equal(restarted.activeTeam, 1);
+  assert.equal(restarted.players[1].faction, 'vikings');
+  assert.equal(restarted.players[2].faction, 'egyptians');
+  assert.deepEqual(restarted.players[1].resources, { meat: 4, wood: 4, coin: 4 });
+  assert.equal(restarted.buildings.length, 2); // Only the 2 starting HQs
+  assert.equal(restarted.units.length, 4);     // Only the 4 starting Villagers
+  assert.deepEqual(restarted.grid, day1GridSnapshot);
+});
+
 
 
 
