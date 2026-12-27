@@ -78,17 +78,19 @@ import { runAiTurn } from './ai.js?v=20261227h';
 import { VfxManager } from './vfx.js?v=20261227h';
 import { BattlefieldRenderer } from './renderer.js?v=20261227h';
 
-const BUILD_ASSET_VERSION = '20261227h';
+const BUILD_ASSET_VERSION = '20261227i';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
- * so the 4-button equal-width bottom bar, campaign ecosystem toggle, and fresh CSS always appear immediately.
+ * so the full-width terrain inspector, 4-button bottom bar, ecosystem toggle, and fresh CSS always appear immediately.
  */
 (function ensureLatestHudDom() {
   const cssLink = document.querySelector('link[rel="stylesheet"][href*="styles.css"]');
   if (cssLink && !cssLink.getAttribute('href').includes(BUILD_ASSET_VERSION)) {
     cssLink.setAttribute('href', `./styles.css?v=${BUILD_ASSET_VERSION}`);
   }
+
+  document.getElementById('tileCoordsLabel')?.remove();
 
   const bottomActions = document.querySelector('.bottom-actions');
   if (bottomActions) {
@@ -1515,30 +1517,33 @@ function refreshHud() {
 function renderTopTerrainBar() {
   const { x, y } = uiState.selectedTile;
   const tDef = TERRAIN_TYPES[state.grid[y][x]] || TERRAIN_TYPES.prairie;
-  const { visibleTiles } = computeVisibility(state, 1);
-  const vis = visibleTiles.has(`${x},${y}`);
   const exhaustOn = state.resourceExhaustion !== false;
 
-  const coordsEl = document.getElementById('tileCoordsLabel');
-  if (coordsEl) {
-    coordsEl.textContent = `[${x}, ${y}] · ${vis ? 'In Sight' : 'Fogged'}`;
-  }
-
-  let resTag = '';
+  let headBadges = '';
   if (tDef.resource) {
+    const resName = tDef.resource.charAt(0).toUpperCase() + tDef.resource.slice(1);
+    const yieldBadge = `<span class="stat-pill stat-pill-yield">+1 ${resName}/d</span>`;
+    let stockBadge = '';
     if (exhaustOn) {
       const left = getTileCharges(state, x, y);
-      const pillColor = left <= 3 ? '#fde047' : '#86efac';
-      resTag = `<span class="stat-pill" style="color:${pillColor};">+1 ${tDef.resource.toUpperCase()}/d (${left}/${MAX_RESOURCE_CHARGES})</span>`;
+      const stockCls = left <= 3 ? 'stat-pill-stock-low' : 'stat-pill-stock';
+      stockBadge = `<span class="stat-pill ${stockCls}">${left}/${MAX_RESOURCE_CHARGES} Left</span>`;
     } else {
-      resTag = `<span class="stat-pill" style="color:#86efac;">+1 ${tDef.resource.toUpperCase()}/d</span>`;
+      stockBadge = `<span class="stat-pill stat-pill-stock">∞ Left</span>`;
     }
+    headBadges = `${yieldBadge}${stockBadge}`;
   } else if (tDef.isBaby) {
     const daysLeft = getBabyTurnsLeft(state, x, y);
-    resTag = `<span class="stat-pill" style="color:#bef264;">🌱 Matures in ${daysLeft}d</span>`;
+    headBadges = `<span class="stat-pill stat-pill-baby">🌱 Matures in ${daysLeft}d</span>`;
   } else if (tDef.id === 'mountain_plain') {
-    resTag = `<span class="stat-pill">No Ore</span>`;
+    headBadges = `<span class="stat-pill">No Ore</span>`;
+  } else if (tDef.id === 'town_site') {
+    headBadges = `<span class="stat-pill">Town Site</span>`;
   }
+
+  const siegeMoveText = Number.isFinite(tDef.moveCost.siege)
+    ? `Siege ${tDef.moveCost.siege}`
+    : 'No Siege';
   const visionTag =
     tDef.visionBonus > 0
       ? `<span class="stat-pill" style="color:var(--accent-gold-bright);">+${tDef.visionBonus} Sight</span>`
@@ -1550,14 +1555,17 @@ function renderTopTerrainBar() {
     const tSprite = getTerrainSpriteFilename(tDef.id, state.matchConfig?.seed || 1, x, y, state.tileVariants);
     stripEl.innerHTML = `
       <img class="top-terrain-thumb" src="./assets/sprites/${tSprite}?v=${BUILD_ASSET_VERSION}" alt="${escapeHtml(tDef.name)}" />
-      <span class="top-terrain-name">${escapeHtml(tDef.name)}</span>
-      <div class="top-terrain-pills">
-        <span class="stat-pill">Cover: ${'★'.repeat(tDef.stars) || '0★'}</span>
-        <span class="stat-pill stat-pill-desktop">Foot: ${tDef.moveCost.soldier}</span>
-        <span class="stat-pill stat-pill-desktop">Mount: ${tDef.moveCost.stable}</span>
-        ${visionTag}
-        ${resTag}
-        ${stealthTag}
+      <div class="top-terrain-body">
+        <div class="top-terrain-head">
+          <span class="top-terrain-name">${escapeHtml(tDef.name)}</span>
+          ${headBadges}
+        </div>
+        <div class="top-terrain-pills">
+          <span class="stat-pill">Cover: ${'★'.repeat(tDef.stars) || '0★'}</span>
+          <span class="stat-pill">Foot ${tDef.moveCost.soldier} · Mount ${tDef.moveCost.stable} · ${siegeMoveText}</span>
+          ${visionTag}
+          ${stealthTag}
+        </div>
       </div>
     `;
   }
