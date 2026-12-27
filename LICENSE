@@ -1,0 +1,32 @@
+EMPIRE WARS — PROPRIETARY SOURCE-AVAILABLE LICENSE
+Copyright (c) 2026 D.Moreno (morendav). All Rights Reserved.
+
+1. Ownership
+All source code, game mechanics implementation, user interface files, and all
+visual/audio assets (including all unit, building, terrain, icon, and portrait
+sprites located in `assets/`) in this repository are the exclusive proprietary
+intellectual property of D.Moreno (morendav).
+
+2. Limited Permission (View & Play Only)
+Permission is hereby granted solely to:
+  (a) Play the officially hosted version of Empire Wars via a web browser; and
+  (b) View and read the source code in this repository on GitHub for personal
+      inspection and reference, as permitted by the GitHub Terms of Service.
+
+3. Strict Restrictions (No Copying, Redistribution, or Derivative Works)
+Except as expressly permitted in Section 2, NO license or right is granted,
+either expressly or by implication. Without prior written permission from the
+copyright holder, you may NOT:
+  - Copy, reproduce, republish, upload, or re-host the software or any of its
+    visual assets on any website, server, app store, or platform;
+  - Modify, adapt, translate, or create derivative works based on the source
+    code, user interface, or artwork;
+  - Distribute, sublicense, sell, lease, or commercially exploit any portion of
+    this repository; or
+  - Extract or reuse any sprites, illustrations, or graphic assets from
+    `assets/` in any other project (commercial or non-commercial).
+
+4. Disclaimer of Warranty
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE, AND NONINFRINGEMENT.

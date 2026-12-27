@@ -20,3 +20,10 @@ node --test tests/engine.test.mjs
 # Serve static web app locally
 python3 -m http.server 8080
 ```
+
+## License
+
+Copyright (c) 2026 D.Moreno (`morendav`). **All Rights Reserved.**
+
+This repository is source-available for **personal viewing and playing the official hosted game only**. Copying, modifying, redistributing, re-hosting, creating derivative works, or reusing any source code or custom artwork (`assets/`) is strictly prohibited without prior written permission. See [LICENSE](./LICENSE) for full terms.
+
