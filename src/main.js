@@ -78,8 +78,9 @@ import {
 import { runAiTurn } from './ai.js?v=20261227l';
 import { VfxManager } from './vfx.js?v=20261227l';
 import { BattlefieldRenderer } from './renderer.js?v=20261227l';
+import { unitAudio } from './audio.js?v=20261227m';
 
-const BUILD_ASSET_VERSION = '20261227l';
+const BUILD_ASSET_VERSION = '20261227m';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -733,7 +734,7 @@ function computeAllValidWallTiles() {
   return valid;
 }
 
-function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferredTab = null } = {}) {
+function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferredTab = null, playVoice = true } = {}) {
   if (state && state.activeTeam === 1 && !state.winner && !aiPlaybackRunning) {
     const targetUnit = activateEntity ? getUnitAt(state, x, y) : null;
     const keepUnitId =
@@ -742,7 +743,6 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
         : null;
     commitMovedUnitsToWait({ keepUnitId });
   }
-
   uiState.selectedTile = { x, y };
   clearSelectionModes();
 
@@ -792,6 +792,9 @@ function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferr
         uiState.reachable = getReachableTiles(state, unit.id);
       }
       uiState.attackTargets = getAttackTargets(state, unit.id, false);
+      if (playVoice) {
+        unitAudio.playUnitVocal(state, unit, 'select');
+      }
     } else if (bldg && bldg.team === 1 && bldg.type === 'tower' && !bldg.underConstruction && !bldg.acted) {
       uiState.selectedTowerId = bldg.id;
       uiState.attackTargets = getAttackTargets(state, bldg.id, true);
@@ -893,6 +896,8 @@ function startNewMatch({
   document.getElementById('setupModal').classList.remove('open');
   syncSwitchUI(document.getElementById('toggleFogBtn'), state.fogOfWar);
   syncSwitchUI(document.getElementById('toggleGridBtn'), renderer.showGrid);
+  syncSwitchUI(document.getElementById('toggleVoicesBtn'), unitAudio.enabled);
+  unitAudio.preloadFaction(playerFaction);
   syncMinimapVisibility();
 
   const p1FirstVillager = focusCameraOnStartingBase();
@@ -926,11 +931,16 @@ function restartCurrentCampaign() {
 
 async function executeConfirmedMove(movingId, toX, toY) {
   if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const movingUnitBefore = getUnitById(state, movingId);
   const mv = moveUnit(state, movingId, toX, toY);
   if (!mv.ok) {
     clearSelectionModes();
     refreshHud();
     return;
+  }
+
+  if (movingUnitBefore) {
+    unitAudio.playUnitVocal(state, movingUnitBefore, 'move');
   }
 
   clearSelectionModes();
@@ -944,7 +954,7 @@ async function executeConfirmedMove(movingId, toX, toY) {
 
   if (mv.loadedIntoWagon) {
     addLog(`Loaded soldier into Wagon at [${toX}, ${toY}].`);
-    selectTile(toX, toY, { activateEntity: true, openPopover: false });
+    selectTile(toX, toY, { activateEntity: true, openPopover: false, playVoice: false });
     return;
   }
   if (mv.mergedIntoId) {
@@ -978,7 +988,8 @@ async function executeConfirmedMove(movingId, toX, toY) {
     selectTile(movedUnit.x, movedUnit.y, {
       activateEntity: true,
       openPopover: true,
-      preferredTab: 'unit'
+      preferredTab: 'unit',
+      playVoice: false
     });
     return;
   }
@@ -987,11 +998,15 @@ async function executeConfirmedMove(movingId, toX, toY) {
 
 async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
   if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const attackerUnitBefore = !isTower ? getUnitById(state, attackerId) : null;
   const res = executeCombat(state, attackerId, targetX, targetY, isTower);
   if (!res.ok) {
     clearSelectionModes();
     refreshHud();
     return;
+  }
+  if (attackerUnitBefore) {
+    unitAudio.playUnitVocal(state, attackerUnitBefore, 'move');
   }
   const cr = res.combatResult;
   clearSelectionModes();
@@ -1177,8 +1192,10 @@ async function handleBoardTap(clientX, clientY) {
   // 2. Wagon Unload Drop Mode
   if (uiState.pendingUnloadIdx !== null && uiState.selectedUnitId) {
     if (uiState.wagonDropTiles.some(t => t.x === x && t.y === y)) {
+      const wagonUnit = getUnitById(state, uiState.selectedUnitId);
       const res = unloadWagon(state, uiState.selectedUnitId, uiState.pendingUnloadIdx, x, y);
       if (res.ok) {
+        if (wagonUnit) unitAudio.playUnitVocal(state, wagonUnit, 'move');
         vfx.spawnBurst(x, y, 'dust');
         addLog(`Unloaded ${UNIT_TYPES[res.unit.type].name} at [${x}, ${y}].`);
       }
@@ -2517,6 +2534,7 @@ function renderTilePopover(myTurn) {
     if (!repairer) return;
     const res = startVillagerRepair(state, repairer.id);
     if (res.ok) {
+      unitAudio.playUnitVocal(state, repairer, 'move');
       vfx.spawnBurst(x, y, 'sparks');
       vfx.addFloatingText(x, y, '🔧 Repairing', '#38bdf8', 0.95);
       addLog(
@@ -2531,6 +2549,7 @@ function renderTilePopover(myTurn) {
       if (!visUnit) return;
       const res = startVillagerBuild(state, visUnit.id, btn.dataset.vbuild);
       if (res.ok) {
+        unitAudio.playUnitVocal(state, visUnit, 'move');
         vfx.spawnBurst(x, y, 'dust');
         addLog(`Villager started constructing ${BUILDING_TYPES[btn.dataset.vbuild].name} (completes next turn).`);
         selectTile(x, y, { activateEntity: false, openPopover: false });
@@ -3516,6 +3535,15 @@ document.getElementById('toggleGridBtn').addEventListener('click', e => {
   renderer.showGrid = !renderer.showGrid;
   syncSwitchUI(e.currentTarget, renderer.showGrid);
 });
+
+const toggleVoicesBtnEl = document.getElementById('toggleVoicesBtn');
+if (toggleVoicesBtnEl) {
+  syncSwitchUI(toggleVoicesBtnEl, unitAudio.enabled);
+  toggleVoicesBtnEl.addEventListener('click', e => {
+    const enabled = unitAudio.toggleEnabled();
+    syncSwitchUI(e.currentTarget, enabled);
+  });
+}
 
 function updateDensityReadoutUI() {
   const slider = document.getElementById('mapDensitySlider');

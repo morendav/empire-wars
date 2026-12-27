@@ -1,0 +1,268 @@
+// Unit Vocal Bark Audio Manager for Empire Wars
+// Uses Web Audio API (with HTML5 Audio fallback) for zero-latency, mobile-safe playback.
+import { FACTIONS, UNIT_TYPES } from './constants.js?v=20261227h';
+
+const STORAGE_KEY = 'empire_wars_sfx_enabled';
+const VARIANTS = [1, 2, 3];
+const ARCHETYPES = ['civilian', 'infantry', 'cavalry', 'siege'];
+const TRIGGERS = ['select', 'move'];
+
+export const ARCHETYPE_BY_UNIT_CLASS = {
+  civilian: 'civilian',
+  soldier: 'infantry',
+  stable: 'cavalry',
+  siege: 'siege'
+};
+
+export function getUnitVocalArchetype(unitType) {
+  if (!unitType) return null;
+  if (unitType === 'wagon') return 'cavalry';
+  const def = UNIT_TYPES[unitType];
+  if (!def) return null;
+  return ARCHETYPE_BY_UNIT_CLASS[def.unitClass] || null;
+}
+
+export function getUnitVocalFilename(factionId, unitType, trigger, variant = 1) {
+  const faction = FACTIONS[factionId];
+  const archetype = getUnitVocalArchetype(unitType);
+  if (!faction || !archetype) return null;
+  if (trigger !== 'select' && trigger !== 'move') return null;
+  const v = VARIANTS.includes(variant) ? variant : 1;
+  return `sfx_${faction.spritePrefix}_${archetype}_${trigger}_${v}.mp3`;
+}
+
+export function pickNextVocalVariant(key, lastPlayedMap, rng = Math.random) {
+  const prev = lastPlayedMap.get(key);
+  const candidates = prev ? VARIANTS.filter(v => v !== prev) : VARIANTS;
+  const chosen = candidates[Math.floor(rng() * candidates.length)] || VARIANTS[0];
+  lastPlayedMap.set(key, chosen);
+  return chosen;
+}
+
+export class UnitAudioManager {
+  constructor({ basePath = './assets/audio/', volume = 0.85 } = {}) {
+    this.basePath = basePath;
+    this.volume = volume;
+    this.enabled = this._loadEnabled();
+    this._ctx = null;
+    this._gainNode = null;
+    this._bufferCache = new Map();
+    this._inFlight = new Map();
+    this._htmlCache = new Map();
+    this._lastVariant = new Map();
+    this._activeSource = null;
+    this._activeHtmlAudio = null;
+    this._playSeq = 0;
+
+    this._installUnlockListeners();
+  }
+
+  _loadEnabled() {
+    try {
+      if (typeof localStorage === 'undefined') return true;
+      const stored = localStorage.getItem(STORAGE_KEY);
+      return stored === null ? true : stored !== 'false';
+    } catch {
+      return true;
+    }
+  }
+
+  _installUnlockListeners() {
+    if (typeof window === 'undefined') return;
+    const unlock = () => {
+      this.unlock();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+    window.addEventListener('click', unlock, { passive: true });
+    window.addEventListener('keydown', unlock, { passive: true });
+  }
+
+  _ensureContext() {
+    if (this._ctx) return this._ctx;
+    if (typeof window === 'undefined') return null;
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    try {
+      this._ctx = new AudioCtx();
+      this._gainNode = this._ctx.createGain();
+      this._gainNode.gain.value = this.volume;
+      this._gainNode.connect(this._ctx.destination);
+      return this._ctx;
+    } catch {
+      return null;
+    }
+  }
+
+  unlock() {
+    const ctx = this._ensureContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  }
+
+  setEnabled(enabled) {
+    this.enabled = Boolean(enabled);
+    if (!this.enabled) {
+      this.stop();
+    } else {
+      this.unlock();
+    }
+    try {
+      if (typeof localStorage !== 'undefined') {
+        localStorage.setItem(STORAGE_KEY, String(this.enabled));
+      }
+    } catch {
+      // Ignore storage errors in private browsing modes
+    }
+    return this.enabled;
+  }
+
+  toggleEnabled() {
+    return this.setEnabled(!this.enabled);
+  }
+
+  stop() {
+    if (this._activeSource) {
+      try {
+        this._activeSource.stop();
+        this._activeSource.disconnect();
+      } catch {
+        // Ignore already-stopped source
+      }
+      this._activeSource = null;
+    }
+    if (this._activeHtmlAudio) {
+      try {
+        this._activeHtmlAudio.pause();
+        this._activeHtmlAudio.currentTime = 0;
+      } catch {
+        // Ignore audio state errors
+      }
+      this._activeHtmlAudio = null;
+    }
+  }
+
+  async _loadBuffer(src) {
+    if (this._bufferCache.has(src)) return this._bufferCache.get(src);
+    if (this._inFlight.has(src)) return this._inFlight.get(src);
+
+    const ctx = this._ensureContext();
+    if (!ctx || typeof fetch === 'undefined') return null;
+
+    const promise = fetch(src)
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return res.arrayBuffer();
+      })
+      .then(arr => ctx.decodeAudioData(arr))
+      .then(buf => {
+        this._bufferCache.set(src, buf);
+        this._inFlight.delete(src);
+        return buf;
+      })
+      .catch(() => {
+        this._inFlight.delete(src);
+        return null;
+      });
+
+    this._inFlight.set(src, promise);
+    return promise;
+  }
+
+  preloadFaction(factionId) {
+    if (!this.enabled || typeof fetch === 'undefined') return;
+    const faction = FACTIONS[factionId];
+    if (!faction) return;
+    for (const arch of ARCHETYPES) {
+      for (const trig of TRIGGERS) {
+        for (const v of VARIANTS) {
+          const src = `${this.basePath}sfx_${faction.spritePrefix}_${arch}_${trig}_${v}.mp3`;
+          this._loadBuffer(src);
+        }
+      }
+    }
+  }
+
+  _playHtmlFallback(src) {
+    if (typeof Audio === 'undefined') return;
+    let clip = this._htmlCache.get(src);
+    if (!clip) {
+      clip = new Audio(src);
+      clip.preload = 'auto';
+      this._htmlCache.set(src, clip);
+    }
+    this.stop();
+    clip.volume = this.volume;
+    try {
+      clip.currentTime = 0;
+    } catch {
+      // Ignore if metadata not loaded yet
+    }
+    this._activeHtmlAudio = clip;
+    const p = clip.play();
+    if (p && typeof p.catch === 'function') {
+      p.catch(() => {});
+    }
+  }
+
+  playUnitVocal(state, unit, trigger) {
+    if (!this.enabled || !state || !unit) return null;
+    if (typeof window === 'undefined') return null;
+
+    const factionId = state.players?.[unit.team]?.faction;
+    const archetype = getUnitVocalArchetype(unit.type);
+    if (!factionId || !archetype) return null;
+
+    const key = `${factionId}:${archetype}:${trigger}`;
+    const variant = pickNextVocalVariant(key, this._lastVariant);
+    const filename = getUnitVocalFilename(factionId, unit.type, trigger, variant);
+    if (!filename) return null;
+
+    const src = `${this.basePath}${filename}`;
+    const seq = ++this._playSeq;
+    const ctx = this._ensureContext();
+
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const cached = this._bufferCache.get(src);
+      if (cached) {
+        this._playDecodedBuffer(ctx, cached);
+      } else {
+        this._loadBuffer(src).then(buf => {
+          if (!this.enabled || seq !== this._playSeq) return;
+          if (buf) {
+            this._playDecodedBuffer(ctx, buf);
+          } else {
+            this._playHtmlFallback(src);
+          }
+        });
+      }
+    } else {
+      this._playHtmlFallback(src);
+    }
+    return filename;
+  }
+
+  _playDecodedBuffer(ctx, buffer) {
+    this.stop();
+    try {
+      const source = ctx.createBufferSource();
+      source.buffer = buffer;
+      source.connect(this._gainNode || ctx.destination);
+      source.onended = () => {
+        if (this._activeSource === source) {
+          this._activeSource = null;
+        }
+      };
+      this._activeSource = source;
+      source.start(0);
+    } catch {
+      // Ignore playback errors
+    }
+  }
+}
+
+export const unitAudio = new UnitAudioManager();
