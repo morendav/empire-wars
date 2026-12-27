@@ -29,14 +29,14 @@ def make_seamless_land(im_rgb: Image.Image, target_size: int = SIZE) -> Image.Im
     im = im_rgb.convert("RGB").resize((target_size, target_size), Image.Resampling.LANCZOS)
     px = im.load()
     bg_r, bg_g, bg_b = 148, 204, 62
-    margin = max(10, int(target_size * 16 / 256))
+    margin = max(6, int(target_size * 8 / 256))
     for y in range(target_size):
         dy = min(y, target_size - 1 - y)
         for x in range(target_size):
             dx = min(x, target_size - 1 - x)
             d = min(dx, dy)
             if d < margin:
-                t = (1.0 - d / margin) * 0.65
+                t = (1.0 - d / margin) * 0.38
                 r, g, b = px[x, y]
                 px[x, y] = (
                     int(r * (1 - t) + bg_r * t),
@@ -349,7 +349,7 @@ def main():
                     im = im.convert("RGB").resize((SIZE, SIZE), Image.Resampling.LANCZOS)
                 else:
                     im = make_seamless_land(im, SIZE)
-                im.save(os.path.join(OUT_DIR, name), quality=82, optimize=True)
+                im.save(os.path.join(OUT_DIR, name), quality=92, subsampling=0, optimize=True)
             else:
                 save_optimized_png(im, os.path.join(OUT_DIR, name))
 

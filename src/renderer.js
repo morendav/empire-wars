@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227d';
+} from './constants.js?v=20261227e';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227d';
+} from './engine.js?v=20261227e';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -153,7 +153,7 @@ export class BattlefieldRenderer {
             }
           };
           const bust = attempt > 0 ? `&retry=${attempt}` : '';
-          img.src = `${basePath}/${file}?v=20261227c${bust}`;
+          img.src = `${basePath}/${file}?v=20261227e${bust}`;
         };
         tryLoad();
       });
@@ -584,7 +584,7 @@ export class BattlefieldRenderer {
         const tDef = TERRAIN_TYPES[tId];
         let img = this.images[`terrain_${tId}`];
         if (tDef && Array.isArray(tDef.sprites) && tDef.sprites.length > 1) {
-          const vIdx = getTerrainVariantIndex(mapSeed, x, y, tDef.sprites.length);
+          const vIdx = getTerrainVariantIndex(mapSeed, x, y, tDef.sprites.length, state.tileVariants);
           img = this.images[`terrain_${tId}_${vIdx}`] || img;
         }
         if (img && img.complete && img.naturalWidth > 0) {

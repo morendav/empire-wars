@@ -1,5 +1,5 @@
 // Symmetric balanced procedural map generator supporting Small/Medium/Large sizes & Low/Medium/High density caps
-import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS } from './constants.js?v=20261227d';
+import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS } from './constants.js?v=20261227e';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
@@ -13,9 +13,113 @@ function mulberry32(seed) {
 }
 
 /**
- * Generates a rotationally symmetric N x N map (N = 16, 24, or 32) with a strict
+ * Simple shuffled-bag picker over [0 .. variantCount - 1] with neighbor anti-clumping:
+ * deals every variant evenly before refilling, preferring a variant not used by adjacent neighbors.
+ */
+function createDiverseBag(variantCount, rng) {
+  let bag = [];
+  const refill = () => {
+    bag = Array.from({ length: variantCount }, (_, i) => i);
+    for (let i = bag.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [bag[i], bag[j]] = [bag[j], bag[i]];
+    }
+  };
+
+  return (avoidSet = null) => {
+    if (bag.length === 0) refill();
+    if (avoidSet && avoidSet.size > 0) {
+      for (let i = bag.length - 1; i >= 0; i--) {
+        if (!avoidSet.has(bag[i])) {
+          return bag.splice(i, 1)[0];
+        }
+      }
+      // If remaining card(s) in bag all match adjacent neighbors, pick a non-neighbor variant directly
+      const choices = [];
+      for (let v = 0; v < variantCount; v++) {
+        if (!avoidSet.has(v)) choices.push(v);
+      }
+      if (choices.length > 0) {
+        return choices[Math.floor(rng() * choices.length)];
+      }
+    }
+    return bag.pop();
+  };
+}
+
+/**
+ * Assigns randomized, evenly distributed visual variants (0..2) for Prairie, Forest, and Water squares:
+ * - Prairie avoids repeating orthogonal left/top Plains variants so adjacent Plains always vary.
+ * - Forest and Water deal from shuffled 3-bags ordered outward from Player 1's base so all 3 icons
+ *   appear immediately in the starting neighborhood as well as across the full map.
+ */
+export function generateTileVariants(grid, seedOrRng = 1) {
+  const N = grid.length;
+  const rng = typeof seedOrRng === 'function' ? seedOrRng : mulberry32((Number(seedOrRng) || 1) ^ 0x5bf03635);
+  const variants = Array.from({ length: N }, () => Array(N).fill(-1));
+
+  const pickPrairie = createDiverseBag(3, rng);
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      if (grid[y][x] !== 'prairie') continue;
+      const avoid = new Set();
+      if (x > 0 && grid[y][x - 1] === 'prairie' && variants[y][x - 1] >= 0) {
+        avoid.add(variants[y][x - 1]);
+      }
+      if (y > 0 && grid[y - 1][x] === 'prairie' && variants[y - 1][x] >= 0) {
+        avoid.add(variants[y - 1][x]);
+      }
+      variants[y][x] = pickPrairie(avoid);
+    }
+  }
+
+  const p1BaseX = 2;
+  const p1BaseY = Math.max(0, N - 3);
+  for (const terrainType of ['forest', 'water']) {
+    const coords = [];
+    for (let y = 0; y < N; y++) {
+      for (let x = 0; x < N; x++) {
+        if (grid[y][x] === terrainType) coords.push([x, y]);
+      }
+    }
+    // Order outward from Player 1's HQ so the very first 3 forests and first 3 waters near base show all 3 icons
+    coords.sort(
+      (a, b) =>
+        Math.abs(a[0] - p1BaseX) +
+        Math.abs(a[1] - p1BaseY) -
+        (Math.abs(b[0] - p1BaseX) + Math.abs(b[1] - p1BaseY))
+    );
+
+    const pickFeature = createDiverseBag(3, rng);
+    for (const [fx, fy] of coords) {
+      const avoid = new Set();
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          if (dx === 0 && dy === 0) continue;
+          const nx = fx + dx;
+          const ny = fy + dy;
+          if (nx >= 0 && nx < N && ny >= 0 && ny < N && grid[ny][nx] === terrainType && variants[ny][nx] >= 0) {
+            avoid.add(variants[ny][nx]);
+          }
+        }
+      }
+      variants[fy][fx] = pickFeature(avoid);
+    }
+  }
+
+  for (let y = 0; y < N; y++) {
+    for (let x = 0; x < N; x++) {
+      if (variants[y][x] < 0) variants[y][x] = 0;
+    }
+  }
+  return variants;
+}
+
+/**
+ * Generates a rotationally symmetric N x N map (N = 16, 20, or 24) with a strict
  * non-prairie terrain cap scaled by map area (N * N) and density ('low' | 'medium' | 'high').
  * - Food fixtures randomly draw across Orchard & Grain, Flock of Deer, and Flock of Bunnies.
+ * - Prairie, Forest, and Water tiles draw from shuffled 3-variant bags with neighbor anti-clumping.
  * - Mountain fixtures maintain a 2 Gold Ore ('mountain') : 1 Traversable ('mountain_plain') ratio.
  */
 export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density = 'medium') {
@@ -174,7 +278,6 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
   }
 
   // 5. Enforce 2 Gold Ore ('mountain') : 1 Traversable ('mountain_plain') ratio across total mountains!
-  // Total mountain pairs = 1 (starter Gold Ore at [0, hy]) + extraMountainPairs.length.
   const validExtras = extraMountainPairs.filter(([mx, my]) => grid[my][mx] === 'mountain');
   const totalMountainPairs = 1 + validExtras.length;
   const targetPlainPairs = Math.min(validExtras.length, Math.round(totalMountainPairs / 3));
@@ -188,12 +291,16 @@ export function generateBalancedMap(seed = Date.now(), size = GRID_SIZE, density
     setSym(mx, my, 'mountain_plain');
   }
 
+  // 6. Deal diverse visual tile variants (0..2) for Prairie, Forest, and Water
+  const tileVariants = generateTileVariants(grid, rng);
+
   return {
     size: N,
     density: densityCfg.id,
     maxNonPrairieTiles,
     nonPrairieTiles: curNonPrairie,
     grid,
+    tileVariants,
     p1Hq,
     p2Hq,
     p1Villagers: [{ x: p1Hq.x, y: p1Hq.y - 1 }, { x: p1Hq.x + 1, y: p1Hq.y }],

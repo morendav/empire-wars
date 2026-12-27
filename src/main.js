@@ -15,7 +15,7 @@ import {
   SAVE_SLOT_COUNT,
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename
-} from './constants.js?v=20261227d';
+} from './constants.js?v=20261227e';
 import {
   createGameState,
   restartGameState,
@@ -64,12 +64,12 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227d';
-import { runAiTurn } from './ai.js?v=20261227d';
-import { VfxManager } from './vfx.js?v=20261227d';
-import { BattlefieldRenderer } from './renderer.js?v=20261227d';
+} from './engine.js?v=20261227e';
+import { runAiTurn } from './ai.js?v=20261227e';
+import { VfxManager } from './vfx.js?v=20261227e';
+import { BattlefieldRenderer } from './renderer.js?v=20261227e';
 
-const BUILD_ASSET_VERSION = '20261227d';
+const BUILD_ASSET_VERSION = '20261227e';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -1470,7 +1470,7 @@ function renderTopTerrainBar() {
 
   const stripEl = document.getElementById('terrainSummary');
   if (stripEl) {
-    const tSprite = getTerrainSpriteFilename(tDef.id, state.matchConfig?.seed || 1, x, y);
+    const tSprite = getTerrainSpriteFilename(tDef.id, state.matchConfig?.seed || 1, x, y, state.tileVariants);
     stripEl.innerHTML = `
       <img class="top-terrain-thumb" src="./assets/sprites/${tSprite}?v=${BUILD_ASSET_VERSION}" alt="${escapeHtml(tDef.name)}" />
       <span class="top-terrain-name">${escapeHtml(tDef.name)}</span>

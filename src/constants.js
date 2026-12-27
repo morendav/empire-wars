@@ -221,11 +221,15 @@ export const TERRAIN_TYPES = {
 export const FOOD_TERRAIN_IDS = ['food', 'food_deer', 'food_bunnies'];
 
 /**
- * Uniformly selects a seeded random visual variant index [0 .. variantCount - 1] for square (x, y)
- * so Plains, Forest, and Water tiles mix across all 3 textures while staying stable across frames & saves.
+ * Returns the visual variant index [0 .. variantCount - 1] assigned during map generation
+ * (`tileVariants[y][x]`), falling back to a deterministic coordinate hash for legacy snapshots.
  */
-export function getTerrainVariantIndex(seed, x, y, variantCount) {
+export function getTerrainVariantIndex(seed, x, y, variantCount, tileVariants = null) {
   if (!variantCount || variantCount <= 1) return 0;
+  const assigned = tileVariants && tileVariants[y] && tileVariants[y][x];
+  if (typeof assigned === 'number' && assigned >= 0) {
+    return assigned % variantCount;
+  }
   let h = ((Number(seed) || 1) ^ Math.imul(x + 11, 0x9e3779b1) ^ Math.imul(y + 37, 0x85ebca6b)) >>> 0;
   h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
   h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
@@ -233,11 +237,11 @@ export function getTerrainVariantIndex(seed, x, y, variantCount) {
   return h % variantCount;
 }
 
-export function getTerrainSpriteFilename(terrainId, seed = 1, x = 0, y = 0) {
+export function getTerrainSpriteFilename(terrainId, seed = 1, x = 0, y = 0, tileVariants = null) {
   const tDef = TERRAIN_TYPES[terrainId] || TERRAIN_TYPES.prairie;
   const list = tDef.sprites;
   if (!Array.isArray(list) || list.length <= 1) return tDef.sprite;
-  return list[getTerrainVariantIndex(seed, x, y, list.length)];
+  return list[getTerrainVariantIndex(seed, x, y, list.length, tileVariants)];
 }
 
 export const UNIT_TYPES = {

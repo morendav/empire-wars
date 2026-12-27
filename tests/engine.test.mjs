@@ -1010,25 +1010,60 @@ test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish/Veteran/Emperor) & Plays
   }
 });
 
-test('Terrain Diversity: Prairie, Forest, and Water randomly mix all 3 visual variants across generated maps', async () => {
+test('Terrain Diversity: Shuffled-bag map gen guarantees all 3 Prairie, Forest & Water variants locally with anti-clumping', async () => {
   const { TERRAIN_TYPES, getTerrainSpriteFilename } = await import('../src/constants.js');
   assert.equal(TERRAIN_TYPES.prairie.sprites.length, 3);
   assert.equal(TERRAIN_TYPES.forest.sprites.length, 3);
   assert.equal(TERRAIN_TYPES.water.sprites.length, 3);
 
-  const s = createGameState({ mapSize: 'large', mapDensity: 'high', seed: 20261227 });
-  const seen = { prairie: new Set(), forest: new Set(), water: new Set() };
-  for (let y = 0; y < s.size; y++) {
-    for (let x = 0; x < s.size; x++) {
-      const tId = s.grid[y][x];
-      if (seen[tId]) {
-        seen[tId].add(getTerrainSpriteFilename(tId, s.matchConfig.seed, x, y));
+  for (const seed of [42, 999, 20261227, 1798351007919, 1798351031676]) {
+    const s = createGameState({ mapSize: 'medium', mapDensity: 'medium', seed });
+    const seenAll = { prairie: new Set(), forest: new Set(), water: new Set() };
+    const p1Hq = { x: 2, y: s.size - 3 };
+    const nearestForests = [];
+    const nearestWaters = [];
+
+    for (let y = 0; y < s.size; y++) {
+      for (let x = 0; x < s.size; x++) {
+        const tId = s.grid[y][x];
+        const sp = getTerrainSpriteFilename(tId, s.matchConfig.seed, x, y, s.tileVariants);
+        if (seenAll[tId]) seenAll[tId].add(sp);
+
+        // Zero orthogonally adjacent Prairie tiles ever repeat the exact same Plains sprite!
+        if (tId === 'prairie') {
+          if (x > 0 && s.grid[y][x - 1] === 'prairie') {
+            const leftSp = getTerrainSpriteFilename('prairie', s.matchConfig.seed, x - 1, y, s.tileVariants);
+            assert.notEqual(sp, leftSp, `Adjacent Prairie at [${x},${y}] & [${x - 1},${y}] should vary`);
+          }
+          if (y > 0 && s.grid[y - 1][x] === 'prairie') {
+            const topSp = getTerrainSpriteFilename('prairie', s.matchConfig.seed, x, y - 1, s.tileVariants);
+            assert.notEqual(sp, topSp, `Adjacent Prairie at [${x},${y}] & [${x},${y - 1}] should vary`);
+          }
+        } else if (tId === 'forest') {
+          nearestForests.push({ d: Math.abs(x - p1Hq.x) + Math.abs(y - p1Hq.y), sp });
+        } else if (tId === 'water') {
+          nearestWaters.push({ d: Math.abs(x - p1Hq.x) + Math.abs(y - p1Hq.y), sp });
+        }
       }
     }
+
+    assert.equal(seenAll.prairie.size, 3, `Seed ${seed}: All 3 Prairie variants must appear`);
+    assert.equal(seenAll.forest.size, 3, `Seed ${seed}: All 3 Forest variants must appear`);
+    assert.equal(seenAll.water.size, 3, `Seed ${seed}: All 3 Water variants must appear`);
+
+    nearestForests.sort((a, b) => a.d - b.d);
+    nearestWaters.sort((a, b) => a.d - b.d);
+    assert.equal(
+      new Set(nearestForests.slice(0, 3).map(item => item.sp)).size,
+      3,
+      `Seed ${seed}: Nearest 3 Forests around Player HQ should showcase all 3 Forest icons`
+    );
+    assert.equal(
+      new Set(nearestWaters.slice(0, 3).map(item => item.sp)).size,
+      3,
+      `Seed ${seed}: Nearest 3 Waters around Player HQ should showcase all 3 Water icons`
+    );
   }
-  assert.equal(seen.prairie.size, 3, 'All 3 Prairie tile variants should appear');
-  assert.equal(seen.forest.size, 3, 'All 3 Forest tile variants should appear');
-  assert.equal(seen.water.size, 3, 'All 3 Water tile variants should appear');
 });
 
 test('Same-Type Unit Combining (Join): 3+2 -> 5 HP, Option A overflow refund, -1 pop relief & Villager/Wagon guardrails', async () => {

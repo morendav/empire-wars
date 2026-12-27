@@ -12,8 +12,8 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   COMBAT_MATCHUPS
-} from './constants.js?v=20261227d';
-import { generateBalancedMap } from './map.js?v=20261227d';
+} from './constants.js?v=20261227e';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227e';
 
 function createEmptyTeamStats() {
   return {
@@ -110,6 +110,9 @@ export function createGameState({
   const resolvedDiff = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
   const resolvedStyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
   const mapData = customMap || generateBalancedMap(seed, resolvedSize, mapDensity);
+  const initialVariants = Array.isArray(mapData.tileVariants)
+    ? mapData.tileVariants.map(row => [...row])
+    : generateTileVariants(mapData.grid, seed);
   let nextId = 1;
 
   const state = {
@@ -126,9 +129,11 @@ export function createGameState({
       aiDifficulty: resolvedDiff,
       aiPlaystyle: resolvedStyle,
       seed,
-      initialGrid: mapData.grid.map(row => [...row])
+      initialGrid: mapData.grid.map(row => [...row]),
+      initialTileVariants: initialVariants.map(row => [...row])
     },
     grid: mapData.grid.map(row => [...row]),
+    tileVariants: initialVariants.map(row => [...row]),
     day: 1,
     activeTeam: 1, // 1 = Human Player, 2 = AI Opponent
     fogOfWar,
@@ -219,6 +224,10 @@ export function restartGameState(state) {
     if (Array.isArray(cfg.initialGrid) && cfg.initialGrid.length === next.size) {
       next.grid = cfg.initialGrid.map(row => [...row]);
       next.matchConfig.initialGrid = cfg.initialGrid.map(row => [...row]);
+    }
+    if (Array.isArray(cfg.initialTileVariants) && cfg.initialTileVariants.length === next.size) {
+      next.tileVariants = cfg.initialTileVariants.map(row => [...row]);
+      next.matchConfig.initialTileVariants = cfg.initialTileVariants.map(row => [...row]);
     }
     return next;
   }
@@ -1966,10 +1975,16 @@ export function serializeGameState(state) {
           ...state.matchConfig,
           initialGrid: Array.isArray(state.matchConfig.initialGrid)
             ? state.matchConfig.initialGrid.map(row => [...row])
+            : undefined,
+          initialTileVariants: Array.isArray(state.matchConfig.initialTileVariants)
+            ? state.matchConfig.initialTileVariants.map(row => [...row])
             : undefined
         }
       : null,
     grid: state.grid.map(row => [...row]),
+    tileVariants: Array.isArray(state.tileVariants)
+      ? state.tileVariants.map(row => [...row])
+      : undefined,
     day: state.day,
     activeTeam: state.activeTeam,
     fogOfWar: Boolean(state.fogOfWar),
@@ -2035,6 +2050,11 @@ export function deserializeGameState(snapshot) {
   const resolvedDiff = AI_DIFFICULTIES[snapshot.aiDifficulty] ? snapshot.aiDifficulty : 'veteran';
   const resolvedStyle = AI_PLAYSTYLES[snapshot.aiPlaystyle] ? snapshot.aiPlaystyle : 'balanced';
   const rawStats = snapshot.stats || createInitialStats();
+  const fallbackSeed = (snapshot.matchConfig && snapshot.matchConfig.seed) || 1;
+  const hydratedVariants =
+    Array.isArray(snapshot.tileVariants) && snapshot.tileVariants.length === snapshot.size
+      ? snapshot.tileVariants.map(row => [...row])
+      : generateTileVariants(snapshot.grid, fallbackSeed);
 
   const hydrated = {
     size: snapshot.size,
@@ -2048,10 +2068,14 @@ export function deserializeGameState(snapshot) {
           aiPlaystyle: snapshot.matchConfig.aiPlaystyle || resolvedStyle,
           initialGrid: Array.isArray(snapshot.matchConfig.initialGrid)
             ? snapshot.matchConfig.initialGrid.map(row => [...row])
-            : undefined
+            : undefined,
+          initialTileVariants: Array.isArray(snapshot.matchConfig.initialTileVariants)
+            ? snapshot.matchConfig.initialTileVariants.map(row => [...row])
+            : hydratedVariants.map(row => [...row])
         }
       : null,
     grid: snapshot.grid.map(row => [...row]),
+    tileVariants: hydratedVariants,
     day: Math.max(1, Number(snapshot.day) || 1),
     activeTeam: snapshot.activeTeam === 2 ? 2 : 1,
     fogOfWar: Boolean(snapshot.fogOfWar),
