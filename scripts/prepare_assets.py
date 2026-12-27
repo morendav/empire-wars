@@ -345,7 +345,7 @@ def main():
                 continue
             im = Image.open(path)
             if name.endswith(".jpg"):
-                if name == "terrain_water.jpg":
+                if name.startswith("terrain_water"):
                     im = im.convert("RGB").resize((SIZE, SIZE), Image.Resampling.LANCZOS)
                 else:
                     im = make_seamless_land(im, SIZE)

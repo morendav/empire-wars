@@ -5,7 +5,7 @@ import {
   BUILDING_TYPES,
   AI_DIFFICULTIES,
   AI_PLAYSTYLES
-} from './constants.js?v=20261227b';
+} from './constants.js?v=20261227c';
 import {
   getUnitAt,
   getBuildingAt,
@@ -30,7 +30,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261227b';
+} from './engine.js?v=20261227c';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;

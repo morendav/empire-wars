@@ -133,6 +133,7 @@ export const TERRAIN_TYPES = {
     id: 'prairie',
     name: 'Prairie',
     sprite: 'terrain_prairie.jpg',
+    sprites: ['terrain_prairie.jpg', 'terrain_prairie_2.jpg', 'terrain_prairie_3.jpg'],
     stars: 1,
     moveCost: { civilian: 1, soldier: 1, stable: 1, siege: 1 },
     resource: null,
@@ -169,6 +170,7 @@ export const TERRAIN_TYPES = {
     id: 'forest',
     name: 'Forest',
     sprite: 'terrain_forest.jpg',
+    sprites: ['terrain_forest.jpg', 'terrain_forest_2.jpg', 'terrain_forest_3.jpg'],
     stars: 2,
     moveCost: { civilian: 1, soldier: 1, stable: 2, siege: Infinity },
     resource: 'wood',
@@ -179,6 +181,7 @@ export const TERRAIN_TYPES = {
     id: 'water',
     name: 'River / Lake',
     sprite: 'terrain_water.jpg',
+    sprites: ['terrain_water.jpg', 'terrain_water_2.jpg', 'terrain_water_3.jpg'],
     stars: 0,
     moveCost: { civilian: 2, soldier: 2, stable: 2, siege: Infinity },
     resource: null,
@@ -216,6 +219,26 @@ export const TERRAIN_TYPES = {
 };
 
 export const FOOD_TERRAIN_IDS = ['food', 'food_deer', 'food_bunnies'];
+
+/**
+ * Uniformly selects a seeded random visual variant index [0 .. variantCount - 1] for square (x, y)
+ * so Plains, Forest, and Water tiles mix across all 3 textures while staying stable across frames & saves.
+ */
+export function getTerrainVariantIndex(seed, x, y, variantCount) {
+  if (!variantCount || variantCount <= 1) return 0;
+  let h = ((Number(seed) || 1) ^ Math.imul(x + 11, 0x9e3779b1) ^ Math.imul(y + 37, 0x85ebca6b)) >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return h % variantCount;
+}
+
+export function getTerrainSpriteFilename(terrainId, seed = 1, x = 0, y = 0) {
+  const tDef = TERRAIN_TYPES[terrainId] || TERRAIN_TYPES.prairie;
+  const list = tDef.sprites;
+  if (!Array.isArray(list) || list.length <= 1) return tDef.sprite;
+  return list[getTerrainVariantIndex(seed, x, y, list.length)];
+}
 
 export const UNIT_TYPES = {
   villager: {

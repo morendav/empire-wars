@@ -1010,6 +1010,27 @@ test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish/Veteran/Emperor) & Plays
   }
 });
 
+test('Terrain Diversity: Prairie, Forest, and Water randomly mix all 3 visual variants across generated maps', async () => {
+  const { TERRAIN_TYPES, getTerrainSpriteFilename } = await import('../src/constants.js');
+  assert.equal(TERRAIN_TYPES.prairie.sprites.length, 3);
+  assert.equal(TERRAIN_TYPES.forest.sprites.length, 3);
+  assert.equal(TERRAIN_TYPES.water.sprites.length, 3);
+
+  const s = createGameState({ mapSize: 'large', mapDensity: 'high', seed: 20261227 });
+  const seen = { prairie: new Set(), forest: new Set(), water: new Set() };
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      const tId = s.grid[y][x];
+      if (seen[tId]) {
+        seen[tId].add(getTerrainSpriteFilename(tId, s.matchConfig.seed, x, y));
+      }
+    }
+  }
+  assert.equal(seen.prairie.size, 3, 'All 3 Prairie tile variants should appear');
+  assert.equal(seen.forest.size, 3, 'All 3 Forest tile variants should appear');
+  assert.equal(seen.water.size, 3, 'All 3 Water tile variants should appear');
+});
+
 
 
 

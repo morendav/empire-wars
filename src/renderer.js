@@ -1,12 +1,19 @@
 // High-DPI Viewport Camera Renderer with Pinch-Zoom, Pan, Desaturated Exhausted Cache & Animated Gates
-import { FACTIONS, TERRAIN_TYPES, UNIT_TYPES, BUILDING_TYPES, WALL_SHAPES } from './constants.js?v=20261227b';
+import {
+  FACTIONS,
+  TERRAIN_TYPES,
+  UNIT_TYPES,
+  BUILDING_TYPES,
+  WALL_SHAPES,
+  getTerrainVariantIndex
+} from './constants.js?v=20261227c';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227b';
+} from './engine.js?v=20261227c';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -68,6 +75,11 @@ export class BattlefieldRenderer {
     const manifest = {};
     for (const t of Object.values(TERRAIN_TYPES)) {
       manifest[`terrain_${t.id}`] = t.sprite;
+      if (Array.isArray(t.sprites)) {
+        t.sprites.forEach((spFile, idx) => {
+          manifest[`terrain_${t.id}_${idx}`] = spFile;
+        });
+      }
     }
 
     manifest.under_construction = 'building_under_construction.png';
@@ -141,7 +153,7 @@ export class BattlefieldRenderer {
             }
           };
           const bust = attempt > 0 ? `&retry=${attempt}` : '';
-          img.src = `${basePath}/${file}?v=20261227b${bust}`;
+          img.src = `${basePath}/${file}?v=20261227c${bust}`;
         };
         tryLoad();
       });
@@ -563,12 +575,18 @@ export class BattlefieldRenderer {
 
     const { visibleTiles, visibleUnits } = computeVisibility(state, 1);
 
-    // LAYER 1: Tiled Terrain Squares (frustum-culled for 60fps on 32x32 Large maps!)
+    // LAYER 1: Tiled Terrain Squares (frustum-culled with 3-variant Prairie, Forest & Water diversity)
+    const mapSeed = state.matchConfig?.seed || 1;
     for (let y = minTileY; y <= maxTileY; y++) {
       for (let x = minTileX; x <= maxTileX; x++) {
         const bx = x * T, by = y * T;
         const tId = state.grid[y][x];
-        const img = this.images[`terrain_${tId}`];
+        const tDef = TERRAIN_TYPES[tId];
+        let img = this.images[`terrain_${tId}`];
+        if (tDef && Array.isArray(tDef.sprites) && tDef.sprites.length > 1) {
+          const vIdx = getTerrainVariantIndex(mapSeed, x, y, tDef.sprites.length);
+          img = this.images[`terrain_${tId}_${vIdx}`] || img;
+        }
         if (img && img.complete && img.naturalWidth > 0) {
           ctx.drawImage(img, bx, by, T, T);
         } else {
