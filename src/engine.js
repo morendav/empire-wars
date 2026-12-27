@@ -12,8 +12,8 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   COMBAT_MATCHUPS
-} from './constants.js';
-import { generateBalancedMap } from './map.js';
+} from './constants.js?v=20261227b';
+import { generateBalancedMap } from './map.js?v=20261227b';
 
 function createEmptyTeamStats() {
   return {

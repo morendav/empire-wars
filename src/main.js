@@ -14,7 +14,7 @@ import {
   WALL_SHAPES,
   SAVE_SLOT_COUNT,
   COMBAT_MATCHUPS
-} from './constants.js';
+} from './constants.js?v=20261227b';
 import {
   createGameState,
   restartGameState,
@@ -61,10 +61,49 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js';
-import { runAiTurn } from './ai.js';
-import { VfxManager } from './vfx.js';
-import { BattlefieldRenderer } from './renderer.js';
+} from './engine.js?v=20261227b';
+import { runAiTurn } from './ai.js?v=20261227b';
+import { VfxManager } from './vfx.js?v=20261227b';
+import { BattlefieldRenderer } from './renderer.js?v=20261227b';
+
+const BUILD_ASSET_VERSION = '20261227b';
+
+/**
+ * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
+ * so the 4-button equal-width bottom bar (`Next Civilian` + `Next Military`) and fresh CSS always appear immediately.
+ */
+(function ensureLatestHudDom() {
+  const cssLink = document.querySelector('link[rel="stylesheet"][href*="styles.css"]');
+  if (cssLink && !cssLink.getAttribute('href').includes(BUILD_ASSET_VERSION)) {
+    cssLink.setAttribute('href', `./styles.css?v=${BUILD_ASSET_VERSION}`);
+  }
+
+  const bottomActions = document.querySelector('.bottom-actions');
+  if (bottomActions) {
+    bottomActions.style.display = 'grid';
+    bottomActions.style.gridTemplateColumns = 'repeat(4, minmax(0, 1fr))';
+
+    const legacyNextBtn = document.getElementById('nextUnitBtn');
+    if (legacyNextBtn && !document.getElementById('nextCivBtn')) {
+      const civBtn = document.createElement('button');
+      civBtn.id = 'nextCivBtn';
+      civBtn.type = 'button';
+      civBtn.className = 'btn btn-slate bottom-btn';
+      civBtn.title = 'Select and center on the next idle civilian unit';
+      civBtn.textContent = 'Next Civilian (2)';
+
+      const milBtn = document.createElement('button');
+      milBtn.id = 'nextMilBtn';
+      milBtn.type = 'button';
+      milBtn.className = 'btn btn-slate bottom-btn';
+      milBtn.disabled = true;
+      milBtn.title = 'Select and center on the next idle military unit';
+      milBtn.textContent = 'Next Military (0)';
+
+      legacyNextBtn.replaceWith(civBtn, milBtn);
+    }
+  }
+})();
 
 const canvasStage = document.getElementById('canvasStage');
 const canvas = document.getElementById('battleCanvas');
@@ -1623,7 +1662,7 @@ function renderTilePopover(myTurn) {
       const isForest = state.grid[y][x] === 'forest';
       popoverHeaderEl.innerHTML = `
         <div class="popover-entity-row">
-          <img class="entity-thumb" src="./assets/sprites/building_wall_straight.png" alt="Stone Wall" />
+          <img class="entity-thumb" src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Stone Wall" />
           <div>
             <div class="popover-entity-title">Stone Wall · 10 HP</div>
             <div class="popover-entity-sub">
@@ -1636,7 +1675,7 @@ function renderTilePopover(myTurn) {
         <div class="action-list">
           <button id="quickWallBtn" type="button" class="action-item-btn" ${!ok ? 'disabled' : ''}>
             <span class="action-item-left">
-              <img src="./assets/sprites/building_wall_straight.png" alt="Stone Wall" />
+              <img src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Stone Wall" />
               <span>
                 <strong style="display:block;font-size:0.8rem;">Build Stone Wall</strong>
                 <span style="font-size:0.7rem;color:var(--text-muted);">Instant · No Villager required</span>
@@ -1849,11 +1888,11 @@ function renderTilePopover(myTurn) {
     const houseVar = bldg.variant === 2 ? 2 : 1;
     const bSprite =
       bldg.type === 'wall'
-        ? 'building_wall_straight.png'
+        ? `building_wall_straight.png?v=${BUILD_ASSET_VERSION}`
         : bldg.type === 'gate'
         ? isOccupiedGate
-          ? 'building_wall_gate_open.png'
-          : 'building_wall_gate_closed.png'
+          ? `building_wall_gate_open.png?v=${BUILD_ASSET_VERSION}`
+          : `building_wall_gate_closed.png?v=${BUILD_ASSET_VERSION}`
         : bldg.underConstruction
         ? 'building_under_construction.png'
         : bldg.type === 'house'

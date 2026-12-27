@@ -1,12 +1,12 @@
 // High-DPI Viewport Camera Renderer with Pinch-Zoom, Pan, Desaturated Exhausted Cache & Animated Gates
-import { FACTIONS, TERRAIN_TYPES, UNIT_TYPES, BUILDING_TYPES, WALL_SHAPES } from './constants.js';
+import { FACTIONS, TERRAIN_TYPES, UNIT_TYPES, BUILDING_TYPES, WALL_SHAPES } from './constants.js?v=20261227b';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js';
+} from './engine.js?v=20261227b';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -140,8 +140,8 @@ export class BattlefieldRenderer {
               resolve(false);
             }
           };
-          const bust = attempt > 0 ? `?retry=${attempt}` : '';
-          img.src = `${basePath}/${file}${bust}`;
+          const bust = attempt > 0 ? `&retry=${attempt}` : '';
+          img.src = `${basePath}/${file}?v=20261227b${bust}`;
         };
         tryLoad();
       });

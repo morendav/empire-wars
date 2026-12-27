@@ -1,5 +1,5 @@
 // Symmetric balanced procedural map generator supporting Small/Medium/Large sizes & Low/Medium/High density caps
-import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS } from './constants.js';
+import { GRID_SIZE, MAP_DENSITIES, FOOD_TERRAIN_IDS } from './constants.js?v=20261227b';
 
 function mulberry32(seed) {
   let a = seed >>> 0;
