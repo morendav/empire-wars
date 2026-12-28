@@ -11,6 +11,12 @@ export class VfxManager {
     this.screenShake = 0;
     this.playbackPositions = new Map();
     this.playbackHiddenUnitIds = new Set();
+    this.playbackPendingGhosts = new Map();
+    this.playbackHpOverrides = new Map();
+  }
+
+  _entityKey(id, isBuilding = false) {
+    return `${isBuilding ? 'b' : 'u'}:${id}`;
   }
 
   setPlaybackPosition(unitId, x, y) {
@@ -29,9 +35,56 @@ export class VfxManager {
     return this.playbackHiddenUnitIds.has(unitId);
   }
 
+  addPlaybackGhost(entity, isBuilding = false) {
+    if (!entity) return;
+    const key = this._entityKey(entity.id, isBuilding);
+    this.playbackPendingGhosts.set(key, {
+      ...entity,
+      isBuilding: Boolean(isBuilding)
+    });
+  }
+
+  removePlaybackGhost(id, isBuilding = false) {
+    this.playbackPendingGhosts.delete(this._entityKey(id, isBuilding));
+  }
+
+  getPlaybackGhosts() {
+    return [...this.playbackPendingGhosts.values()];
+  }
+
+  setPlaybackHp(id, hp, isBuilding = false) {
+    this.playbackHpOverrides.set(this._entityKey(id, isBuilding), hp);
+  }
+
+  getPlaybackHp(id, isBuilding = false) {
+    return this.playbackHpOverrides.get(this._entityKey(id, isBuilding));
+  }
+
+  applyCombatPlaybackResult(result) {
+    if (!result) return;
+    const defIsBldg = Boolean(result.isBuilding);
+    if (result.defenderDestroyed) {
+      this.removePlaybackGhost(result.defenderId, defIsBldg);
+      this.playbackHpOverrides.delete(this._entityKey(result.defenderId, defIsBldg));
+    } else if (this.playbackHpOverrides.has(this._entityKey(result.defenderId, defIsBldg))) {
+      this.setPlaybackHp(result.defenderId, result.defenderEndHp, defIsBldg);
+    }
+
+    if (!result.isTower) {
+      if (result.attackerDestroyed) {
+        this.removePlaybackGhost(result.attackerId, false);
+        this.playbackHpOverrides.delete(this._entityKey(result.attackerId, false));
+      } else if (this.playbackHpOverrides.has(this._entityKey(result.attackerId, false))) {
+        this.setPlaybackHp(result.attackerId, result.attackerEndHp, false);
+      }
+    }
+  }
+
   clearPlaybackOverrides() {
     this.playbackPositions.clear();
     this.playbackHiddenUnitIds.clear();
+    this.playbackPendingGhosts.clear();
+    this.playbackHpOverrides.clear();
   }
 
   get isBusy() {
@@ -57,6 +110,7 @@ export class VfxManager {
       if (c.result.counterDamage > 0 && !c.hit2Spawned) {
         this.addFloatingText(c.result.fromX, c.result.fromY, `-${c.result.counterDamage}`, '#f97316');
       }
+      this.applyCombatPlaybackResult(c.result);
       const done = c.resolve;
       this.activeCombat = null;
       this.screenShake = 0;
@@ -242,6 +296,7 @@ export class VfxManager {
       }
 
       if (c.elapsed >= c.totalDuration) {
+        this.applyCombatPlaybackResult(c.result);
         const done = c.resolve;
         this.activeCombat = null;
         done();
@@ -290,7 +345,8 @@ export class VfxManager {
         rot: 0,
         flash: 0,
         alpha: 1,
-        scale: 1
+        scale: 1,
+        overrideHp: this.getPlaybackHp(id, false)
       };
     }
 
@@ -406,17 +462,19 @@ export class VfxManager {
       }
     }
 
-    // 3. Held pre-move / post-step playback coordinates (prevents destination flicker during AI turn playback)
-    if (!isBuilding && this.playbackPositions.has(id)) {
-      const held = this.playbackPositions.get(id);
+    // 3. Held pre-move / post-step playback coordinates and pre-combat HP overrides
+    const heldPos = !isBuilding && this.playbackPositions.has(id) ? this.playbackPositions.get(id) : null;
+    const heldHp = this.getPlaybackHp(id, isBuilding);
+    if (heldPos || heldHp !== undefined) {
       return {
-        overrideX: held.x,
-        overrideY: held.y,
+        overrideX: heldPos ? heldPos.x : undefined,
+        overrideY: heldPos ? heldPos.y : undefined,
         hopY: 0,
         rot: 0,
         flash: 0,
         alpha: 1,
-        scale: 1
+        scale: 1,
+        overrideHp: heldHp
       };
     }
 

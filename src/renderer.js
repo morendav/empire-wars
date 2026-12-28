@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227q';
+} from './constants.js?v=20261227r';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227q';
+} from './engine.js?v=20261227r';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -805,15 +805,22 @@ export class BattlefieldRenderer {
 
     // LAYER 3: Buildings, Upright 2.5D Connected Walls & Animated Gates (top-to-bottom Y-sorted)
     const dyingGhosts = this.vfx.getDyingGhosts();
-    const buildingsToDraw = [...state.buildings, ...dyingGhosts.filter(g => g.isBuilding)].sort(
-      (a, b) => a.y - b.y || a.x - b.x
-    );
+    const playbackGhosts = this.vfx.getPlaybackGhosts();
+    const seenBuildingIds = new Set(state.buildings.map(b => b.id));
+    const buildingsToDraw = [...state.buildings];
+    for (const g of [...dyingGhosts, ...playbackGhosts]) {
+      if (g.isBuilding && !seenBuildingIds.has(g.id)) {
+        seenBuildingIds.add(g.id);
+        buildingsToDraw.push(g);
+      }
+    }
+    buildingsToDraw.sort((a, b) => a.y - b.y || a.x - b.x);
 
     for (const b of buildingsToDraw) {
       if (b.x < minTileX - 1 || b.x > maxTileX + 1 || b.y < minTileY - 1 || b.y > maxTileY + 1) continue;
       const tf = this.vfx.getEntityTransform(b.id, true);
-      const gx = tf ? tf.overrideX : b.x;
-      const gy = tf ? tf.overrideY : b.y;
+      const gx = tf && tf.overrideX !== undefined ? tf.overrideX : b.x;
+      const gy = tf && tf.overrideY !== undefined ? tf.overrideY : b.y;
       const bx = gx * T, by = gy * T;
       const fac = FACTIONS[b.faction];
 
@@ -954,22 +961,41 @@ export class BattlefieldRenderer {
     // LAYER 6: Units (with high-contrast desaturated grayscale exhausted state + work activity badge!)
     const activeCombat = this.vfx.activeCombat;
     const activeMove = this.vfx.activeMove;
-    const unitsToDraw = [
-      ...state.units.filter(u => {
-        if (this.vfx.isHiddenDuringPlayback(u.id)) return false;
-        if (u.team === 1 || visibleUnits.has(u.id)) return true;
-        if (activeMove && activeMove.unitId === u.id) return true;
-        const held = this.vfx.getPlaybackPosition(u.id);
-        if (held && visibleTiles.has(`${Math.round(held.x)},${Math.round(held.y)}`)) return true;
-        return false;
-      }),
-      ...dyingGhosts.filter(g => !g.isBuilding && (g.team === 1 || visibleTiles.has(`${g.x},${g.y}`)))
-    ];
+    const unitsToDraw = [];
+    const seenUnitIds = new Set();
+    for (const u of state.units) {
+      if (this.vfx.isHiddenDuringPlayback(u.id)) continue;
+      const held = this.vfx.getPlaybackPosition(u.id);
+      const showUnit =
+        u.team === 1 ||
+        visibleUnits.has(u.id) ||
+        (activeMove && activeMove.unitId === u.id) ||
+        (held && visibleTiles.has(`${Math.round(held.x)},${Math.round(held.y)}`));
+      if (showUnit) {
+        seenUnitIds.add(u.id);
+        unitsToDraw.push(u);
+      }
+    }
+    for (const g of [...dyingGhosts, ...playbackGhosts]) {
+      if (g.isBuilding || seenUnitIds.has(g.id)) continue;
+      const held = this.vfx.getPlaybackPosition(g.id);
+      const gxCheck = held ? Math.round(held.x) : g.x;
+      const gyCheck = held ? Math.round(held.y) : g.y;
+      if (
+        g.team === 1 ||
+        visibleTiles.has(`${gxCheck},${gyCheck}`) ||
+        (activeMove && activeMove.unitId === g.id) ||
+        (activeCombat && (activeCombat.result.defenderId === g.id || activeCombat.result.attackerId === g.id))
+      ) {
+        seenUnitIds.add(g.id);
+        unitsToDraw.push(g);
+      }
+    }
 
     for (const u of unitsToDraw) {
       const tf = this.vfx.getEntityTransform(u.id, false);
-      const gx = tf ? tf.overrideX : u.x;
-      const gy = (tf ? tf.overrideY : u.y) + (tf ? tf.hopY : 0);
+      const gx = tf && tf.overrideX !== undefined ? tf.overrideX : u.x;
+      const gy = (tf && tf.overrideY !== undefined ? tf.overrideY : u.y) + (tf && tf.hopY ? tf.hopY : 0);
       if (gx < minTileX - 1 || gx > maxTileX + 1 || gy < minTileY - 1 || gy > maxTileY + 1) continue;
       if (state.fogOfWar && u.team !== 1 && tf && !activeCombat) {
         if (!visibleTiles.has(`${Math.round(gx)},${Math.round(gy)}`)) continue;
@@ -1388,15 +1414,27 @@ export class BattlefieldRenderer {
     }
 
     // 3. Units (Friendly cyan-white, Spotted Enemies crimson — fogged enemies strictly hidden!)
+    const minimapSeenUnits = new Set();
+    const minimapUnits = [];
     for (const u of state.units) {
       if (this.vfx.isHiddenDuringPlayback(u.id)) continue;
+      minimapSeenUnits.add(u.id);
+      minimapUnits.push(u);
+    }
+    for (const g of this.vfx.getPlaybackGhosts()) {
+      if (!g.isBuilding && !minimapSeenUnits.has(g.id)) {
+        minimapSeenUnits.add(g.id);
+        minimapUnits.push(g);
+      }
+    }
+    for (const u of minimapUnits) {
       const tf = this.vfx.getEntityTransform(u.id, false);
-      const ux = tf ? tf.overrideX : u.x;
-      const uy = tf ? tf.overrideY : u.y;
+      const ux = tf && tf.overrideX !== undefined ? tf.overrideX : u.x;
+      const uy = tf && tf.overrideY !== undefined ? tf.overrideY : u.y;
       if (u.team !== 1) {
-        if (tf) {
+        if (tf && tf.overrideX !== undefined) {
           if (state.fogOfWar && !visibleTiles.has(`${Math.round(ux)},${Math.round(uy)}`)) continue;
-        } else if (!visibleUnits.has(u.id)) {
+        } else if (!visibleUnits.has(u.id) && !visibleTiles.has(`${Math.round(ux)},${Math.round(uy)}`)) {
           continue;
         }
       }

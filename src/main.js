@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227q';
+} from './constants.js?v=20261227r';
 import {
   createGameState,
   restartGameState,
@@ -77,13 +77,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227q';
-import { runAiTurn } from './ai.js?v=20261227q';
-import { VfxManager } from './vfx.js?v=20261227q';
-import { BattlefieldRenderer } from './renderer.js?v=20261227q';
-import { unitAudio } from './audio.js?v=20261227q';
+} from './engine.js?v=20261227r';
+import { runAiTurn } from './ai.js?v=20261227r';
+import { VfxManager } from './vfx.js?v=20261227r';
+import { BattlefieldRenderer } from './renderer.js?v=20261227r';
+import { unitAudio } from './audio.js?v=20261227r';
 
-const BUILD_ASSET_VERSION = '20261227q';
+const BUILD_ASSET_VERSION = '20261227r';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -3641,10 +3641,17 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
     }
     vfx.clearPlaybackOverrides();
 
-    // Snapshot pre-AI units so newly spawned AI units stay hidden until playback finishes
-    // and units killed in counterattacks can still animate their approach walk
+    // Snapshot pre-AI units & buildings so:
+    // - newly spawned AI units stay hidden until playback finishes
+    // - units/buildings killed during runAiTurn stay visually alive until their attack animation plays out
+    // - damaged surviving units/buildings keep their pre-combat HP until the strike lands
     const preAiUnitIds = new Set(state.units.map(u => u.id));
-    const preAiUnitSnapshots = new Map(state.units.map(u => [u.id, { ...u, isBuilding: false, cargo: [] }]));
+    const preAiUnitSnapshots = new Map(
+      state.units.map(u => [u.id, { ...u, isBuilding: false, cargo: Array.isArray(u.cargo) ? [...u.cargo] : [] }])
+    );
+    const preAiBuildingSnapshots = new Map(
+      state.buildings.map(b => [b.id, { ...b, isBuilding: true }])
+    );
 
     const aiEvents = runAiTurn(state);
 
@@ -3656,9 +3663,34 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
         }
       }
     }
+    const postAiUnitIds = new Set(state.units.map(u => u.id));
     for (const u of state.units) {
       if (!preAiUnitIds.has(u.id)) {
         vfx.hideUnitDuringPlayback(u.id);
+      } else {
+        const snap = preAiUnitSnapshots.get(u.id);
+        if (snap && snap.hp !== u.hp) {
+          vfx.setPlaybackHp(u.id, snap.hp, false);
+        }
+      }
+    }
+    for (const [id, snap] of preAiUnitSnapshots.entries()) {
+      if (!postAiUnitIds.has(id)) {
+        vfx.addPlaybackGhost(snap, false);
+        vfx.setPlaybackHp(id, snap.hp, false);
+      }
+    }
+    const postAiBuildingIds = new Set(state.buildings.map(b => b.id));
+    for (const b of state.buildings) {
+      const snap = preAiBuildingSnapshots.get(b.id);
+      if (snap && snap.hp !== b.hp) {
+        vfx.setPlaybackHp(b.id, snap.hp, true);
+      }
+    }
+    for (const [id, snap] of preAiBuildingSnapshots.entries()) {
+      if (!postAiBuildingIds.has(id)) {
+        vfx.addPlaybackGhost(snap, true);
+        vfx.setPlaybackHp(id, snap.hp, true);
       }
     }
 
@@ -3668,6 +3700,7 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
       if (ev.kind === 'power') {
         addLog(`AI activated ${ev.powerName}!`);
       } else if (ev.kind === 'sacrifice') {
+        vfx.removePlaybackGhost(ev.unitId, false);
         if (visibleTiles.has(`${ev.x},${ev.y}`) && renderer.isTileInViewport(ev.x, ev.y)) {
           vfx.spawnBurst(ev.x, ev.y, 'dust');
           vfx.addFloatingText(ev.x, ev.y, '-1 POP', '#f87171', 0.9);
@@ -3694,6 +3727,8 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
           uiState.selectedTile = { x: cr.targetX, y: cr.targetY };
           renderTopTerrainBar();
           await vfx.playCombat(cr);
+        } else {
+          vfx.applyCombatPlaybackResult(cr);
         }
         if (cr.lootedCoins > 0) {
           vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.35), `AI +${cr.lootedCoins} 🪙 Plundered!`, '#f87171', 1.1);
