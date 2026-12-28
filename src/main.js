@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227p';
+} from './constants.js?v=20261227q';
 import {
   createGameState,
   restartGameState,
@@ -77,13 +77,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227p';
-import { runAiTurn } from './ai.js?v=20261227p';
-import { VfxManager } from './vfx.js?v=20261227p';
-import { BattlefieldRenderer } from './renderer.js?v=20261227p';
-import { unitAudio } from './audio.js?v=20261227p';
+} from './engine.js?v=20261227q';
+import { runAiTurn } from './ai.js?v=20261227q';
+import { VfxManager } from './vfx.js?v=20261227q';
+import { BattlefieldRenderer } from './renderer.js?v=20261227q';
+import { unitAudio } from './audio.js?v=20261227q';
 
-const BUILD_ASSET_VERSION = '20261227p';
+const BUILD_ASSET_VERSION = '20261227q';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -3616,63 +3616,102 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   endTurn(state);
   const aiTurnStartEvents = Array.isArray(state.turnEvents) ? [...state.turnEvents] : [];
   aiPlaybackRunning = true;
-  refreshHud();
 
-  const preAiVis = computeVisibility(state, 1);
+  // Synchronously hold AI Donkey at its start tile before any frame paints
   for (const tev of aiTurnStartEvents) {
     if (tev.type === 'donkey_move' && Array.isArray(tev.path) && tev.path.length > 1) {
-      const last = tev.path[tev.path.length - 1];
-      if (preAiVis.visibleTiles.has(`${last[0]},${last[1]}`) && renderer.isPathInViewport(tev.path)) {
-        await vfx.playMove(tev.unitId, tev.path);
+      if (!vfx.getPlaybackPosition(tev.unitId)) {
+        vfx.setPlaybackPosition(tev.unitId, tev.path[0][0], tev.path[0][1]);
       }
     }
   }
+  refreshHud();
 
-  const aiEvents = runAiTurn(state);
-  const { visibleTiles } = computeVisibility(state, 1);
-
-  for (const ev of aiEvents) {
-    if (ev.kind === 'power') {
-      addLog(`AI activated ${ev.powerName}!`);
-    } else if (ev.kind === 'sacrifice') {
-      if (visibleTiles.has(`${ev.x},${ev.y}`) && renderer.isTileInViewport(ev.x, ev.y)) {
-        vfx.spawnBurst(ev.x, ev.y, 'dust');
-        vfx.addFloatingText(ev.x, ev.y, '-1 POP', '#f87171', 0.9);
-      }
-      addLog(`AI sacrificed ${UNIT_TYPES[ev.unitType].name} due to housing shortage.`);
-    } else if (ev.kind === 'move') {
-      // Never pan camera for enemy movement (even in sight); only animate walks already inside current camera view
-      const last = ev.path[ev.path.length - 1];
-      if (visibleTiles.has(`${last[0]},${last[1]}`) && renderer.isPathInViewport(ev.path)) {
-        await vfx.playMove(ev.unitId, ev.path);
-      }
-    } else if (ev.kind === 'combat') {
-      const cr = ev.combatResult;
-      const involvesPlayer =
-        cr.defenderTeam === 1 ||
-        cr.attackerTeam === 1 ||
-        visibleTiles.has(`${cr.targetX},${cr.targetY}`) ||
-        visibleTiles.has(`${cr.fromX},${cr.fromY}`);
-      if (involvesPlayer) {
-        await renderer.panToBattleFocus(cr.fromX, cr.fromY, cr.targetX, cr.targetY);
-        uiState.selectedTile = { x: cr.targetX, y: cr.targetY };
-        renderTopTerrainBar();
-        await vfx.playCombat(cr);
-      }
-      if (cr.lootedCoins > 0) {
-        vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.35), `AI +${cr.lootedCoins} 🪙 Plundered!`, '#f87171', 1.1);
-        addLog(`AI destroyed your Trade Donkey and plundered +${cr.lootedCoins} Coin!`);
-      } else {
-        addLog(
-          `AI ${cr.isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
-            cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
-          } for -${cr.damage} HP.`
-        );
+  try {
+    const preAiVis = computeVisibility(state, 1);
+    for (const tev of aiTurnStartEvents) {
+      if (tev.type === 'donkey_move' && Array.isArray(tev.path) && tev.path.length > 1) {
+        const last = tev.path[tev.path.length - 1];
+        const anyVis = tev.path.some(([px, py]) => preAiVis.visibleTiles.has(`${px},${py}`));
+        if (anyVis && renderer.isPathInViewport(tev.path)) {
+          await vfx.playMove(tev.unitId, tev.path);
+        }
+        vfx.setPlaybackPosition(tev.unitId, last[0], last[1]);
       }
     }
+    vfx.clearPlaybackOverrides();
+
+    // Snapshot pre-AI units so newly spawned AI units stay hidden until playback finishes
+    // and units killed in counterattacks can still animate their approach walk
+    const preAiUnitIds = new Set(state.units.map(u => u.id));
+    const preAiUnitSnapshots = new Map(state.units.map(u => [u.id, { ...u, isBuilding: false, cargo: [] }]));
+
+    const aiEvents = runAiTurn(state);
+
+    // Synchronously pin every moving AI unit to its initial pre-move square before any animation frame runs!
+    for (const ev of aiEvents) {
+      if (ev.kind === 'move' && Array.isArray(ev.path) && ev.path.length > 1) {
+        if (!vfx.getPlaybackPosition(ev.unitId)) {
+          vfx.setPlaybackPosition(ev.unitId, ev.path[0][0], ev.path[0][1]);
+        }
+      }
+    }
+    for (const u of state.units) {
+      if (!preAiUnitIds.has(u.id)) {
+        vfx.hideUnitDuringPlayback(u.id);
+      }
+    }
+
+    const { visibleTiles } = computeVisibility(state, 1);
+
+    for (const ev of aiEvents) {
+      if (ev.kind === 'power') {
+        addLog(`AI activated ${ev.powerName}!`);
+      } else if (ev.kind === 'sacrifice') {
+        if (visibleTiles.has(`${ev.x},${ev.y}`) && renderer.isTileInViewport(ev.x, ev.y)) {
+          vfx.spawnBurst(ev.x, ev.y, 'dust');
+          vfx.addFloatingText(ev.x, ev.y, '-1 POP', '#f87171', 0.9);
+        }
+        addLog(`AI sacrificed ${UNIT_TYPES[ev.unitType].name} due to housing shortage.`);
+      } else if (ev.kind === 'move') {
+        // Never pan camera for enemy movement (even in sight); only animate walks visible in current camera view
+        const last = ev.path[ev.path.length - 1];
+        const anyVis = ev.path.some(([px, py]) => visibleTiles.has(`${px},${py}`));
+        if (anyVis && renderer.isPathInViewport(ev.path)) {
+          const ghostUnit = !getUnitById(state, ev.unitId) ? preAiUnitSnapshots.get(ev.unitId) || null : null;
+          await vfx.playMove(ev.unitId, ev.path, { ghostUnit });
+        }
+        vfx.setPlaybackPosition(ev.unitId, last[0], last[1]);
+      } else if (ev.kind === 'combat') {
+        const cr = ev.combatResult;
+        const involvesPlayer =
+          cr.defenderTeam === 1 ||
+          cr.attackerTeam === 1 ||
+          visibleTiles.has(`${cr.targetX},${cr.targetY}`) ||
+          visibleTiles.has(`${cr.fromX},${cr.fromY}`);
+        if (involvesPlayer) {
+          await renderer.panToBattleFocus(cr.fromX, cr.fromY, cr.targetX, cr.targetY);
+          uiState.selectedTile = { x: cr.targetX, y: cr.targetY };
+          renderTopTerrainBar();
+          await vfx.playCombat(cr);
+        }
+        if (cr.lootedCoins > 0) {
+          vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.35), `AI +${cr.lootedCoins} 🪙 Plundered!`, '#f87171', 1.1);
+          addLog(`AI destroyed your Trade Donkey and plundered +${cr.lootedCoins} Coin!`);
+        } else {
+          addLog(
+            `AI ${cr.isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
+              cr.isBuilding ? BUILDING_TYPES[cr.defenderType].name : UNIT_TYPES[cr.defenderType].name
+            } for -${cr.damage} HP.`
+          );
+        }
+      }
+    }
+  } finally {
+    vfx.clearPlaybackOverrides();
+    aiPlaybackRunning = false;
   }
 
-  aiPlaybackRunning = false;
   if (checkAndShowVictory()) {
     refreshHud();
     return;
@@ -3684,11 +3723,22 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
     ev => ev.type === 'donkey_move' && Array.isArray(ev.path) && ev.path.length > 1
   );
   if (p1DonkeyMoves.length > 0) {
-    refreshHud();
     for (const dm of p1DonkeyMoves) {
-      if (renderer.isPathInViewport(dm.path)) {
-        await vfx.playMove(dm.unitId, dm.path);
+      if (!vfx.getPlaybackPosition(dm.unitId)) {
+        vfx.setPlaybackPosition(dm.unitId, dm.path[0][0], dm.path[0][1]);
       }
+    }
+    refreshHud();
+    try {
+      for (const dm of p1DonkeyMoves) {
+        const last = dm.path[dm.path.length - 1];
+        if (renderer.isPathInViewport(dm.path)) {
+          await vfx.playMove(dm.unitId, dm.path);
+        }
+        vfx.setPlaybackPosition(dm.unitId, last[0], last[1]);
+      }
+    } finally {
+      vfx.clearPlaybackOverrides();
     }
   }
   showTurnStartPopups(1);

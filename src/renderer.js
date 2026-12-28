@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227p';
+} from './constants.js?v=20261227q';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227p';
+} from './engine.js?v=20261227q';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -952,16 +952,28 @@ export class BattlefieldRenderer {
     }
 
     // LAYER 6: Units (with high-contrast desaturated grayscale exhausted state + work activity badge!)
+    const activeCombat = this.vfx.activeCombat;
+    const activeMove = this.vfx.activeMove;
     const unitsToDraw = [
-      ...state.units.filter(u => u.team === 1 || visibleUnits.has(u.id)),
+      ...state.units.filter(u => {
+        if (this.vfx.isHiddenDuringPlayback(u.id)) return false;
+        if (u.team === 1 || visibleUnits.has(u.id)) return true;
+        if (activeMove && activeMove.unitId === u.id) return true;
+        const held = this.vfx.getPlaybackPosition(u.id);
+        if (held && visibleTiles.has(`${Math.round(held.x)},${Math.round(held.y)}`)) return true;
+        return false;
+      }),
       ...dyingGhosts.filter(g => !g.isBuilding && (g.team === 1 || visibleTiles.has(`${g.x},${g.y}`)))
     ];
 
     for (const u of unitsToDraw) {
-      if (u.x < minTileX - 1 || u.x > maxTileX + 1 || u.y < minTileY - 1 || u.y > maxTileY + 1) continue;
       const tf = this.vfx.getEntityTransform(u.id, false);
       const gx = tf ? tf.overrideX : u.x;
       const gy = (tf ? tf.overrideY : u.y) + (tf ? tf.hopY : 0);
+      if (gx < minTileX - 1 || gx > maxTileX + 1 || gy < minTileY - 1 || gy > maxTileY + 1) continue;
+      if (state.fogOfWar && u.team !== 1 && tf && !activeCombat) {
+        if (!visibleTiles.has(`${Math.round(gx)},${Math.round(gy)}`)) continue;
+      }
       const bx = gx * T, by = gy * T;
       const uKey = `unit_${u.faction}_${u.type}`;
       const rawImg = this.images[uKey];
@@ -1377,9 +1389,19 @@ export class BattlefieldRenderer {
 
     // 3. Units (Friendly cyan-white, Spotted Enemies crimson — fogged enemies strictly hidden!)
     for (const u of state.units) {
-      if (u.team !== 1 && !visibleUnits.has(u.id)) continue;
-      const cx = (u.x + 0.5) * cell;
-      const cy = (u.y + 0.5) * cell;
+      if (this.vfx.isHiddenDuringPlayback(u.id)) continue;
+      const tf = this.vfx.getEntityTransform(u.id, false);
+      const ux = tf ? tf.overrideX : u.x;
+      const uy = tf ? tf.overrideY : u.y;
+      if (u.team !== 1) {
+        if (tf) {
+          if (state.fogOfWar && !visibleTiles.has(`${Math.round(ux)},${Math.round(uy)}`)) continue;
+        } else if (!visibleUnits.has(u.id)) {
+          continue;
+        }
+      }
+      const cx = (ux + 0.5) * cell;
+      const cy = (uy + 0.5) * cell;
       const r = Math.max(2.2, cell * 0.46);
       mCtx.beginPath();
       mCtx.arc(cx, cy, r, 0, Math.PI * 2);

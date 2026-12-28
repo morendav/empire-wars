@@ -9,6 +9,29 @@ export class VfxManager {
     this.floatingTexts = [];
     this.slashes = [];
     this.screenShake = 0;
+    this.playbackPositions = new Map();
+    this.playbackHiddenUnitIds = new Set();
+  }
+
+  setPlaybackPosition(unitId, x, y) {
+    this.playbackPositions.set(unitId, { x, y });
+  }
+
+  getPlaybackPosition(unitId) {
+    return this.playbackPositions.get(unitId) || null;
+  }
+
+  hideUnitDuringPlayback(unitId) {
+    this.playbackHiddenUnitIds.add(unitId);
+  }
+
+  isHiddenDuringPlayback(unitId) {
+    return this.playbackHiddenUnitIds.has(unitId);
+  }
+
+  clearPlaybackOverrides() {
+    this.playbackPositions.clear();
+    this.playbackHiddenUnitIds.clear();
   }
 
   get isBusy() {
@@ -17,7 +40,12 @@ export class VfxManager {
 
   skipActive() {
     if (this.activeMove) {
-      const done = this.activeMove.resolve;
+      const m = this.activeMove;
+      if (this.playbackPositions.has(m.unitId) && m.path && m.path.length > 0) {
+        const last = m.path[m.path.length - 1];
+        this.playbackPositions.set(m.unitId, { x: last[0], y: last[1] });
+      }
+      const done = m.resolve;
       this.activeMove = null;
       done();
     }
@@ -152,7 +180,12 @@ export class VfxManager {
     if (this.activeMove) {
       this.activeMove.elapsed += dtMs;
       if (this.activeMove.elapsed >= this.activeMove.duration) {
-        const done = this.activeMove.resolve;
+        const m = this.activeMove;
+        if (this.playbackPositions.has(m.unitId) && m.path && m.path.length > 0) {
+          const last = m.path[m.path.length - 1];
+          this.playbackPositions.set(m.unitId, { x: last[0], y: last[1] });
+        }
+        const done = m.resolve;
         this.activeMove = null;
         done();
       }
@@ -371,6 +404,20 @@ export class VfxManager {
           overrideHp: c.hit1Spawned ? r.defenderEndHp : r.defenderStartHp
         };
       }
+    }
+
+    // 3. Held pre-move / post-step playback coordinates (prevents destination flicker during AI turn playback)
+    if (!isBuilding && this.playbackPositions.has(id)) {
+      const held = this.playbackPositions.get(id);
+      return {
+        overrideX: held.x,
+        overrideY: held.y,
+        hopY: 0,
+        rot: 0,
+        flash: 0,
+        alpha: 1,
+        scale: 1
+      };
     }
 
     return null;
