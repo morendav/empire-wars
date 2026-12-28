@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227o';
+} from './constants.js?v=20261227p';
 import {
   createGameState,
   restartGameState,
@@ -77,13 +77,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227o';
-import { runAiTurn } from './ai.js?v=20261227o';
-import { VfxManager } from './vfx.js?v=20261227o';
-import { BattlefieldRenderer } from './renderer.js?v=20261227o';
-import { unitAudio } from './audio.js?v=20261227o';
+} from './engine.js?v=20261227p';
+import { runAiTurn } from './ai.js?v=20261227p';
+import { VfxManager } from './vfx.js?v=20261227p';
+import { BattlefieldRenderer } from './renderer.js?v=20261227p';
+import { unitAudio } from './audio.js?v=20261227p';
 
-const BUILD_ASSET_VERSION = '20261227o';
+const BUILD_ASSET_VERSION = '20261227p';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -314,6 +314,7 @@ const uiState = {
   pendingUnloadIdx: null,
   wagonDropTiles: [],
   confirmingSacrificeUnitId: null,
+  confirmingDemolishBuildingId: null,
   mapSacrificeUnitId: null,
   popoverOpen: false,
   popoverTab: 'unit', // 'unit' | 'building'
@@ -752,6 +753,7 @@ function clearSelectionModes() {
   uiState.pendingUnloadIdx = null;
   uiState.wagonDropTiles = [];
   uiState.confirmingSacrificeUnitId = null;
+  uiState.confirmingDemolishBuildingId = null;
   uiState.mapSacrificeUnitId = null;
   uiState.popoverOpen = false;
   uiState.popRosterOpen = false;
@@ -1210,6 +1212,7 @@ collapsePopoverToMapBtn?.addEventListener('click', e => {
   e.stopPropagation();
   uiState.popoverOpen = false;
   uiState.confirmingSacrificeUnitId = null;
+  uiState.confirmingDemolishBuildingId = null;
   refreshHud();
 });
 
@@ -1236,6 +1239,7 @@ popChipBtnEl?.addEventListener('click', e => {
     closeMenuDrawer();
     uiState.popoverOpen = false;
     uiState.confirmingSacrificeUnitId = null;
+    uiState.confirmingDemolishBuildingId = null;
   }
   refreshHud();
 });
@@ -2273,6 +2277,8 @@ function renderTilePopover(myTurn) {
       tabBtn.addEventListener('click', e => {
         e.stopPropagation();
         uiState.popoverTab = tabBtn.dataset.popTab;
+        uiState.confirmingSacrificeUnitId = null;
+        uiState.confirmingDemolishBuildingId = null;
         renderTilePopover(myTurn);
         syncTilePopoverPosition();
       });
@@ -2755,13 +2761,25 @@ function renderTilePopover(myTurn) {
       }
     }
 
-    // 5. Self-Demolition (also available on pop-consuming structures like Guard Towers during mandatory sacrifice!)
+    // 5. Self-Demolition (2-tap blocking confirmation matching Sacrifice; also available on pop-consuming structures like Guard Towers during mandatory sacrifice!)
     if (myTurn && bldg.team === 1 && bDef.demolishable && (!mustSac || (bDef.popCost || 0) > 0)) {
       const popReliefNote = (bDef.popCost || 0) > 0 ? ` (-${bDef.popCost} Pop)` : '';
-      bBlocks.push(`
-        <button id="demolishBldgBtn" type="button" class="btn btn-danger" style="width:100%;">
-          Demolish ${bldg.underConstruction ? 'Construction Site' : escapeHtml(bDef.name)}${popReliefNote}
-        </button>`);
+      if (uiState.confirmingDemolishBuildingId === bldg.id) {
+        bBlocks.push(`
+          <div class="sacrifice-inline-row" style="margin-top:0;">
+            <button id="confirmDemolishBldgBtn" type="button" class="btn btn-danger-solid" style="flex:1;">
+              🔥 Confirm Demolish${popReliefNote}?
+            </button>
+            <button id="cancelDemolishBldgBtn" type="button" class="btn">
+              Cancel
+            </button>
+          </div>`);
+      } else {
+        bBlocks.push(`
+          <button id="armDemolishBldgBtn" type="button" class="btn btn-danger" style="width:100%;">
+            Demolish ${bldg.underConstruction ? 'Construction Site' : escapeHtml(bDef.name)}${popReliefNote}
+          </button>`);
+      }
     }
 
     popoverScrollBodyEl.innerHTML =
@@ -2950,16 +2968,37 @@ function renderTilePopover(myTurn) {
     }
   });
 
-  document.getElementById('demolishBldgBtn')?.addEventListener('click', () => {
+  document.getElementById('armDemolishBldgBtn')?.addEventListener('click', () => {
+    if (!bldg) return;
+    uiState.confirmingDemolishBuildingId = bldg.id;
+    renderTilePopover(myTurn);
+    popoverScrollBodyEl.scrollTop = popoverScrollBodyEl.scrollHeight;
+    syncTilePopoverPosition();
+  });
+
+  document.getElementById('confirmDemolishBldgBtn')?.addEventListener('click', () => {
+    if (!bldg) return;
     const res = demolishBuilding(state, 1, x, y);
     if (res.ok) {
+      const popFreed = BUILDING_TYPES[res.demolished.type]?.popCost || 0;
       vfx.spawnBurst(x, y, 'rubble');
+      if (popFreed > 0) {
+        vfx.addFloatingText(x, y, `-${popFreed} POP`, '#f87171', 1.0);
+      }
       addLog(`Demolished ${BUILDING_TYPES[res.demolished.type].name} at [${x}, ${y}].`);
       if (res.popStatus && res.popStatus.overCap) {
         addLog(`⚠️ Population (${res.popStatus.current}/${res.popStatus.cap}) exceeds capacity — 1 turn to build Houses or Towns!`);
       }
       selectTile(x, y, { activateEntity: false, openPopover: false });
+    } else if (res.reason) {
+      addLog(res.reason);
     }
+  });
+
+  document.getElementById('cancelDemolishBldgBtn')?.addEventListener('click', () => {
+    uiState.confirmingDemolishBuildingId = null;
+    renderTilePopover(myTurn);
+    syncTilePopoverPosition();
   });
 }
 

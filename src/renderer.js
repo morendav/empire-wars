@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227o';
+} from './constants.js?v=20261227p';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227o';
+} from './engine.js?v=20261227p';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
