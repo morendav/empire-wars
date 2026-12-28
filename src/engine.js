@@ -449,6 +449,119 @@ export function getPopulationStatus(state, team) {
   };
 }
 
+const POPULATION_ROSTER_DEFS = [
+  { key: 'villager', kind: 'unit', label: 'Civilians', idleWord: 'idle', usedWord: 'working' },
+  { key: 'spearman', kind: 'unit', label: 'Spearmen', idleWord: 'ready', usedWord: 'used' },
+  { key: 'archer', kind: 'unit', label: 'Archers', idleWord: 'ready', usedWord: 'used' },
+  { key: 'knight', kind: 'unit', label: 'Knights', idleWord: 'ready', usedWord: 'used' },
+  { key: 'scout', kind: 'unit', label: 'Scouts', idleWord: 'ready', usedWord: 'used' },
+  { key: 'cavalry', kind: 'unit', label: 'Mounted Cavalry', idleWord: 'ready', usedWord: 'used' },
+  { key: 'wagon', kind: 'unit', label: 'Wagons', idleWord: 'ready', usedWord: 'used' },
+  { key: 'catapult', kind: 'unit', label: 'Catapults', idleWord: 'ready', usedWord: 'used' },
+  { key: 'ram', kind: 'unit', label: 'Battering Rams', idleWord: 'ready', usedWord: 'used' },
+  { key: 'donkey', kind: 'unit', label: 'Trade Donkey', automated: true },
+  { key: 'tower', kind: 'building', label: 'Guard Towers', idleWord: 'ready', usedWord: 'used' }
+];
+
+/**
+ * Returns non-zero Population Roster rows for `team` (DEC-034):
+ * - Counts map units, Wagon passengers (always counted under their soldier type as `used`),
+ *   queued HQ Trade Donkey spawns (`used`), and Guard Towers (`idle` when unfired & completed, `used` otherwise).
+ * - Omits any unit/building type with 0 owned count.
+ * - Generates Option A deterministic 3-case subtitles (`All N ready/idle`, `All N used/working`, or `X ready · Y used`).
+ */
+export function getPopulationRoster(state, team) {
+  if (!state) return [];
+  const buckets = {};
+  for (const def of POPULATION_ROSTER_DEFS) {
+    buckets[def.key] = {
+      idle: 0,
+      used: 0,
+      spawningOnly: false,
+      idleTargets: []
+    };
+  }
+
+  for (const u of state.units) {
+    if (u.team !== team) continue;
+    const b = buckets[u.type];
+    if (b) {
+      const isIdle =
+        !UNIT_TYPES[u.type]?.automated &&
+        !u.moved &&
+        !u.acted &&
+        !u.buildingTargetId &&
+        !u.harvesting;
+      if (isIdle) {
+        b.idle += 1;
+        b.idleTargets.push({ kind: 'unit', id: u.id, x: u.x, y: u.y });
+      } else {
+        b.used += 1;
+      }
+    }
+    if (Array.isArray(u.cargo) && u.cargo.length > 0) {
+      for (const passenger of u.cargo) {
+        const pb = buckets[passenger.type];
+        if (pb) {
+          pb.used += 1;
+        }
+      }
+    }
+  }
+
+  let hasLiveDonkey = state.units.some(u => u.team === team && u.type === 'donkey');
+  for (const bldg of state.buildings) {
+    if (bldg.team !== team) continue;
+    if (bldg.type === 'tower') {
+      const tb = buckets.tower;
+      const popCost = BUILDING_TYPES.tower.popCost || 1;
+      const isIdleTower = !bldg.underConstruction && !bldg.acted;
+      if (isIdleTower) {
+        tb.idle += popCost;
+        tb.idleTargets.push({ kind: 'building', id: bldg.id, x: bldg.x, y: bldg.y });
+      } else {
+        tb.used += popCost;
+      }
+    } else if (bldg.type === 'hq' && bldg.spawningDonkey) {
+      buckets.donkey.used += 1;
+      if (!hasLiveDonkey) {
+        buckets.donkey.spawningOnly = true;
+      }
+    }
+  }
+
+  const rows = [];
+  for (const def of POPULATION_ROSTER_DEFS) {
+    const b = buckets[def.key];
+    const total = b.idle + b.used;
+    if (total <= 0) continue;
+
+    let subtitle;
+    if (def.automated) {
+      subtitle = b.spawningOnly ? 'Spawning at HQ' : 'Auto-caravan';
+    } else if (b.used === 0) {
+      subtitle = total === 1 ? `1 ${def.idleWord}` : `All ${total} ${def.idleWord}`;
+    } else if (b.idle === 0) {
+      subtitle = total === 1 ? `1 ${def.usedWord}` : `All ${total} ${def.usedWord}`;
+    } else {
+      subtitle = `${b.idle} ${def.idleWord} · ${b.used} ${def.usedWord}`;
+    }
+
+    rows.push({
+      key: def.key,
+      kind: def.kind,
+      label: def.label,
+      idle: b.idle,
+      used: b.used,
+      total,
+      subtitle,
+      idleTargets: b.idleTargets
+    });
+  }
+
+  return rows;
+}
+
 export function isMandatorySacrificeActive(state, team) {
   return getPopulationStatus(state, team).mustSacrifice;
 }

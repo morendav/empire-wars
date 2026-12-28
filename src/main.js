@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227n';
+} from './constants.js?v=20261227o';
 import {
   createGameState,
   restartGameState,
@@ -72,17 +72,18 @@ import {
   serializeGameState,
   deserializeGameState,
   getPopulationStatus,
+  getPopulationRoster,
   isMandatorySacrificeActive,
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227n';
-import { runAiTurn } from './ai.js?v=20261227n';
-import { VfxManager } from './vfx.js?v=20261227n';
-import { BattlefieldRenderer } from './renderer.js?v=20261227n';
-import { unitAudio } from './audio.js?v=20261227n';
+} from './engine.js?v=20261227o';
+import { runAiTurn } from './ai.js?v=20261227o';
+import { VfxManager } from './vfx.js?v=20261227o';
+import { BattlefieldRenderer } from './renderer.js?v=20261227o';
+import { unitAudio } from './audio.js?v=20261227o';
 
-const BUILD_ASSET_VERSION = '20261227n';
+const BUILD_ASSET_VERSION = '20261227o';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -164,6 +165,32 @@ const BUILD_ASSET_VERSION = '20261227n';
     }
   }
 
+  const stageEl = document.getElementById('canvasStage');
+  if (stageEl && !document.getElementById('popRosterPopover')) {
+    const popMenu = document.createElement('div');
+    popMenu.id = 'popRosterPopover';
+    popMenu.className = 'pop-roster-popover';
+    popMenu.setAttribute('role', 'dialog');
+    popMenu.setAttribute('aria-label', 'Army and Population Breakdown');
+    popMenu.innerHTML = `
+      <div class="pop-roster-header">
+        <div class="pop-roster-title-group">
+          <span id="popRosterTitle" class="pop-roster-title">Army · 2/5 Pop</span>
+          <span class="pop-roster-legend"><span class="legend-idle">Idle</span> : <span class="legend-used">Used</span></span>
+        </div>
+        <button id="closePopRosterBtn" type="button" class="pop-roster-close" aria-label="Dismiss Population Menu">✕</button>
+      </div>
+      <div id="popRosterList" class="pop-roster-list"></div>
+      <div id="popRosterCaret" class="pop-roster-caret" aria-hidden="true"></div>
+    `;
+    const capBanner = document.getElementById('popCapBanner');
+    if (capBanner) {
+      stageEl.insertBefore(popMenu, capBanner);
+    } else {
+      stageEl.appendChild(popMenu);
+    }
+  }
+
   const playstyleCards = document.getElementById('aiPlaystyleCards');
   if (playstyleCards && !document.getElementById('setupEcosystemSection')) {
     const sec = document.createElement('div');
@@ -240,6 +267,13 @@ const popoverScrollBodyEl = document.getElementById('popoverScrollBody');
 const collapsePopoverToMapBtn = document.getElementById('collapsePopoverToMapBtn');
 const closePopoverBtn = document.getElementById('closePopoverBtn');
 
+const popChipBtnEl = document.getElementById('popChip');
+const popRosterPopoverEl = document.getElementById('popRosterPopover');
+const popRosterTitleEl = document.getElementById('popRosterTitle');
+const popRosterListEl = document.getElementById('popRosterList');
+const popRosterCaretEl = document.getElementById('popRosterCaret');
+const closePopRosterBtn = document.getElementById('closePopRosterBtn');
+
 const menuDrawerEl = document.getElementById('menuDrawer');
 const menuDrawerBackdropEl = document.getElementById('menuDrawerBackdrop');
 const menuToggleBtn = document.getElementById('menuToggleBtn');
@@ -282,7 +316,8 @@ const uiState = {
   confirmingSacrificeUnitId: null,
   mapSacrificeUnitId: null,
   popoverOpen: false,
-  popoverTab: 'unit' // 'unit' | 'building'
+  popoverTab: 'unit', // 'unit' | 'building'
+  popRosterOpen: false
 };
 
 const logs = [];
@@ -302,7 +337,9 @@ function escapeHtml(str) {
 
 function openMenuDrawer() {
   uiState.popoverOpen = false;
+  uiState.popRosterOpen = false;
   syncTilePopoverPosition();
+  syncPopRosterPosition();
   restartConfirmRow?.classList.remove('open');
   restartMatchBtn.style.display = '';
   menuDrawerEl?.classList.add('open');
@@ -650,11 +687,49 @@ function syncUnitQuickPillPosition() {
   }
 }
 
+function syncPopRosterPosition() {
+  if (!popRosterPopoverEl) return;
+  const isOpen = Boolean(state && uiState.popRosterOpen && !state.winner);
+  popRosterPopoverEl.classList.toggle('open', isOpen);
+  if (popChipBtnEl) {
+    popChipBtnEl.classList.toggle('active', isOpen);
+    popChipBtnEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+  if (!isOpen || !canvasStage) return;
+
+  const popBannerEl = document.getElementById('popCapBanner');
+  const popBannerOpen = Boolean(popBannerEl && popBannerEl.classList.contains('open'));
+  popRosterPopoverEl.style.bottom = popBannerOpen ? '54px' : '10px';
+
+  const stageRect = canvasStage.getBoundingClientRect();
+  const stageW = stageRect.width || canvasStage.clientWidth || 360;
+  const cardW = popRosterPopoverEl.offsetWidth || Math.min(344, stageW - 16);
+
+  let chipCenterX = stageW * 0.5;
+  if (popChipBtnEl) {
+    const chipRect = popChipBtnEl.getBoundingClientRect();
+    if (chipRect.width > 0) {
+      chipCenterX = chipRect.left + chipRect.width * 0.5 - stageRect.left;
+    }
+  }
+
+  const minLeft = 8;
+  const maxLeft = Math.max(minLeft, stageW - cardW - 8);
+  const clampedLeft = Math.min(maxLeft, Math.max(minLeft, Math.round(chipCenterX - cardW * 0.5)));
+  popRosterPopoverEl.style.left = `${clampedLeft}px`;
+
+  if (popRosterCaretEl) {
+    const caretX = Math.min(cardW - 18, Math.max(18, Math.round(chipCenterX - clampedLeft)));
+    popRosterCaretEl.style.left = `${caretX}px`;
+  }
+}
+
 function syncMovePopupPosition() {
   syncSacrificePopupPosition();
   syncAttackPopupPosition();
   syncTilePopoverPosition();
   syncUnitQuickPillPosition();
+  syncPopRosterPosition();
   if (!movePopupEl) return;
   if (!state || !uiState.pendingMove) {
     movePopupEl.classList.remove('open');
@@ -679,6 +754,7 @@ function clearSelectionModes() {
   uiState.confirmingSacrificeUnitId = null;
   uiState.mapSacrificeUnitId = null;
   uiState.popoverOpen = false;
+  uiState.popRosterOpen = false;
   syncMovePopupPosition();
 }
 
@@ -1151,12 +1227,40 @@ document.getElementById('exitWallPaintBtn')?.addEventListener('click', e => {
   refreshHud();
 });
 
+popChipBtnEl?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!state || state.winner) return;
+  const nextOpen = !uiState.popRosterOpen;
+  uiState.popRosterOpen = nextOpen;
+  if (nextOpen) {
+    closeMenuDrawer();
+    uiState.popoverOpen = false;
+    uiState.confirmingSacrificeUnitId = null;
+  }
+  refreshHud();
+});
+
+closePopRosterBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  uiState.popRosterOpen = false;
+  refreshHud();
+});
+
+popRosterPopoverEl?.addEventListener('click', e => {
+  e.stopPropagation();
+});
+
 async function handleBoardTap(clientX, clientY) {
   if (!state) return;
 
   if (menuDrawerEl?.classList.contains('open')) {
     closeMenuDrawer();
     return;
+  }
+
+  if (uiState.popRosterOpen) {
+    uiState.popRosterOpen = false;
+    syncPopRosterPosition();
   }
 
   if (aiPlaybackRunning && renderer.cameraTween) {
@@ -1679,7 +1783,111 @@ function refreshHud() {
   renderTopTerrainBar();
   renderUnitQuickPill(myTurn);
   renderTilePopover(myTurn);
+  renderPopRosterPopover(myTurn);
   syncMovePopupPosition();
+}
+
+const popRosterCursors = {};
+
+function focusNextIdleRosterType(rowKey) {
+  if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
+  if (isMandatorySacrificeActive(state, 1)) return;
+  commitMovedUnitsToWait();
+  const row = getPopulationRoster(state, 1).find(r => r.key === rowKey);
+  if (!row || !Array.isArray(row.idleTargets) || row.idleTargets.length === 0) {
+    uiState.popRosterOpen = false;
+    refreshHud();
+    return;
+  }
+
+  closeMenuDrawer();
+  uiState.popRosterOpen = false;
+  uiState.wallBuildMode = false;
+  uiState.wallValidTiles = null;
+
+  const list = row.idleTargets;
+  const activeEntityId = row.kind === 'building' ? uiState.selectedTowerId : uiState.selectedUnitId;
+  let pickIdx = 0;
+  const curIdx = list.findIndex(t => t.id === activeEntityId);
+  if (curIdx >= 0) {
+    pickIdx = (curIdx + 1) % list.length;
+  } else {
+    pickIdx = (popRosterCursors[rowKey] || 0) % list.length;
+  }
+  popRosterCursors[rowKey] = pickIdx + 1;
+
+  const target = list[pickIdx];
+  const minFocusZoom = getDefaultGameplayZoom(state.size);
+  const focusZoom = Math.max(renderer.camera.zoom, minFocusZoom);
+  const now = performance.now();
+  uiState.focusPulse = {
+    x: target.x,
+    y: target.y,
+    start: now,
+    until: now + 1150
+  };
+  renderer.animateToTile(target.x, target.y, focusZoom, 260);
+  updateZoomReadout();
+  selectTile(target.x, target.y, { activateEntity: true, openPopover: 'auto' });
+}
+
+function renderPopRosterPopover(myTurn) {
+  if (!popRosterPopoverEl || !popRosterListEl || !state) return;
+  if (!uiState.popRosterOpen || state.winner) {
+    popRosterPopoverEl.classList.remove('open');
+    return;
+  }
+
+  const p1 = state.players[1];
+  const fac = FACTIONS[p1.faction];
+  const pop = getPopulationStatus(state, 1);
+  const mustSac = myTurn && pop.mustSacrifice;
+  const rows = getPopulationRoster(state, 1);
+
+  if (popRosterTitleEl) {
+    popRosterTitleEl.textContent = `Army Roster · ${pop.current}/${pop.cap} Pop`;
+  }
+
+  if (rows.length === 0) {
+    popRosterListEl.innerHTML = `<div class="pop-roster-empty">No active units or Guard Towers.</div>`;
+    return;
+  }
+
+  popRosterListEl.innerHTML = rows
+    .map(row => {
+      const hasIdle = row.idle > 0;
+      const canJump = Boolean(myTurn && !mustSac && hasIdle && row.idleTargets.length > 0);
+      const spriteSrc =
+        row.kind === 'building'
+          ? `./assets/sprites/building_${fac.spritePrefix}_${row.key}.png`
+          : row.key === 'donkey'
+          ? `./assets/sprites/npc_trading_donkey.png?v=${BUILD_ASSET_VERSION}`
+          : `./assets/sprites/${getUnitSpriteFilename(p1.faction, row.key)}`;
+      const innerHtml = `
+        <span class="pop-roster-left">
+          <img class="pop-roster-thumb" src="${spriteSrc}" alt="${escapeHtml(row.label)}" />
+          <span class="pop-roster-meta">
+            <span class="pop-roster-name" style="display:block;">${escapeHtml(row.label)}</span>
+            <span class="pop-roster-sub ${hasIdle ? 'has-idle' : ''}" style="display:block;">${escapeHtml(row.subtitle)}</span>
+          </span>
+        </span>
+        <span class="pop-roster-ratio ${hasIdle ? 'has-idle' : ''}" title="${row.idle} idle / unused : ${row.used} occupied / used">
+          <span class="ratio-idle">${row.idle}</span><span class="ratio-sep">:</span><span class="ratio-used">${row.used}</span>
+        </span>
+      `;
+      if (canJump) {
+        return `<button type="button" class="pop-roster-row is-jumpable" data-roster-jump="${escapeHtml(row.key)}" title="Tap to select next idle ${escapeHtml(row.label)}">${innerHtml}</button>`;
+      }
+      return `<div class="pop-roster-row">${innerHtml}</div>`;
+    })
+    .join('');
+
+  popRosterListEl.querySelectorAll('[data-roster-jump]').forEach(btn => {
+    btn.addEventListener('click', e => {
+      e.stopPropagation();
+      focusNextIdleRosterType(btn.dataset.rosterJump);
+    });
+  });
 }
 
 function renderTopTerrainBar() {

@@ -38,6 +38,7 @@ import {
   getPopulationCap,
   countTeamPopulation,
   getPopulationStatus,
+  getPopulationRoster,
   isMandatorySacrificeActive,
   canEndTurn,
   sacrificeUnit,
@@ -2080,4 +2081,85 @@ test('DEC-033: Explicit Terrain-Specific Civilian Harvesting (Chop Wood / Hunt /
   assert.equal(s.grid[5][5], 'mountain_plain');
   assert.equal(v.harvesting, false);
 });
+
+test('DEC-034: getPopulationRoster Idle:Used ratios, 0-count omission, Wagon passengers as used, Guard Towers & Option A 3-case subtitles', () => {
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 934 });
+
+  // 1. Prompt Scenario: 5 Civilians all chopping wood (0:5), 2 Archers (1 unmoved, 1 moved -> 1:1), 3 Spearmen all attacked (0:3)
+  s.units = [
+    { id: 3401, x: 1, y: 10, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 3402, x: 2, y: 10, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 3403, x: 3, y: 10, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 3404, x: 4, y: 10, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 3405, x: 5, y: 10, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] },
+    { id: 3406, x: 6, y: 10, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 3407, x: 7, y: 10, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: true, acted: true, cargo: [] },
+    { id: 3408, x: 8, y: 10, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: true, acted: true, cargo: [] },
+    { id: 3409, x: 9, y: 10, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: true, acted: true, cargo: [] },
+    { id: 3410, x: 10, y: 10, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: true, acted: true, cargo: [] },
+    { id: 3499, x: 14, y: 1, team: 2, faction: 'greeks', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: false, cargo: [] }
+  ];
+
+  const r1 = getPopulationRoster(s, 1);
+  // Strictly 3 rows — zero-count Knights, Scouts, Cavalry, Wagons, Catapults, Rams, Donkey, and Guard Towers are omitted!
+  assert.deepEqual(
+    r1.map(r => ({ key: r.key, idle: r.idle, used: r.used, subtitle: r.subtitle })),
+    [
+      { key: 'villager', idle: 0, used: 5, subtitle: 'All 5 working' },
+      { key: 'spearman', idle: 0, used: 3, subtitle: 'All 3 used' },
+      { key: 'archer', idle: 1, used: 1, subtitle: '1 ready · 1 used' }
+    ]
+  );
+  assert.equal(r1.find(r => r.key === 'archer').idleTargets[0].id, 3406);
+
+  // 2. Add 1 idle Civilian (making 1:5), 2 ready Cavalry (All 2 ready), 1 ready Wagon carrying 1 Knight + 1 Spearman inside (passengers = used),
+  //    1 live Trade Donkey (0:1 Auto-caravan), and 2 Guard Towers (1 ready, 1 fired -> 1:1)
+  s.units.push(
+    { id: 3411, x: 1, y: 11, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: false, cargo: [] },
+    { id: 3412, x: 2, y: 11, team: 1, faction: 'egyptians', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 3413, x: 3, y: 11, team: 1, faction: 'egyptians', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    {
+      id: 3414,
+      x: 4,
+      y: 11,
+      team: 1,
+      faction: 'egyptians',
+      type: 'wagon',
+      hp: 10,
+      maxHp: 10,
+      moved: false,
+      acted: false,
+      cargo: [
+        { id: 3415, team: 1, faction: 'egyptians', type: 'knight', hp: 9, maxHp: 10, moved: false, acted: false, cargo: [] },
+        { id: 3416, team: 1, faction: 'egyptians', type: 'spearman', hp: 8, maxHp: 10, moved: false, acted: false, cargo: [] }
+      ]
+    },
+    { id: 3417, x: 5, y: 11, team: 1, faction: 'egyptians', type: 'donkey', hp: 5, maxHp: 5, moved: true, acted: true, cargo: [] }
+  );
+  s.buildings.push(
+    { id: 3501, x: 6, y: 11, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, acted: false, underConstruction: false },
+    { id: 3502, x: 7, y: 11, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, acted: true, underConstruction: false }
+  );
+
+  const r2 = getPopulationRoster(s, 1);
+  assert.deepEqual(
+    r2.map(r => ({ key: r.key, idle: r.idle, used: r.used, subtitle: r.subtitle })),
+    [
+      { key: 'villager', idle: 1, used: 5, subtitle: '1 idle · 5 working' },
+      { key: 'spearman', idle: 0, used: 4, subtitle: 'All 4 used' }, // 3 on map + 1 inside Wagon
+      { key: 'archer', idle: 1, used: 1, subtitle: '1 ready · 1 used' },
+      { key: 'knight', idle: 0, used: 1, subtitle: '1 used' }, // passenger inside Wagon counted as used!
+      { key: 'cavalry', idle: 2, used: 0, subtitle: 'All 2 ready' },
+      { key: 'wagon', idle: 1, used: 0, subtitle: '1 ready' },
+      { key: 'donkey', idle: 0, used: 1, subtitle: 'Auto-caravan' },
+      { key: 'tower', idle: 1, used: 1, subtitle: '1 ready · 1 used' }
+    ]
+  );
+
+  // Sum of all roster rows equals total population usage 100%
+  const sumRosterPop = r2.reduce((acc, row) => acc + row.total, 0);
+  assert.equal(sumRosterPop, countTeamPopulation(s, 1));
+  assert.equal(r2.find(r => r.key === 'tower').idleTargets[0].id, 3501);
+});
+
 

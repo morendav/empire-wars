@@ -1324,6 +1324,28 @@ html, body {
   display: inline-block;
 }
 
+.pop-chip {
+  padding: 2px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(217, 164, 65, 0.46);
+  background: rgba(229, 169, 59, 0.12);
+  color: var(--text-ivory);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, box-shadow 0.14s ease;
+}
+
+.pop-chip:hover {
+  background: rgba(229, 169, 59, 0.24);
+  border-color: rgba(253, 230, 138, 0.78);
+}
+
+.pop-chip.active {
+  background: rgba(229, 169, 59, 0.28);
+  border-color: #fde68a;
+  box-shadow: 0 0 10px rgba(229, 169, 59, 0.32);
+}
+
 .pop-chip-icon {
   width: 17px;
   height: 17px;
@@ -1337,10 +1359,246 @@ html, body {
 
 .pop-chip.over-cap {
   color: #fca5a5;
+  border-color: rgba(248, 113, 113, 0.65);
+  background: rgba(127, 29, 29, 0.36);
 }
 
 .pop-chip.over-cap .pop-chip-icon {
   color: #f87171;
+}
+
+/* Bottom-Anchored Population & Army Roster Mini-Menu (DEC-034) */
+.pop-roster-popover {
+  position: absolute;
+  bottom: 10px;
+  left: 12px;
+  width: min(344px, calc(100% - 16px));
+  display: none;
+  flex-direction: column;
+  padding: 10px;
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(20, 28, 40, 0.97) 0%, rgba(12, 18, 27, 0.98) 100%);
+  border: 1.5px solid rgba(217, 164, 65, 0.72);
+  box-shadow: 0 14px 34px rgba(0, 0, 0, 0.72);
+  backdrop-filter: blur(6px);
+  z-index: 26;
+}
+
+.pop-roster-popover.open {
+  display: flex;
+}
+
+.pop-roster-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 7px;
+  margin-bottom: 7px;
+  border-bottom: 1px solid rgba(226, 212, 183, 0.14);
+}
+
+.pop-roster-title-group {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.pop-roster-title {
+  font-size: 0.76rem;
+  font-weight: 900;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  color: var(--accent-gold-bright);
+  white-space: nowrap;
+}
+
+.pop-roster-legend {
+  font-size: 0.68rem;
+  font-weight: 800;
+  padding: 1.5px 6px;
+  border-radius: 5px;
+  background: rgba(8, 12, 18, 0.65);
+  border: 1px solid rgba(226, 212, 183, 0.16);
+  color: #94a3b8;
+  white-space: nowrap;
+}
+
+.pop-roster-legend .legend-idle {
+  color: #4ade80;
+}
+
+.pop-roster-legend .legend-used {
+  color: var(--text-sand);
+}
+
+.pop-roster-close {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  border: 1px solid rgba(226, 212, 183, 0.2);
+  background: rgba(255, 255, 255, 0.06);
+  color: var(--text-sand);
+  font-size: 0.78rem;
+  font-weight: 800;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  transition: background 0.12s ease, border-color 0.12s ease;
+}
+
+.pop-roster-close:hover {
+  background: rgba(255, 255, 255, 0.16);
+  border-color: var(--accent-gold-bright);
+  color: #ffffff;
+}
+
+.pop-roster-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  max-height: min(296px, calc(100vh - 220px));
+  max-height: min(296px, calc(100dvh - 220px));
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(229, 169, 59, 0.72) rgba(10, 15, 23, 0.7);
+}
+
+.pop-roster-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 9px;
+  width: 100%;
+  padding: 6px 8px;
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(226, 212, 183, 0.13);
+  color: var(--text-ivory);
+  font-family: inherit;
+  text-align: left;
+}
+
+.pop-roster-row.is-jumpable {
+  cursor: pointer;
+  border-color: rgba(74, 222, 128, 0.34);
+  transition: background 0.12s ease, border-color 0.12s ease, transform 0.08s ease;
+}
+
+.pop-roster-row.is-jumpable:hover {
+  background: rgba(34, 197, 94, 0.14);
+  border-color: rgba(134, 239, 172, 0.65);
+}
+
+.pop-roster-row.is-jumpable:active {
+  transform: scale(0.99);
+}
+
+.pop-roster-left {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.pop-roster-thumb {
+  width: 32px;
+  height: 32px;
+  border-radius: 7px;
+  background: rgba(8, 12, 18, 0.8);
+  border: 1px solid rgba(217, 164, 65, 0.45);
+  object-fit: contain;
+  flex-shrink: 0;
+}
+
+.pop-roster-meta {
+  min-width: 0;
+}
+
+.pop-roster-name {
+  font-size: 0.78rem;
+  font-weight: 800;
+  color: var(--text-ivory);
+  line-height: 1.2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pop-roster-sub {
+  font-size: 0.69rem;
+  font-weight: 700;
+  color: #cbd5e1;
+  line-height: 1.25;
+  margin-top: 1px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.pop-roster-sub.has-idle {
+  color: #bbf7d0;
+}
+
+.pop-roster-ratio {
+  flex-shrink: 0;
+  padding: 3px 9px;
+  border-radius: 7px;
+  background: rgba(8, 12, 18, 0.65);
+  border: 1px solid rgba(226, 212, 183, 0.18);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.78rem;
+  font-weight: 900;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.pop-roster-ratio.has-idle {
+  background: rgba(6, 78, 59, 0.55);
+  border-color: rgba(74, 222, 128, 0.52);
+}
+
+.pop-roster-ratio .ratio-idle {
+  color: #64748b;
+}
+
+.pop-roster-ratio.has-idle .ratio-idle {
+  color: #4ade80;
+}
+
+.pop-roster-ratio .ratio-sep {
+  color: rgba(226, 212, 183, 0.42);
+  margin: 0 2px;
+}
+
+.pop-roster-ratio .ratio-used {
+  color: var(--text-sand);
+}
+
+.pop-roster-empty {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  text-align: center;
+  padding: 8px 4px;
+}
+
+.pop-roster-caret {
+  position: absolute;
+  bottom: -6.5px;
+  left: 50%;
+  width: 11px;
+  height: 11px;
+  background: #0c121b;
+  border-right: 1.5px solid rgba(217, 164, 65, 0.72);
+  border-bottom: 1.5px solid rgba(217, 164, 65, 0.72);
+  transform: translateX(-50%) rotate(45deg);
+  pointer-events: none;
 }
 
 /* Floating Move / Attack / Mandatory-Sacrifice Pills */
