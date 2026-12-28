@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227s';
+} from './constants.js?v=20261227t';
 import {
   createGameState,
   restartGameState,
@@ -79,13 +79,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227s';
-import { runAiTurn } from './ai.js?v=20261227s';
-import { VfxManager } from './vfx.js?v=20261227s';
-import { BattlefieldRenderer } from './renderer.js?v=20261227s';
-import { unitAudio } from './audio.js?v=20261227s';
+} from './engine.js?v=20261227t';
+import { runAiTurn } from './ai.js?v=20261227t';
+import { VfxManager } from './vfx.js?v=20261227t';
+import { BattlefieldRenderer } from './renderer.js?v=20261227t';
+import { unitAudio } from './audio.js?v=20261227t';
 
-const BUILD_ASSET_VERSION = '20261227s';
+const BUILD_ASSET_VERSION = '20261227t';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -199,13 +199,13 @@ const BUILD_ASSET_VERSION = '20261227s';
     sec.id = 'setupEcosystemSection';
     sec.innerHTML = `
       <div style="font-size:0.74rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);margin-top:12px;">
-        6. Natural Resource Exhaustion &amp; Regrowth
+        6. Natural Proliferation
       </div>
       <div class="density-slider-card" style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-top:6px;">
         <div>
-          <div style="font-weight:800;font-size:0.83rem;color:var(--text-ivory);">Exhaustible Tiles &amp; Baby Regrowth</div>
+          <div id="setupExhaustionTitle" style="font-weight:800;font-size:0.83rem;color:var(--text-ivory);">Natural Resources Exhaust &amp; Proliferate</div>
           <div id="setupExhaustionDesc" style="font-size:0.71rem;color:var(--text-sand);margin-top:2px;line-height:1.34;">
-            ON: Tiles hold 10 harvests; untouched nature sprouts babies every 5–10 days (+3 recovery if harvested).
+            ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days up to 1.25× starting count (+3 recovery if harvested).
           </div>
         </div>
         <button id="setupExhaustionSwitch" type="button" class="pill-switch on" role="switch" aria-checked="true" style="flex-shrink:0;">
@@ -215,6 +215,20 @@ const BUILD_ASSET_VERSION = '20261227s';
       </div>
     `;
     playstyleCards.insertAdjacentElement('afterend', sec);
+  } else {
+    // Self-heal cached index.html text for the renamed toggle
+    const sec = document.getElementById('setupEcosystemSection');
+    if (sec) {
+      const heading = sec.firstElementChild;
+      if (heading && heading.textContent.includes('Natural Resource Exhaustion')) {
+        heading.textContent = '6. Natural Proliferation';
+      }
+      const descEl = document.getElementById('setupExhaustionDesc');
+      const titleEl = document.getElementById('setupExhaustionTitle') || descEl?.previousElementSibling;
+      if (titleEl) {
+        titleEl.textContent = 'Natural Resources Exhaust & Proliferate';
+      }
+    }
   }
 
   const fogCheckbox = document.getElementById('setupFogCheckbox');
@@ -225,8 +239,8 @@ const BUILD_ASSET_VERSION = '20261227s';
       exhLabel.id = 'setupExhaustionFooterLabel';
       exhLabel.style.cssText =
         'font-size:0.78rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:4px;cursor:pointer;';
-      exhLabel.title = 'Toggle 10-harvest resource exhaustion & baby regrowth';
-      exhLabel.innerHTML = `<input id="setupExhaustionCheckbox" type="checkbox" checked /> Exhaustion`;
+      exhLabel.title = 'Toggle Natural Resources Exhaust & Proliferate';
+      exhLabel.innerHTML = `<input id="setupExhaustionCheckbox" type="checkbox" checked /> Proliferate`;
       fogLabel.insertAdjacentElement('afterend', exhLabel);
     }
   }
@@ -4238,8 +4252,8 @@ function syncSetupExhaustionToggleUI() {
   if (cb) cb.checked = chosenResourceExhaustion;
   if (desc) {
     desc.textContent = chosenResourceExhaustion
-      ? 'ON: Tiles hold 10 harvests; untouched nature sprouts babies every 5–10 days (+3 recovery if harvested).'
-      : 'OFF: Classic infinite resource tiles; nature does not exhaust or spawn baby tiles.';
+      ? 'ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days up to 1.25× starting count (+3 recovery if harvested).'
+      : 'OFF: Classic infinite resource tiles; nature does not exhaust or proliferate.';
   }
 }
 

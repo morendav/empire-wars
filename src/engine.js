@@ -12,6 +12,7 @@ import {
   NATURE_CYCLE_TURNS,
   NATURE_BABY_GROW_TURNS,
   NATURE_SPAWN_CHANCE,
+  NATURE_CARRYING_CAPACITY_MULT,
   NATURE_CROWDING_CAP,
   TERRAIN_TYPES,
   UNIT_TYPES,
@@ -19,13 +20,29 @@ import {
   WALL_SHAPES,
   COMBAT_MATCHUPS,
   getTerrainVariantIndex
-} from './constants.js?v=20261227h';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227h';
+} from './constants.js?v=20261227t';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227t';
 
 export function createInitialTileCharges(grid) {
   return grid.map(row =>
     row.map(tId => (TERRAIN_TYPES[tId]?.resource ? MAX_RESOURCE_CHARGES : 0))
   );
+}
+
+export function countNatureCategoryTiles(grid) {
+  const counts = { forest: 0, food: 0 };
+  if (!Array.isArray(grid)) return counts;
+  for (let y = 0; y < grid.length; y++) {
+    const row = grid[y];
+    if (!Array.isArray(row)) continue;
+    for (let x = 0; x < row.length; x++) {
+      const cat = TERRAIN_TYPES[row[x]]?.natureCategory;
+      if (cat === 'forest' || cat === 'food') {
+        counts[cat]++;
+      }
+    }
+  }
+  return counts;
 }
 
 export function createEmptyBabyTurns(size) {
@@ -209,6 +226,7 @@ export function createGameState({
     tileVariants: initialVariants.map(row => [...row]),
     tileCharges: createInitialTileCharges(mapData.grid),
     babyTurns: createEmptyBabyTurns(mapData.size || resolvedSize),
+    natureInitialCounts: countNatureCategoryTiles(mapData.grid),
     day: 1,
     activeTeam: 1, // 1 = Human Player, 2 = AI Opponent
     fogOfWar,
@@ -1730,7 +1748,7 @@ export function getBuildableByVillager(state, villagerId) {
   const terrain = state.grid[v.y][v.x];
   const tDef = TERRAIN_TYPES[terrain];
   if (terrain === 'town_site') return ['town'];
-  if (terrain === 'prairie' || tDef?.isBaby) {
+  if (terrain === 'prairie' || Boolean(tDef?.natureCategory)) {
     return ['house', 'barracks', 'stables', 'workshop', 'tower'];
   }
   return [];
@@ -1764,8 +1782,10 @@ export function startVillagerBuild(state, villagerId, buildingType) {
   spendResources(state, v.team, cost);
 
   const curTerrain = state.grid[v.y][v.x];
-  const clearedBaby = Boolean(TERRAIN_TYPES[curTerrain]?.isBaby);
-  if (clearedBaby) {
+  const curDef = TERRAIN_TYPES[curTerrain];
+  const clearedBaby = Boolean(curDef?.isBaby);
+  const clearedNature = Boolean(curDef?.natureCategory);
+  if (clearedNature) {
     state.grid[v.y][v.x] = 'prairie';
     if (state.tileCharges?.[v.y]) state.tileCharges[v.y][v.x] = 0;
     if (state.babyTurns?.[v.y]) state.babyTurns[v.y][v.x] = 0;
@@ -1799,7 +1819,7 @@ export function startVillagerBuild(state, villagerId, buildingType) {
   v.harvesting = false;
   v.moved = true;
   v.acted = true;
-  return { ok: true, building: site, cost, clearedBaby };
+  return { ok: true, building: site, cost, clearedBaby, clearedNature, clearedTerrain: clearedNature ? curTerrain : null };
 }
 
 /**
@@ -2825,11 +2845,20 @@ export function advanceNatureCycleOnNewDay(state) {
 
     const seed = state.matchConfig?.seed || 1;
     const forestVariantCount = TERRAIN_TYPES.forest.sprites?.length || 5;
+    const currentCounts = countNatureCategoryTiles(state.grid);
+    const initialCounts =
+      state.natureInitialCounts || countNatureCategoryTiles(state.matchConfig?.initialGrid || state.grid);
 
     for (const [px, py] of parents) {
       const pId = state.grid[py][px];
       const pDef = TERRAIN_TYPES[pId];
       if (!pDef?.babyTerrain) continue;
+
+      const cat = pDef.natureCategory;
+      if (cat === 'forest' || cat === 'food') {
+        const cap = Math.ceil((initialCounts[cat] || 0) * NATURE_CARRYING_CAPACITY_MULT);
+        if (cap > 0 && currentCounts[cat] >= cap) continue;
+      }
 
       let sameCatNeighbors = 0;
       const openPlains = [];
@@ -2859,6 +2888,9 @@ export function advanceNatureCycleOnNewDay(state) {
       state.grid[by][bx] = pDef.babyTerrain;
       state.tileCharges[by][bx] = 0;
       state.babyTurns[by][bx] = NATURE_BABY_GROW_TURNS;
+      if (cat === 'forest' || cat === 'food') {
+        currentCounts[cat]++;
+      }
       if (pDef.babyTerrain === 'forest_baby') {
         state.tileVariants[by][bx] = getTerrainVariantIndex(
           seed,
@@ -3437,6 +3469,12 @@ export function serializeGameState(state) {
     babyTurns: Array.isArray(state.babyTurns)
       ? state.babyTurns.map(row => [...row])
       : undefined,
+    natureInitialCounts: state.natureInitialCounts
+      ? {
+          forest: Number(state.natureInitialCounts.forest) || 0,
+          food: Number(state.natureInitialCounts.food) || 0
+        }
+      : countNatureCategoryTiles(state.matchConfig?.initialGrid || state.grid),
     day: state.day,
     activeTeam: state.activeTeam,
     fogOfWar: Boolean(state.fogOfWar),
@@ -3551,6 +3589,15 @@ export function deserializeGameState(snapshot) {
     tileVariants: hydratedVariants,
     tileCharges: hydratedCharges,
     babyTurns: hydratedBabyTurns,
+    natureInitialCounts:
+      snapshot.natureInitialCounts &&
+      typeof snapshot.natureInitialCounts.forest === 'number' &&
+      typeof snapshot.natureInitialCounts.food === 'number'
+        ? {
+            forest: snapshot.natureInitialCounts.forest,
+            food: snapshot.natureInitialCounts.food
+          }
+        : countNatureCategoryTiles(snapshot.matchConfig?.initialGrid || snapshot.grid),
     day: Math.max(1, Number(snapshot.day) || 1),
     activeTeam: snapshot.activeTeam === 2 ? 2 : 1,
     fogOfWar: Boolean(snapshot.fogOfWar),

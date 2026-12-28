@@ -55,6 +55,7 @@ import {
   startDonkeySpawn,
   getTileCharges,
   getBabyTurnsLeft,
+  countNatureCategoryTiles,
   advanceNatureCycleOnNewDay,
   endTurn
 } from '../src/engine.js';
@@ -63,6 +64,8 @@ import {
   UNIT_TYPES,
   TERRAIN_TYPES,
   MAX_RESOURCE_CHARGES,
+  NATURE_SPAWN_CHANCE,
+  NATURE_CARRYING_CAPACITY_MULT,
   getTerrainSpriteFilename
 } from '../src/constants.js';
 import { runAiTurn } from '../src/ai.js';
@@ -549,13 +552,13 @@ test('DEC-020 & CRIT-017: Population Cap (HQ +5 / Town +3 / House +5), Plains-on
     { current: 2, cap: 5 }
   );
 
-  // 2. Houses are ONLY buildable on Prairie (Plains), NOT on Forest, Mountain, Food, Water, or Town Site
+  // 2. Houses are NOT buildable on Mountain, Water, or Town Site (Plains & nature tiles allowed per DEC-038)
   const v1 = s.units.filter(u => u.team === 1 && u.type === 'villager')[0];
   const v2 = s.units.filter(u => u.team === 1 && u.type === 'villager')[1];
   v1.x = 6; v1.y = 6;
   v2.x = 7; v2.y = 6;
 
-  s.grid[6][6] = 'forest';
+  s.grid[6][6] = 'mountain';
   assert.equal(getBuildableByVillager(s, v1.id).includes('house'), false);
   assert.equal(startVillagerBuild(s, v1.id, 'house').ok, false);
 
@@ -1643,7 +1646,7 @@ test('DEC-028: Resource Exhaustion (10 harvests), Toggle OFF mode, 1-to-1 Baby R
   // Step through Days 2..5 (Sprout #1 on Day 5) and if any species skipped the 50% coin flip, try extra sprout cycles
   // Verify every sprouted baby strictly matches its exact parent species AND matures 5 days later into that exact adult!
   const verifiedSpecies = new Set();
-  for (const cycleSeed of [604, 605, 606, 607, 608, 609]) {
+  for (const cycleSeed of [604, 605, 606, 607, 608, 609, 610, 611, 612, 613, 614, 615]) {
     sNat.matchConfig.seed = cycleSeed;
     sNat.natureRngSeq = 0;
     for (let y = 0; y < sNat.size; y++) {
@@ -2335,6 +2338,108 @@ test('DEC-036 & DEC-037: One-Tap Move & Attack best-cover approach and Pre-Actio
   const blockedUndo = undoUnitMove(s, 4006, 2, 7, true);
   assert.equal(blockedUndo.ok, false);
 });
+
+test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.25x Global Carrying Capacity (40% sprout)', () => {
+  assert.equal(NATURE_SPAWN_CHANCE, 0.4);
+  assert.equal(NATURE_CARRYING_CAPACITY_MULT, 1.25);
+
+  const s = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'greeks',
+    mapSize: 'small',
+    seed: 202
+  });
+  s.players[1].resources = { meat: 50, wood: 50, coin: 50 };
+  s.buildings = s.buildings.filter(b => b.type === 'hq');
+  s.units = [];
+
+  // 1. Civilians can build on forest, food (Orchard), food_deer, and food_bunnies, clearing each to prairie
+  const buildableNatureTerrains = ['forest', 'food', 'food_deer', 'food_bunnies'];
+  buildableNatureTerrains.forEach((tId, idx) => {
+    const x = 3 + idx * 2;
+    const y = 6;
+    s.grid[y][x] = tId;
+    s.tileCharges[y][x] = MAX_RESOURCE_CHARGES;
+    const v = {
+      id: 5000 + idx,
+      x,
+      y,
+      team: 1,
+      faction: 'egyptians',
+      type: 'villager',
+      hp: 10,
+      maxHp: 10,
+      moved: false,
+      acted: false,
+      cargo: []
+    };
+    s.units.push(v);
+    const opts = getBuildableByVillager(s, v.id);
+    assert.ok(opts.includes('house'), `Villager should be able to build House on ${tId}`);
+    assert.ok(opts.includes('barracks'), `Villager should be able to build Barracks on ${tId}`);
+    const res = startVillagerBuild(s, v.id, 'house');
+    assert.equal(res.ok, true);
+    assert.equal(res.clearedNature, true);
+    assert.equal(res.clearedTerrain, tId);
+    assert.equal(s.grid[y][x], 'prairie');
+    assert.equal(getTileCharges(s, x, y), 0);
+  });
+
+  // Mountains & Water remain non-buildable
+  s.grid[8][3] = 'mountain';
+  s.grid[8][5] = 'mountain_rock';
+  s.grid[8][7] = 'water';
+  const vMtn = { id: 5010, x: 3, y: 8, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const vRock = { id: 5011, x: 5, y: 8, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(vMtn, vRock);
+  assert.deepEqual(getBuildableByVillager(s, 5010), []);
+  assert.deepEqual(getBuildableByVillager(s, 5011), []);
+
+  // 2. Global Carrying Capacity (1.25x initial count per category) caps Forest & Food proliferation
+  const capState = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'greeks',
+    mapSize: 'small',
+    seed: 303
+  });
+  for (let y = 0; y < capState.size; y++) {
+    for (let x = 0; x < capState.size; x++) {
+      capState.grid[y][x] = 'prairie';
+      capState.tileCharges[y][x] = 0;
+      capState.babyTurns[y][x] = 0;
+    }
+  }
+  capState.buildings = [];
+  capState.units = [];
+  // Set initial counts = 4 each -> cap = Math.ceil(4 * 1.25) = 5 each
+  capState.natureInitialCounts = { forest: 4, food: 4 };
+  // Place 5 full-charge Forests (already at cap 5) and 4 full-charge Deer (1 slot left below cap 5)
+  const forestCoords = [[2, 2], [5, 2], [8, 2], [11, 2], [2, 5]];
+  for (const [fx, fy] of forestCoords) {
+    capState.grid[fy][fx] = 'forest';
+    capState.tileCharges[fy][fx] = MAX_RESOURCE_CHARGES;
+  }
+  const foodCoords = [[2, 9], [5, 9], [8, 9], [11, 9]];
+  for (const [dx, dy] of foodCoords) {
+    capState.grid[dy][dx] = 'food_deer';
+    capState.tileCharges[dy][dx] = MAX_RESOURCE_CHARGES;
+  }
+
+  // Run multiple Day-5 cycles to give RNG plenty of chances
+  for (let cycle = 0; cycle < 5; cycle++) {
+    capState.day = 5 + cycle * 10;
+    advanceNatureCycleOnNewDay(capState);
+  }
+  const afterCounts = countNatureCategoryTiles(capState.grid);
+  assert.equal(afterCounts.forest, 5, 'Forest at 1.25x cap (5) must not sprout any additional babies');
+  assert.ok(afterCounts.food <= 5, 'Food must never exceed 1.25x cap (5)');
+  assert.equal(afterCounts.food, 5, 'Food below cap (4 -> 5) should sprout up to cap 5 and then stop');
+
+  // 3. natureInitialCounts persists across Save/Load round-trip
+  const rt = deserializeGameState(serializeGameState(capState));
+  assert.deepEqual(rt.natureInitialCounts, { forest: 4, food: 4 });
+});
+
 
 
 

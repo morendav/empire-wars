@@ -132,7 +132,8 @@ export const MAX_RESOURCE_CHARGES = 10;
 export const NATURE_RECOVERY_AMOUNT = 3;
 export const NATURE_CYCLE_TURNS = 10;
 export const NATURE_BABY_GROW_TURNS = 5;
-export const NATURE_SPAWN_CHANCE = 0.5;
+export const NATURE_SPAWN_CHANCE = 0.4;
+export const NATURE_CARRYING_CAPACITY_MULT = 1.25;
 export const NATURE_CROWDING_CAP = {
   forest: 4,
   food: 2
