@@ -1165,6 +1165,38 @@ export function waitUnit(state, unitId) {
   return true;
 }
 
+/**
+ * Reverts a pre-action unit move back to its starting tile (DEC-037).
+ * Caller enforces Fog-of-War reveal lock (no undo if the move spotted a previously hidden enemy).
+ */
+export function undoUnitMove(state, unitId, fromX, fromY, wasHarvesting = false) {
+  if (!state || state.winner) return { ok: false, reason: 'Match has ended.' };
+  const unit = getUnitById(state, unitId);
+  if (!unit || unit.team !== state.activeTeam) return { ok: false, reason: 'Invalid unit.' };
+  if (isMandatorySacrificeActive(state, unit.team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+  if (!unit.moved || unit.acted) {
+    return { ok: false, reason: 'Unit cannot undo move after acting.' };
+  }
+  if (fromX < 0 || fromX >= state.size || fromY < 0 || fromY >= state.size) {
+    return { ok: false, reason: 'Invalid origin tile.' };
+  }
+  const occ = getUnitAt(state, fromX, fromY);
+  if (occ && occ.id !== unit.id) {
+    return { ok: false, reason: 'Origin tile is occupied.' };
+  }
+
+  unit.x = fromX;
+  unit.y = fromY;
+  unit.moved = false;
+  unit.acted = false;
+  if (unit.type === 'villager') {
+    unit.harvesting = Boolean(wasHarvesting);
+  }
+  return { ok: true, unit };
+}
+
 export function getWagonDropTiles(state, wagonId) {
   const wagon = getUnitById(state, wagonId);
   if (!wagon || wagon.type !== 'wagon' || wagon.cargo.length === 0) return [];
@@ -1422,6 +1454,76 @@ export function previewCombat(state, attackerId, targetX, targetY, isTower = fal
         : attacker.type === 'catapult'
         ? 'boulder'
         : null
+  };
+}
+
+/**
+ * One-Tap Move & Attack Shortcut (DEC-036):
+ * For an unmoved melee unit, finds the best reachable orthogonally adjacent square to attack `(targetX, targetY)`,
+ * preferring highest Terrain Cover stars and breaking ties by shortest walk distance.
+ */
+export function findBestMoveAndAttackApproach(state, unitId, targetX, targetY) {
+  if (!state || state.winner) return null;
+  const unit = getUnitById(state, unitId);
+  if (!unit || unit.team !== state.activeTeam || unit.moved || unit.acted) return null;
+  if (isMandatorySacrificeActive(state, unit.team)) return null;
+
+  const uDef = UNIT_TYPES[unit.type];
+  if (!uDef || uDef.power <= 0 || uDef.ranged || uDef.automated) return null;
+
+  const { visibleTiles, visibleUnits } = computeVisibility(state, unit.team);
+  if (!visibleTiles.has(`${targetX},${targetY}`)) return null;
+
+  const enemyUnit = getUnitAt(state, targetX, targetY);
+  const enemyBldg = getBuildingAt(state, targetX, targetY);
+  const hasVisibleEnemyUnit = Boolean(enemyUnit && enemyUnit.team !== unit.team && visibleUnits.has(enemyUnit.id));
+  const hasVisibleEnemyBldg = Boolean(enemyBldg && enemyBldg.team !== unit.team);
+  if (!hasVisibleEnemyUnit && !hasVisibleEnemyBldg) return null;
+
+  const { dist, parent, stoppable } = getReachableTiles(state, unit.id);
+  const candidates = [];
+  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    const ax = targetX + dx;
+    const ay = targetY + dy;
+    if (ax < 0 || ax >= state.size || ay < 0 || ay >= state.size) continue;
+    const key = `${ax},${ay}`;
+    if (!stoppable.has(key)) continue;
+    const occ = getUnitAt(state, ax, ay);
+    if (occ && occ.id !== unit.id) continue;
+    const stars = TERRAIN_TYPES[state.grid[ay][ax]]?.stars || 0;
+    const steps = dist.get(key) ?? Infinity;
+    candidates.push({ x: ax, y: ay, stars, steps });
+  }
+
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => b.stars - a.stars || a.steps - b.steps);
+  const best = candidates[0];
+  const path = buildPath(parent, best.x, best.y);
+
+  const origX = unit.x;
+  const origY = unit.y;
+  let forecast = null;
+  try {
+    unit.x = best.x;
+    unit.y = best.y;
+    forecast = previewCombat(state, unit.id, targetX, targetY, false);
+  } finally {
+    unit.x = origX;
+    unit.y = origY;
+  }
+  if (!forecast) return null;
+
+  return {
+    fromX: origX,
+    fromY: origY,
+    moveX: best.x,
+    moveY: best.y,
+    targetX,
+    targetY,
+    path,
+    coverStars: best.stars,
+    forecast
   };
 }
 

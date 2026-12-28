@@ -6,14 +6,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   getTerrainVariantIndex
-} from './constants.js?v=20261227r';
+} from './constants.js?v=20261227s';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
   getGateOrientation
-} from './engine.js?v=20261227r';
+} from './engine.js?v=20261227s';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -923,6 +923,7 @@ export class BattlefieldRenderer {
     }
 
     // LAYER 4: Attack Target Reticles
+    let drewPendingAtkReticle = false;
     if (uiState.attackTargets && uiState.attackTargets.length > 0) {
       for (const t of uiState.attackTargets) {
         const bx = t.x * T, by = t.y * T;
@@ -930,6 +931,7 @@ export class BattlefieldRenderer {
           uiState.pendingAttack &&
           uiState.pendingAttack.targetX === t.x &&
           uiState.pendingAttack.targetY === t.y;
+        if (isPendingAtk) drewPendingAtkReticle = true;
         ctx.fillStyle = isPendingAtk ? 'rgba(250, 204, 21, 0.36)' : 'rgba(239, 68, 68, 0.28)';
         ctx.fillRect(bx + 2, by + 2, T - 4, T - 4);
         ctx.strokeStyle = isPendingAtk ? '#fde047' : '#ef4444';
@@ -937,10 +939,25 @@ export class BattlefieldRenderer {
         ctx.strokeRect(bx + 3, by + 3, T - 6, T - 6);
       }
     }
+    // DEC-036: Highlight remote target of a staged One-Tap Move & Attack
+    if (uiState.pendingAttack && !drewPendingAtkReticle) {
+      const bx = uiState.pendingAttack.targetX * T;
+      const by = uiState.pendingAttack.targetY * T;
+      ctx.fillStyle = 'rgba(239, 68, 68, 0.34)';
+      ctx.fillRect(bx + 2, by + 2, T - 4, T - 4);
+      ctx.strokeStyle = '#ef4444';
+      ctx.lineWidth = 3.2;
+      ctx.strokeRect(bx + 2.5, by + 2.5, T - 5, T - 5);
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 1.8;
+      ctx.strokeRect(bx + 5.5, by + 5.5, T - 11, T - 11);
+    }
 
-    // LAYER 5: Orthogonal Red Movement Path Arrow (locked Pending Move OR hover preview)
+    // LAYER 5: Orthogonal Red Movement Path Arrow (locked Pending Move, Move & Attack, OR hover preview)
     if (uiState.pendingMove && uiState.pendingMove.path && uiState.pendingMove.path.length >= 2) {
       this.drawPathArrow(ctx, uiState.pendingMove.path);
+    } else if (uiState.pendingAttack && uiState.pendingAttack.path && uiState.pendingAttack.path.length >= 2) {
+      this.drawPathArrow(ctx, uiState.pendingAttack.path);
     } else if (
       !uiState.standingRangePreview &&
       uiState.reachable &&

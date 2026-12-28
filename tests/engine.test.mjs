@@ -7,7 +7,9 @@ import {
   computeVisibility,
   getReachableTiles,
   moveUnit,
+  undoUnitMove,
   unloadWagon,
+  findBestMoveAndAttackApproach,
   executeCombat,
   previewCombat,
   getVillagerHarvestOption,
@@ -2161,5 +2163,178 @@ test('DEC-034: getPopulationRoster Idle:Used ratios, 0-count omission, Wagon pas
   assert.equal(sumRosterPop, countTeamPopulation(s, 1));
   assert.equal(r2.find(r => r.key === 'tower').idleTargets[0].id, 3501);
 });
+
+test('DEC-036 & DEC-037: One-Tap Move & Attack best-cover approach and Pre-Action Undo Move', () => {
+  const s = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'greeks',
+    mapSize: 'small',
+    fogOfWar: false,
+    seed: 137
+  });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+    }
+  }
+  s.units = [];
+  s.buildings = s.buildings.filter(b => b.type === 'hq');
+
+  // Set up Forest (2-star cover) at (5,4) and Prairie (1-star) at (4,5) adjacent to enemy Spearman at (5,5)
+  s.grid[4][5] = 'forest';
+
+  const myKnight = {
+    id: 4001,
+    x: 3,
+    y: 5,
+    team: 1,
+    faction: 'egyptians',
+    type: 'knight',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  };
+  const enemySpear = {
+    id: 4002,
+    x: 5,
+    y: 5,
+    team: 2,
+    faction: 'greeks',
+    type: 'spearman',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  };
+  const myArcher = {
+    id: 4003,
+    x: 2,
+    y: 5,
+    team: 1,
+    faction: 'egyptians',
+    type: 'archer',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  };
+  const myWagon = {
+    id: 4004,
+    x: 3,
+    y: 6,
+    team: 1,
+    faction: 'egyptians',
+    type: 'wagon',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  };
+  const farEnemy = {
+    id: 4005,
+    x: 11,
+    y: 5,
+    team: 2,
+    faction: 'greeks',
+    type: 'spearman',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  };
+  s.units.push(myKnight, enemySpear, myArcher, myWagon, farEnemy);
+
+  // 1. Knight (Move 4) prefers Forest (5,4, cover 2) over closer Prairie (4,5, cover 1)
+  const app = findBestMoveAndAttackApproach(s, 4001, 5, 5);
+  assert.ok(app, 'Knight should find Move & Attack approach to enemy Spearman');
+  assert.equal(app.moveX, 5);
+  assert.equal(app.moveY, 4);
+  assert.equal(app.coverStars, 2);
+  assert.ok(app.path.length >= 2);
+  assert.deepEqual(app.path[0], [3, 5]);
+  assert.deepEqual(app.path[app.path.length - 1], [5, 4]);
+  assert.ok(app.forecast && app.forecast.damage > 0);
+  // Original knight coordinates must remain untouched by forecast calculation
+  assert.equal(myKnight.x, 3);
+  assert.equal(myKnight.y, 5);
+
+  // 2. When cover is tied (remove Forest), Knight breaks ties by shortest walk distance -> (4,5)
+  s.grid[4][5] = 'prairie';
+  const appTie = findBestMoveAndAttackApproach(s, 4001, 5, 5);
+  assert.ok(appTie);
+  assert.equal(appTie.moveX, 4);
+  assert.equal(appTie.moveY, 5);
+
+  // 3. Guardrails: Ranged Archer, 0-power Wagon, and out-of-reach enemy return null
+  assert.equal(findBestMoveAndAttackApproach(s, 4003, 5, 5), null);
+  assert.equal(findBestMoveAndAttackApproach(s, 4004, 5, 5), null);
+  assert.equal(findBestMoveAndAttackApproach(s, 4001, 11, 5), null);
+
+  // 4. Works against Enemy Buildings as well
+  const enemyHouse = {
+    id: 4101,
+    x: 6,
+    y: 6,
+    team: 2,
+    faction: 'greeks',
+    type: 'house',
+    hp: 10,
+    maxHp: 10,
+    acted: false,
+    underConstruction: false
+  };
+  s.buildings.push(enemyHouse);
+  const appBldg = findBestMoveAndAttackApproach(s, 4001, 6, 6);
+  assert.ok(appBldg, 'Melee unit should support One-Tap Move & Attack on enemy buildings');
+  assert.equal(appBldg.targetX, 6);
+  assert.equal(appBldg.targetY, 6);
+  assert.equal(appBldg.forecast.isBuilding, true);
+
+  // 5. DEC-037: Undo Move restores Villager position, moved=false, acted=false, and prior harvesting state
+  s.grid[7][2] = 'forest';
+  const vil = {
+    id: 4006,
+    x: 2,
+    y: 7,
+    team: 1,
+    faction: 'egyptians',
+    type: 'villager',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    harvesting: true,
+    cargo: []
+  };
+  s.units.push(vil);
+  const mv = moveUnit(s, 4006, 4, 7);
+  assert.equal(mv.ok, true);
+  assert.equal(vil.x, 4);
+  assert.equal(vil.y, 7);
+  assert.equal(vil.moved, true);
+  assert.equal(vil.acted, false);
+  assert.equal(vil.harvesting, false);
+
+  const undid = undoUnitMove(s, 4006, 2, 7, true);
+  assert.equal(undid.ok, true);
+  assert.equal(vil.x, 2);
+  assert.equal(vil.y, 7);
+  assert.equal(vil.moved, false);
+  assert.equal(vil.acted, false);
+  assert.equal(vil.harvesting, true);
+
+  // 6. Undo Move is rejected once unit has acted (e.g. Wait)
+  moveUnit(s, 4006, 4, 7);
+  waitUnit(s, 4006);
+  const blockedUndo = undoUnitMove(s, 4006, 2, 7, true);
+  assert.equal(blockedUndo.ok, false);
+});
+
 
 

@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227r';
+} from './constants.js?v=20261227s';
 import {
   createGameState,
   restartGameState,
@@ -37,10 +37,12 @@ import {
   getEnemyThreatRange,
   buildPath,
   moveUnit,
+  undoUnitMove,
   waitUnit,
   getWagonDropTiles,
   unloadWagon,
   getAttackTargets,
+  findBestMoveAndAttackApproach,
   previewCombat,
   executeCombat,
   getVillagerHarvestOption,
@@ -77,13 +79,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227r';
-import { runAiTurn } from './ai.js?v=20261227r';
-import { VfxManager } from './vfx.js?v=20261227r';
-import { BattlefieldRenderer } from './renderer.js?v=20261227r';
-import { unitAudio } from './audio.js?v=20261227r';
+} from './engine.js?v=20261227s';
+import { runAiTurn } from './ai.js?v=20261227s';
+import { VfxManager } from './vfx.js?v=20261227s';
+import { BattlefieldRenderer } from './renderer.js?v=20261227s';
+import { unitAudio } from './audio.js?v=20261227s';
 
-const BUILD_ASSET_VERSION = '20261227r';
+const BUILD_ASSET_VERSION = '20261227s';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -228,6 +230,18 @@ const BUILD_ASSET_VERSION = '20261227r';
       fogLabel.insertAdjacentElement('afterend', exhLabel);
     }
   }
+
+  // DEC-037: Self-heal Undo button inside #unitQuickPill if cached HTML lacks it
+  const waitPillBtn = document.getElementById('quickPillWaitBtn');
+  if (waitPillBtn && !document.getElementById('quickPillUndoBtn')) {
+    const undoBtn = document.createElement('button');
+    undoBtn.id = 'quickPillUndoBtn';
+    undoBtn.type = 'button';
+    undoBtn.className = 'quick-pill-btn';
+    undoBtn.style.cssText = 'display:none;border-color:rgba(125,211,252,0.55);color:#bae6fd;';
+    undoBtn.textContent = '↩️ Undo';
+    waitPillBtn.parentNode?.insertBefore(undoBtn, waitPillBtn);
+  }
 })();
 
 const canvasStage = document.getElementById('canvasStage');
@@ -256,6 +270,7 @@ const quickPillThumbEl = document.getElementById('quickPillThumb');
 const quickPillTitleEl = document.getElementById('quickPillTitle');
 const quickPillSubEl = document.getElementById('quickPillSub');
 const quickPillBldgBtn = document.getElementById('quickPillBldgBtn');
+const quickPillUndoBtn = document.getElementById('quickPillUndoBtn');
 const quickPillWaitBtn = document.getElementById('quickPillWaitBtn');
 const quickPillActionsBtn = document.getElementById('quickPillActionsBtn');
 const quickPillCloseBtn = document.getElementById('quickPillCloseBtn');
@@ -306,6 +321,7 @@ const uiState = {
   reachable: null,
   pendingMove: null,
   pendingAttack: null,
+  undoableMove: null, // DEC-037: { unitId, fromX, fromY, wasHarvesting, revealedNewEnemy }
   attackTargets: [],
   hoverTile: null,
   hoverForecast: null,
@@ -461,7 +477,8 @@ function syncAttackPopupPosition() {
     return;
   }
   const pa = uiState.pendingAttack;
-  positionFloatingTilePopup(attackPopupEl, pa.targetX, pa.targetY, 110);
+  const halfW = pa.moveToX !== undefined ? 136 : 110;
+  positionFloatingTilePopup(attackPopupEl, pa.targetX, pa.targetY, halfW);
 }
 
 /**
@@ -748,6 +765,7 @@ function clearSelectionModes() {
   uiState.reachable = null;
   uiState.pendingMove = null;
   uiState.pendingAttack = null;
+  uiState.undoableMove = null;
   uiState.attackTargets = [];
   uiState.hoverForecast = null;
   uiState.pendingUnloadIdx = null;
@@ -767,6 +785,9 @@ function clearSelectionModes() {
  */
 function commitMovedUnitsToWait({ keepUnitId = null } = {}) {
   if (!state || state.activeTeam !== 1 || state.winner || aiPlaybackRunning) return false;
+  if (uiState.undoableMove && uiState.undoableMove.unitId !== keepUnitId) {
+    uiState.undoableMove = null;
+  }
   let committed = false;
   for (const u of state.units) {
     if (
@@ -1012,6 +1033,17 @@ function restartCurrentCampaign() {
 async function executeConfirmedMove(movingId, toX, toY) {
   if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
   const movingUnitBefore = getUnitById(state, movingId);
+  const fromX = movingUnitBefore ? movingUnitBefore.x : toX;
+  const fromY = movingUnitBefore ? movingUnitBefore.y : toY;
+  const wasHarvesting = Boolean(movingUnitBefore && movingUnitBefore.type === 'villager' && movingUnitBefore.harvesting);
+  const preMoveVis = computeVisibility(state, 1);
+  const preMoveVisibleEnemies = new Set(
+    [...preMoveVis.visibleUnits].filter(id => {
+      const u = getUnitById(state, id);
+      return Boolean(u && u.team !== 1);
+    })
+  );
+
   const mv = moveUnit(state, movingId, toX, toY);
   if (!mv.ok) {
     clearSelectionModes();
@@ -1063,6 +1095,13 @@ async function executeConfirmedMove(movingId, toX, toY) {
 
   const movedUnit = getUnitById(state, movingId);
   if (movedUnit && !movedUnit.acted) {
+    // DEC-037: Check whether moving uncovered any previously unseen enemy unit in Fog of War
+    const postMoveVis = computeVisibility(state, 1);
+    const revealedNewEnemy = [...postMoveVis.visibleUnits].some(id => {
+      if (preMoveVisibleEnemies.has(id)) return false;
+      const u = getUnitById(state, id);
+      return Boolean(u && u.team !== 1);
+    });
     // Consistent Post-Move Rule (DEC-032): Always prompt with the Action Card immediately after moving
     // (even if Wait is the only available action); clicking anywhere off the card auto-commits Wait (✓).
     selectTile(movedUnit.x, movedUnit.y, {
@@ -1071,9 +1110,63 @@ async function executeConfirmedMove(movingId, toX, toY) {
       preferredTab: 'unit',
       playVoice: false
     });
+    uiState.undoableMove = {
+      unitId: movedUnit.id,
+      fromX,
+      fromY,
+      wasHarvesting,
+      revealedNewEnemy
+    };
+    refreshHud();
     return;
   }
   selectTile(toX, toY, { activateEntity: false, openPopover: false });
+}
+
+function performUndoMove() {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const um = uiState.undoableMove;
+  if (!um || um.revealedNewEnemy) return;
+  const res = undoUnitMove(state, um.unitId, um.fromX, um.fromY, um.wasHarvesting);
+  if (!res.ok) {
+    if (res.reason) addLog(res.reason);
+    return;
+  }
+  const uName = UNIT_TYPES[res.unit.type]?.name || 'Unit';
+  uiState.undoableMove = null;
+  vfx.addFloatingText(um.fromX, um.fromY, '↩️ Undone', '#7dd3fc', 0.96);
+  addLog(`Undid move for ${uName} (returned to [${um.fromX}, ${um.fromY}]).`);
+  // Unselect cleanly so the player can immediately tap HQ/Town Market or re-select the unit
+  selectTile(um.fromX, um.fromY, { activateEntity: false, openPopover: false });
+}
+
+async function executeConfirmedMoveAndAttack(attackerId, moveToX, moveToY, targetX, targetY) {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const attackerBefore = getUnitById(state, attackerId);
+  const mv = moveUnit(state, attackerId, moveToX, moveToY);
+  if (!mv.ok) {
+    clearSelectionModes();
+    refreshHud();
+    return;
+  }
+  if (attackerBefore) {
+    unitAudio.playUnitVocal(state, attackerBefore, 'move');
+  }
+  clearSelectionModes();
+  uiState.selectedTile = { x: moveToX, y: moveToY };
+  refreshHud();
+  const hasGate = mv.path.some(([px, py]) => {
+    const b = getBuildingAt(state, px, py);
+    return Boolean(b && b.type === 'gate');
+  });
+  await vfx.playMove(attackerId, mv.path, { hasGate, ghostUnit: mv.ghostUnit || null });
+
+  if (mv.ambushed) {
+    addLog('Ambush! Movement halted by hidden enemy in Forest!');
+    refreshHud();
+    return;
+  }
+  await executeConfirmedAttack(attackerId, targetX, targetY, false);
 }
 
 async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
@@ -1126,10 +1219,14 @@ cancelMoveBtn.addEventListener('click', e => {
 confirmAttackBtn?.addEventListener('click', async e => {
   e.stopPropagation();
   if (!uiState.pendingAttack) return;
-  const { attackerId, targetX, targetY, isTower } = uiState.pendingAttack;
+  const { attackerId, targetX, targetY, isTower, moveToX, moveToY } = uiState.pendingAttack;
   uiState.pendingAttack = null;
   syncMovePopupPosition();
-  await executeConfirmedAttack(attackerId, targetX, targetY, isTower);
+  if (!isTower && moveToX !== undefined && moveToY !== undefined) {
+    await executeConfirmedMoveAndAttack(attackerId, moveToX, moveToY, targetX, targetY);
+  } else {
+    await executeConfirmedAttack(attackerId, targetX, targetY, isTower);
+  }
 });
 
 cancelAttackBtn?.addEventListener('click', e => {
@@ -1182,6 +1279,11 @@ quickPillBldgBtn?.addEventListener('click', e => {
   uiState.popoverOpen = true;
   uiState.popoverTab = 'building';
   refreshHud();
+});
+
+quickPillUndoBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  performUndoMove();
 });
 
 quickPillWaitBtn?.addEventListener('click', e => {
@@ -1454,6 +1556,43 @@ async function handleBoardTap(clientX, clientY) {
       syncMovePopupPosition();
       refreshHud();
       return;
+    }
+  }
+
+  // 5b. One-Tap Move & Attack Shortcut (DEC-036): tapping an enemy unit or building while an unmoved melee unit
+  //     is selected picks the highest-cover reachable adjacent square, draws the Red path + target reticle, and
+  //     stages the Move & Attack confirmation pill with exact damage/counter forecast.
+  if (uiState.selectedUnitId && !uiState.standingRangePreview) {
+    const selUnit = getUnitById(state, uiState.selectedUnitId);
+    if (selUnit && selUnit.team === 1 && !selUnit.moved && !selUnit.acted) {
+      const approach = findBestMoveAndAttackApproach(state, selUnit.id, x, y);
+      if (approach) {
+        const fc = approach.forecast;
+        uiState.pendingMove = null;
+        uiState.popoverOpen = false;
+        uiState.pendingAttack = {
+          attackerId: selUnit.id,
+          isTower: false,
+          targetX: x,
+          targetY: y,
+          forecast: fc,
+          moveToX: approach.moveX,
+          moveToY: approach.moveY,
+          path: approach.path
+        };
+        if (confirmAttackBtn) {
+          if (fc.defenderDestroyed) {
+            confirmAttackBtn.textContent = `⚔️ Move & Attack (-${fc.damage} · KO!)`;
+          } else if (fc.counterDamage > 0) {
+            confirmAttackBtn.textContent = `⚔️ Move & Attack (-${fc.damage} / Cntr -${fc.counterDamage})`;
+          } else {
+            confirmAttackBtn.textContent = `⚔️ Move & Attack (-${fc.damage} HP)`;
+          }
+        }
+        syncMovePopupPosition();
+        refreshHud();
+        return;
+      }
     }
   }
 
@@ -2020,6 +2159,16 @@ function renderUnitQuickPill(myTurn) {
       quickPillSubEl.style.color = subColor;
     }
 
+    if (quickPillUndoBtn) {
+      const canQuickUndo = Boolean(
+        activeUnit.moved &&
+          !activeUnit.acted &&
+          uiState.undoableMove &&
+          uiState.undoableMove.unitId === activeUnit.id &&
+          !uiState.undoableMove.revealedNewEnemy
+      );
+      quickPillUndoBtn.style.display = canQuickUndo ? 'inline-flex' : 'none';
+    }
     if (quickPillWaitBtn) {
       quickPillWaitBtn.style.display = 'inline-flex';
     }
@@ -2072,6 +2221,7 @@ function renderUnitQuickPill(myTurn) {
           : `🎯 Attack Range ${bDef.minRange}–${bDef.maxRange} · No enemies in range`;
       quickPillSubEl.style.color = '#fca5a5';
     }
+    if (quickPillUndoBtn) quickPillUndoBtn.style.display = 'none';
     if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
     if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
     if (quickPillActionsBtn) quickPillActionsBtn.textContent = 'Info ▴';
@@ -2121,6 +2271,7 @@ function renderUnitQuickPill(myTurn) {
         quickPillSubEl.style.color = enemyUnit.type === 'donkey' ? '#fde047' : '#fca5a5';
       }
     }
+    if (quickPillUndoBtn) quickPillUndoBtn.style.display = 'none';
     if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
     if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
     if (quickPillActionsBtn) quickPillActionsBtn.textContent = 'Stats ▴';
@@ -2522,6 +2673,23 @@ function renderTilePopover(myTurn) {
         );
       }
 
+      if (
+        visUnit.moved &&
+        !visUnit.acted &&
+        uiState.undoableMove &&
+        uiState.undoableMove.unitId === visUnit.id
+      ) {
+        if (!uiState.undoableMove.revealedNewEnemy) {
+          actionBlocks.push(
+            `<button id="undoMoveBtn" type="button" class="btn btn-slate" style="width:100%;border-color:rgba(125,211,252,0.55);color:#bae6fd;">↩️ Undo Move</button>`
+          );
+        } else {
+          actionBlocks.push(
+            `<button id="undoMoveBtn" type="button" class="btn btn-slate" disabled style="width:100%;">↩️ Undo Locked (Spotted Enemy)</button>`
+          );
+        }
+      }
+
       actionBlocks.push(`<button id="waitUnitBtn" type="button" class="btn btn-slate" style="width:100%;">Wait</button>`);
     }
 
@@ -2850,6 +3018,10 @@ function renderTilePopover(myTurn) {
       syncTilePopoverPosition();
       addLog('Tap a highlighted yellow adjacent square to unload soldier.');
     });
+  });
+
+  document.getElementById('undoMoveBtn')?.addEventListener('click', () => {
+    performUndoMove();
   });
 
   document.getElementById('waitUnitBtn')?.addEventListener('click', () => {
