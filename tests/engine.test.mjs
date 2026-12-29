@@ -8,6 +8,11 @@ import {
   getReachableTiles,
   moveUnit,
   undoUnitMove,
+  canAddUnitToRegiment,
+  planRegimentMarch,
+  getRegimentReachableTiles,
+  executeRegimentMarch,
+  undoRegimentMarch,
   unloadWagon,
   findBestMoveAndAttackApproach,
   executeCombat,
@@ -2448,6 +2453,151 @@ test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.25x
   const rt = deserializeGameState(serializeGameState(capState));
   assert.deepEqual(rt.natureInitialCounts, { forest: 4, food: 4 });
 });
+
+test('DEC-039: Regiment Multi-Unit Selection, Elastic March, Column Non-Collapse, River Guard, Option 3A Queue & Undo March', () => {
+  const s = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'greeks',
+    mapSize: 'small',
+    fogOfWar: false,
+    seed: 404
+  });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+    }
+  }
+  s.buildings = [];
+  s.units = [];
+
+  const uScout = { id: 6001, x: 4, y: 6, team: 1, faction: 'egyptians', type: 'scout', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const uKnight = { id: 6002, x: 4, y: 7, team: 1, faction: 'egyptians', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const uSpear = { id: 6003, x: 4, y: 8, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const uDonkey = { id: 6004, x: 5, y: 6, team: 1, faction: 'egyptians', type: 'donkey', hp: 5, maxHp: 5, moved: false, acted: false, cargo: [] };
+  const uFar = { id: 6005, x: 12, y: 6, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(uScout, uKnight, uSpear, uDonkey, uFar);
+
+  // 1. Selection guardrails: Donkey excluded, >5 tiles excluded, valid nearby units accepted
+  assert.equal(canAddUnitToRegiment(s, [6001], 6004).ok, false);
+  assert.equal(canAddUnitToRegiment(s, [6001], 6005).ok, false);
+  assert.equal(canAddUnitToRegiment(s, [6001], 6002).ok, true);
+  assert.equal(canAddUnitToRegiment(s, [6001, 6002], 6003).ok, true);
+
+  // 2. Shared movement cap = min(Scout 5, Knight 4, Spearman 3) = 3!
+  const reach = getRegimentReachableTiles(s, [6001, 6002, 6003]);
+  assert.equal(reach.minMove, 3);
+  assert.equal(reach.validRallyTiles.has('7,6'), true);  // 3 tiles east -> valid
+  assert.equal(reach.validRallyTiles.has('8,6'), false); // 4 tiles east -> blocked by Spearman's Move 3!
+
+  // 3. Open ground keeps exact 3-unit vertical line formation
+  const openPlan = planRegimentMarch(s, [6001, 6002, 6003], 7, 6);
+  assert.ok(openPlan);
+  const byId = new Map(openPlan.moves.map(m => [m.unitId, m]));
+  assert.deepEqual([byId.get(6001).toX, byId.get(6001).toY], [7, 6]);
+  assert.deepEqual([byId.get(6002).toX, byId.get(6002).toY], [7, 7]);
+  assert.deepEqual([byId.get(6003).toX, byId.get(6003).toY], [7, 8]);
+
+  // 4. Elastic obstacle flow: Mountain on Knight's exact slot (7,7) -> Knight flows around while Scout & Spearman hold exact slots
+  s.grid[7][7] = 'mountain';
+  const elasticPlan = planRegimentMarch(s, [6001, 6002, 6003], 7, 6);
+  assert.ok(elasticPlan, 'Elastic regiment should flow around a single Mountain obstacle');
+  const eById = new Map(elasticPlan.moves.map(m => [m.unitId, m]));
+  assert.deepEqual([eById.get(6001).toX, eById.get(6001).toY], [7, 6]);
+  assert.deepEqual([eById.get(6003).toX, eById.get(6003).toY], [7, 8]);
+  assert.notDeepEqual([eById.get(6002).toX, eById.get(6002).toY], [7, 7]);
+  assert.equal(Math.abs(eById.get(6002).toX - 7) + Math.abs(eById.get(6002).toY - 7), 1);
+  s.grid[7][7] = 'prairie';
+
+  // 5. Hard Rule #3: Column march of 2 damaged same-type Spearmen NEVER merges/collapses them!
+  const colLead = { id: 6010, x: 2, y: 2, team: 1, faction: 'egyptians', type: 'spearman', hp: 4, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const colTrail = { id: 6011, x: 1, y: 2, team: 1, faction: 'egyptians', type: 'spearman', hp: 5, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(colLead, colTrail);
+  const colPlan = planRegimentMarch(s, [6010, 6011], 3, 2);
+  assert.ok(colPlan);
+  const colRes = executeRegimentMarch(s, colPlan);
+  assert.equal(colRes.ok, true);
+  assert.equal(getUnitAt(s, 3, 2)?.id, 6010);
+  assert.equal(getUnitAt(s, 2, 2)?.id, 6011);
+  assert.equal(colLead.hp, 4);
+  assert.equal(colTrail.hp, 5);
+
+  // 6. Edge Case #4: River stranding guard (Catapult cannot cross Water -> rallying across river is rejected!)
+  const sRiv = createGameState({ fogOfWar: false, mapSize: 'small', seed: 405 });
+  for (let y = 0; y < sRiv.size; y++) {
+    for (let x = 0; x < sRiv.size; x++) {
+      sRiv.grid[y][x] = x === 6 ? 'water' : 'prairie';
+    }
+  }
+  sRiv.buildings = [];
+  sRiv.units = [
+    { id: 6101, x: 5, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 6102, x: 5, y: 6, team: 1, faction: 'egyptians', type: 'catapult', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  ];
+  assert.equal(planRegimentMarch(sRiv, [6101, 6102], 7, 5), null, 'Must reject cross-river rally that strands Catapult');
+
+  // 7. Option 3A Post-March Queue + Edge Cases #1 (Ranged Wait) & #2 (Villager Queued) + Undo March
+  const sQ = createGameState({ fogOfWar: false, mapSize: 'small', seed: 406 });
+  for (let y = 0; y < sQ.size; y++) {
+    for (let x = 0; x < sQ.size; x++) {
+      sQ.grid[y][x] = 'prairie';
+    }
+  }
+  sQ.buildings = [];
+  sQ.grid[4][3] = 'forest';
+  const qSpear = { id: 6201, x: 3, y: 2, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const qArcher = { id: 6202, x: 3, y: 3, team: 1, faction: 'egyptians', type: 'archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const qVil = { id: 6203, x: 3, y: 4, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] };
+  const qKnight = { id: 6204, x: 2, y: 5, team: 1, faction: 'egyptians', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const qEnemy = { id: 6299, x: 6, y: 2, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  sQ.units = [qSpear, qArcher, qVil, qKnight, qEnemy];
+
+  // Rally to (5,2) (2 tiles east): Spearman lands at (5,2) adjacent to enemy (6,2), Archer at (5,3), Villager at (5,4), Knight at (4,5)
+  const qPlan = planRegimentMarch(sQ, [6201, 6202, 6203, 6204], 5, 2);
+  assert.ok(qPlan);
+  const qRes = executeRegimentMarch(sQ, qPlan);
+  assert.equal(qRes.ok, true);
+  // Archer (ranged Move-or-Fire) and Knight (no adjacent enemy) finish immediately as Wait (acted = true)
+  assert.equal(qArcher.acted, true);
+  assert.equal(qKnight.acted, true);
+  // Spearman (enemy adjacent) and Villager (buildable Plains) are queued (acted = false)!
+  assert.equal(qSpear.acted, false);
+  assert.equal(qVil.acted, false);
+  assert.equal(qVil.harvesting, false);
+  assert.deepEqual([...qRes.actionQueue].sort((a, b) => a - b), [6201, 6203]);
+
+  // Undo March reverts ALL 4 units (including auto-waited Archer & Knight) and restores Villager harvesting!
+  const undoRes = undoRegimentMarch(sQ, qRes.undoRecords);
+  assert.equal(undoRes.ok, true);
+  assert.equal(undoRes.restoredCount, 4);
+  assert.deepEqual([qSpear.x, qSpear.y, qSpear.moved, qSpear.acted], [3, 2, false, false]);
+  assert.deepEqual([qArcher.x, qArcher.y, qArcher.moved, qArcher.acted], [3, 3, false, false]);
+  assert.deepEqual([qVil.x, qVil.y, qVil.moved, qVil.acted, qVil.harvesting], [3, 4, false, false, true]);
+  assert.deepEqual([qKnight.x, qKnight.y, qKnight.moved, qKnight.acted], [2, 5, false, false]);
+
+  // 8. Fog-of-War Forest Ambush halts ambushed lead unit AND halts trailing regiment member cleanly
+  const sAmb = createGameState({ fogOfWar: true, mapSize: 'small', seed: 407 });
+  for (let y = 0; y < sAmb.size; y++) {
+    for (let x = 0; x < sAmb.size; x++) {
+      sAmb.grid[y][x] = 'prairie';
+    }
+  }
+  sAmb.buildings = [];
+  sAmb.grid[5][6] = 'forest';
+  const aLead = { id: 6301, x: 4, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const aTrail = { id: 6302, x: 3, y: 5, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const hiddenEnemy = { id: 6399, x: 6, y: 5, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  sAmb.units = [aLead, aTrail, hiddenEnemy];
+
+  const ambPlan = planRegimentMarch(sAmb, [6301, 6302], 7, 5);
+  assert.ok(ambPlan, 'Hidden Forest enemy should not leak in Fog-of-War planning');
+  const ambRes = executeRegimentMarch(sAmb, ambPlan);
+  assert.equal(ambRes.ok, true);
+  assert.equal(ambRes.ambushed, true);
+  assert.equal(ambRes.ambushedUnitId, 6301);
+  assert.deepEqual([aLead.x, aLead.y, aLead.acted], [5, 5, true]);
+  assert.deepEqual([aTrail.x, aTrail.y, aTrail.moved, aTrail.acted], [3, 5, false, false]);
+});
+
 
 
 

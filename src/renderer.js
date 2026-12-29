@@ -766,6 +766,50 @@ export class BattlefieldRenderer {
         ctx.lineWidth = 2.5;
         ctx.strokeRect(t.x * T + 3, t.y * T + 3, T - 6, T - 6);
       }
+    } else if (uiState.regimentMode && uiState.regimentReachable && uiState.regimentReachable.validRallyTiles) {
+      // DEC-039: Regiment Rally Squares (Blue) + Live Elastic Formation Landing Footprint (Gold)
+      for (const key of uiState.regimentReachable.validRallyTiles) {
+        const [rx, ry] = key.split(',').map(Number);
+        if (rx < minTileX || rx > maxTileX || ry < minTileY || ry > maxTileY) continue;
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.23)';
+        ctx.fillRect(rx * T + 2, ry * T + 2, T - 4, T - 4);
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.88)';
+        ctx.lineWidth = 1.9;
+        ctx.strokeRect(rx * T + 3, ry * T + 3, T - 6, T - 6);
+      }
+
+      const previewPlan =
+        uiState.pendingRegimentMarch ||
+        (uiState.hoverTile &&
+        uiState.regimentReachable.plans.get(`${uiState.hoverTile.x},${uiState.hoverTile.y}`)) ||
+        null;
+      if (previewPlan && Array.isArray(previewPlan.moves)) {
+        const orderIndex = new Map((uiState.regimentUnitIds || []).map((id, i) => [id, i + 1]));
+        for (const m of previewPlan.moves) {
+          const lx = m.toX * T;
+          const ly = m.toY * T;
+          const isLeader = m.unitId === previewPlan.anchorId;
+          ctx.fillStyle = isLeader ? 'rgba(250, 204, 21, 0.40)' : 'rgba(250, 204, 21, 0.28)';
+          ctx.fillRect(lx + 2, ly + 2, T - 4, T - 4);
+          ctx.strokeStyle = isLeader ? '#fde047' : '#fbbf24';
+          ctx.lineWidth = isLeader ? 3.1 : 2.4;
+          ctx.strokeRect(lx + 3, ly + 3, T - 6, T - 6);
+
+          // Numbered slot pin showing exact landing tile for each regiment member
+          const slotNum = orderIndex.get(m.unitId) || 1;
+          drawRoundedBox(ctx, lx + T - 19, ly + 3, 16, 15, 4);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = '#fef08a';
+          ctx.font = '900 9.5px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(slotNum), lx + T - 11, ly + 11);
+        }
+      }
     } else if (!uiState.standingRangePreview && uiState.reachable && uiState.reachable.stoppable) {
       for (const key of uiState.reachable.stoppable) {
         const [rx, ry] = key.split(',').map(Number);
@@ -953,8 +997,21 @@ export class BattlefieldRenderer {
       ctx.strokeRect(bx + 5.5, by + 5.5, T - 11, T - 11);
     }
 
-    // LAYER 5: Orthogonal Red Movement Path Arrow (locked Pending Move, Move & Attack, OR hover preview)
-    if (uiState.pendingMove && uiState.pendingMove.path && uiState.pendingMove.path.length >= 2) {
+    // LAYER 5: Orthogonal Red Movement Path Arrow (locked Pending Move, Regiment March, Move & Attack, OR hover preview)
+    if (uiState.regimentMode) {
+      const previewPlan =
+        uiState.pendingRegimentMarch ||
+        (uiState.hoverTile &&
+          uiState.regimentReachable?.plans?.get(`${uiState.hoverTile.x},${uiState.hoverTile.y}`)) ||
+        null;
+      if (previewPlan && Array.isArray(previewPlan.moves)) {
+        for (const m of previewPlan.moves) {
+          if (m.path && m.path.length >= 2) {
+            this.drawPathArrow(ctx, m.path);
+          }
+        }
+      }
+    } else if (uiState.pendingMove && uiState.pendingMove.path && uiState.pendingMove.path.length >= 2) {
       this.drawPathArrow(ctx, uiState.pendingMove.path);
     } else if (uiState.pendingAttack && uiState.pendingAttack.path && uiState.pendingAttack.path.length >= 2) {
       this.drawPathArrow(ctx, uiState.pendingAttack.path);
@@ -978,6 +1035,7 @@ export class BattlefieldRenderer {
     // LAYER 6: Units (with high-contrast desaturated grayscale exhausted state + work activity badge!)
     const activeCombat = this.vfx.activeCombat;
     const activeMove = this.vfx.activeMove;
+    const activeMultiMoveIds = new Set((this.vfx.activeMultiMoves || []).map(m => m.unitId));
     const unitsToDraw = [];
     const seenUnitIds = new Set();
     for (const u of state.units) {
@@ -987,6 +1045,7 @@ export class BattlefieldRenderer {
         u.team === 1 ||
         visibleUnits.has(u.id) ||
         (activeMove && activeMove.unitId === u.id) ||
+        activeMultiMoveIds.has(u.id) ||
         (held && visibleTiles.has(`${Math.round(held.x)},${Math.round(held.y)}`));
       if (showUnit) {
         seenUnitIds.add(u.id);
@@ -1068,29 +1127,64 @@ export class BattlefieldRenderer {
         ctx.fill();
       }
 
-      // Top-left Action Readiness / Team Badge:
-      // - Ready Player Unit: Vivid glowing green ring + bright faction dot
-      // - Exhausted Player Unit: Dark charcoal "ZZZ / ✓" spent pill so you NEVER confuse ready vs spent!
-      if (isExhausted) {
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
-        drawRoundedBox(ctx, bx + 3, by + 3, 16, 15, 4);
-        ctx.fill();
-        ctx.strokeStyle = '#64748b';
-        ctx.lineWidth = 1.4;
+      // DEC-039: Gold Regiment Selection Ring + Numbered Badge (1..6) OR Queued Post-March Amber Ring
+      const regIdx =
+        uiState.regimentMode && Array.isArray(uiState.regimentUnitIds)
+          ? uiState.regimentUnitIds.indexOf(u.id)
+          : -1;
+      const inRegQueue =
+        !uiState.regimentMode &&
+        Array.isArray(uiState.regimentQueue) &&
+        uiState.regimentQueue.includes(u.id);
+
+      if (regIdx >= 0) {
+        ctx.strokeStyle = regIdx === 0 ? '#fde047' : '#f59e0b';
+        ctx.lineWidth = regIdx === 0 ? 3.2 : 2.6;
+        drawRoundedBox(ctx, bx + 2.5, by + 2.5, T - 5, T - 5, 7);
         ctx.stroke();
-        ctx.fillStyle = '#94a3b8';
+
+        ctx.fillStyle = regIdx === 0 ? '#eab308' : '#0f172a';
+        drawRoundedBox(ctx, bx + 3, by + 3, 17, 16, 4);
+        ctx.fill();
+        ctx.strokeStyle = '#fef08a';
+        ctx.lineWidth = 1.6;
+        ctx.stroke();
+        ctx.fillStyle = regIdx === 0 ? '#0f172a' : '#fef08a';
         ctx.font = '900 10px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText('✓', bx + 11, by + 11);
+        ctx.fillText(String(regIdx + 1), bx + 11.5, by + 11.5);
       } else {
-        ctx.fillStyle = u.team === 1 ? (isAutomated ? '#eab308' : '#22c55e') : '#ef4444';
-        ctx.strokeStyle = u.team === 1 ? '#ffffff' : '#0f172a';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.arc(bx + 10, by + 10, 5, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.stroke();
+        if (inRegQueue && uiState.selectedUnitId !== u.id) {
+          ctx.strokeStyle = 'rgba(251, 191, 36, 0.85)';
+          ctx.lineWidth = 2.2;
+          drawRoundedBox(ctx, bx + 3, by + 3, T - 6, T - 6, 7);
+          ctx.stroke();
+        }
+        // Top-left Action Readiness / Team Badge:
+        // - Ready Player Unit: Vivid glowing green ring + bright faction dot
+        // - Exhausted Player Unit: Dark charcoal "ZZZ / ✓" spent pill so you NEVER confuse ready vs spent!
+        if (isExhausted) {
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          drawRoundedBox(ctx, bx + 3, by + 3, 16, 15, 4);
+          ctx.fill();
+          ctx.strokeStyle = '#64748b';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = '#94a3b8';
+          ctx.font = '900 10px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('✓', bx + 11, by + 11);
+        } else {
+          ctx.fillStyle = u.team === 1 ? (isAutomated ? '#eab308' : '#22c55e') : '#ef4444';
+          ctx.strokeStyle = u.team === 1 ? '#ffffff' : '#0f172a';
+          ctx.lineWidth = 2;
+          ctx.beginPath();
+          ctx.arc(bx + 10, by + 10, 5, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.stroke();
+        }
       }
 
       // Bottom-left Live Activity Mini-Badge for working Villagers & Trade Donkeys (🪙 / 🪵 / 🥩 / 🔨 / 🔧 / 💰)

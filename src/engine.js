@@ -14,6 +14,8 @@ import {
   NATURE_SPAWN_CHANCE,
   NATURE_CARRYING_CAPACITY_MULT,
   NATURE_CROWDING_CAP,
+  MAX_REGIMENT_SIZE,
+  REGIMENT_MAX_SPREAD,
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
@@ -1213,6 +1215,554 @@ export function undoUnitMove(state, unitId, fromX, fromY, wasHarvesting = false)
     unit.harvesting = Boolean(wasHarvesting);
   }
   return { ok: true, unit };
+}
+
+/**
+ * Regiment Multi-Unit Selection & Elastic March (DEC-039):
+ * - Up to MAX_REGIMENT_SIZE (6) idle active-team non-automated units within REGIMENT_MAX_SPREAD (5) tiles of anchor.
+ * - Shared movement cap = min(unit.move) across all regiment members (slowest unit sets pace).
+ * - Elastic formation: keeps exact relative offsets on open terrain; individual units flow smoothly around
+ *   Mountains, Water, Walls, or occupied tiles without ever collapsing/merging/boarding or stranding a unit.
+ */
+export function canAddUnitToRegiment(state, regimentIds, unitId) {
+  if (!state || state.winner) return { ok: false, reason: 'Match has ended.' };
+  if (isMandatorySacrificeActive(state, state.activeTeam)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+  const u = getUnitById(state, unitId);
+  if (!u || u.team !== state.activeTeam) {
+    return { ok: false, reason: 'Only your own units can join a regiment.' };
+  }
+  if (UNIT_TYPES[u.type]?.automated) {
+    return { ok: false, reason: 'Automated units cannot join a regiment.' };
+  }
+  if (u.moved || u.acted || u.buildingTargetId) {
+    return { ok: false, reason: 'Only idle units that have not moved can join a regiment.' };
+  }
+  const existing = Array.isArray(regimentIds) ? regimentIds : [];
+  if (existing.includes(unitId)) {
+    return { ok: false, reason: 'Unit is already in the regiment.' };
+  }
+  if (existing.length >= MAX_REGIMENT_SIZE) {
+    return { ok: false, reason: `Regiment full (max ${MAX_REGIMENT_SIZE} units).` };
+  }
+  if (existing.length > 0) {
+    const anchor = getUnitById(state, existing[0]);
+    if (anchor) {
+      const dist = Math.abs(u.x - anchor.x) + Math.abs(u.y - anchor.y);
+      if (dist > REGIMENT_MAX_SPREAD) {
+        return {
+          ok: false,
+          reason: `Too far from regiment leader (must be within ${REGIMENT_MAX_SPREAD} tiles).`
+        };
+      }
+    }
+  }
+  return { ok: true };
+}
+
+function getRegimentMemberReachable(state, unit, moveBudget, memberIdSet, visibleUnits) {
+  const uDef = UNIT_TYPES[unit.type];
+  const dist = new Map();
+  const parent = new Map();
+  const stoppable = new Set();
+  const startKey = `${unit.x},${unit.y}`;
+  dist.set(startKey, 0);
+  stoppable.add(startKey);
+
+  const queue = [[unit.x, unit.y, 0]];
+  while (queue.length > 0) {
+    queue.sort((a, b) => a[2] - b[2]);
+    const [cx, cy, costSoFar] = queue.shift();
+    const cKey = `${cx},${cy}`;
+    if (costSoFar > dist.get(cKey)) continue;
+
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= state.size || ny < 0 || ny >= state.size) continue;
+
+      const b = getBuildingAt(state, nx, ny);
+      if (b) {
+        if (b.type === 'wall') continue;
+        if (b.team !== unit.team) continue;
+      }
+
+      const occ = getUnitAt(state, nx, ny);
+      const enemyVisible = occ && occ.team !== unit.team && visibleUnits.has(occ.id);
+      if (enemyVisible) continue;
+
+      const tDef = TERRAIN_TYPES[state.grid[ny][nx]];
+      const stepCost = b ? 1 : tDef.moveCost[uDef.unitClass];
+      if (!Number.isFinite(stepCost)) continue;
+
+      const newCost = costSoFar + stepCost;
+      const nKey = `${nx},${ny}`;
+      if (newCost <= moveBudget && (!dist.has(nKey) || newCost < dist.get(nKey))) {
+        dist.set(nKey, newCost);
+        parent.set(nKey, [cx, cy]);
+        queue.push([nx, ny, newCost]);
+
+        // Hard Rule #3: Regiment marches NEVER merge units or board Wagons.
+        // Empty tiles and tiles currently occupied by other regiment members (for column marching) are stoppable.
+        if (!occ || (occ.team === unit.team && memberIdSet.has(occ.id))) {
+          stoppable.add(nKey);
+        }
+      }
+    }
+  }
+
+  return { dist, parent, stoppable };
+}
+
+function isTerrainConnectedWithinSteps(state, unit, fromX, fromY, toX, toY, maxSteps) {
+  if (fromX === toX && fromY === toY) return true;
+  if (Math.abs(fromX - toX) + Math.abs(fromY - toY) > maxSteps) return false;
+  const uDef = UNIT_TYPES[unit.type];
+  const visited = new Set([`${fromX},${fromY}`]);
+  const queue = [[fromX, fromY, 0]];
+  while (queue.length > 0) {
+    const [cx, cy, steps] = queue.shift();
+    if (steps >= maxSteps) continue;
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const nx = cx + dx;
+      const ny = cy + dy;
+      if (nx < 0 || nx >= state.size || ny < 0 || ny >= state.size) continue;
+      const key = `${nx},${ny}`;
+      if (visited.has(key)) continue;
+      const b = getBuildingAt(state, nx, ny);
+      if (b && (b.type === 'wall' || b.team !== unit.team)) continue;
+      const tDef = TERRAIN_TYPES[state.grid[ny][nx]];
+      const stepCost = b ? 1 : tDef.moveCost[uDef.unitClass];
+      if (!Number.isFinite(stepCost)) continue;
+      if (nx === toX && ny === toY) return true;
+      visited.add(key);
+      queue.push([nx, ny, steps + 1]);
+    }
+  }
+  return false;
+}
+
+function orderRegimentMovesFrontToBack(moves) {
+  const remaining = [...moves];
+  const ordered = [];
+  while (remaining.length > 0) {
+    const occupiedStarts = new Set(remaining.map(m => `${m.fromX},${m.fromY}`));
+    const idx = remaining.findIndex(m => {
+      const destKey = `${m.toX},${m.toY}`;
+      return destKey === `${m.fromX},${m.fromY}` || !occupiedStarts.has(destKey);
+    });
+    if (idx >= 0) {
+      ordered.push(remaining.splice(idx, 1)[0]);
+    } else {
+      // Cycle (e.g., mutual swap): append remaining in order; executeRegimentMarch handles cycles atomically
+      ordered.push(...remaining);
+      break;
+    }
+  }
+  return ordered;
+}
+
+export function planRegimentMarch(state, unitIds, rallyX, rallyY, precomputed = null) {
+  if (!state || state.winner || !Array.isArray(unitIds) || unitIds.length === 0) return null;
+  if (isMandatorySacrificeActive(state, state.activeTeam)) return null;
+  if (rallyX < 0 || rallyX >= state.size || rallyY < 0 || rallyY >= state.size) return null;
+
+  let units;
+  let memberIdSet;
+  let minMove;
+  let memberReach;
+
+  if (precomputed) {
+    units = precomputed.units;
+    memberIdSet = precomputed.memberIdSet;
+    minMove = precomputed.minMove;
+    memberReach = precomputed.memberReach;
+  } else {
+    units = [];
+    const seen = new Set();
+    for (const id of unitIds) {
+      if (seen.has(id)) continue;
+      const u = getUnitById(state, id);
+      if (!u || u.team !== state.activeTeam || u.moved || u.acted || u.buildingTargetId || UNIT_TYPES[u.type]?.automated) {
+        return null;
+      }
+      seen.add(id);
+      units.push(u);
+    }
+    if (units.length === 0 || units.length > MAX_REGIMENT_SIZE) return null;
+    memberIdSet = new Set(units.map(u => u.id));
+    minMove = Math.min(...units.map(u => UNIT_TYPES[u.type].move));
+    const { visibleUnits } = computeVisibility(state, state.activeTeam);
+    memberReach = new Map();
+    for (const u of units) {
+      memberReach.set(u.id, getRegimentMemberReachable(state, u, minMove, memberIdSet, visibleUnits));
+    }
+  }
+
+  const anchor = units[0];
+  if (rallyX === anchor.x && rallyY === anchor.y) return null;
+
+  const claimed = new Set();
+  const assignments = new Map();
+  const unassigned = [];
+
+  // Pass 1: Keep exact relative formation slots wherever open & reachable within shared minMove
+  for (const u of units) {
+    const idealX = rallyX + (u.x - anchor.x);
+    const idealY = rallyY + (u.y - anchor.y);
+    const idealKey = `${idealX},${idealY}`;
+    const reach = memberReach.get(u.id);
+    if (
+      idealX >= 0 &&
+      idealX < state.size &&
+      idealY >= 0 &&
+      idealY < state.size &&
+      reach.stoppable.has(idealKey) &&
+      !claimed.has(idealKey)
+    ) {
+      claimed.add(idealKey);
+      assignments.set(u.id, { toX: idealX, toY: idealY, exactSlot: true });
+    } else {
+      unassigned.push(u);
+    }
+  }
+
+  // Pass 2: Elastic flow around Mountains, Water, Walls, Forests, or non-regiment units
+  // Edge Case #4: Reject rally tile completely if any unit would be stranded behind an impassable barrier
+  for (const u of unassigned) {
+    const reach = memberReach.get(u.id);
+    const idealX = rallyX + (u.x - anchor.x);
+    const idealY = rallyY + (u.y - anchor.y);
+    const startDistIdeal = Math.abs(u.x - idealX) + Math.abs(u.y - idealY);
+    const startDistRally = Math.abs(u.x - rallyX) + Math.abs(u.y - rallyY);
+    const offsetDist = Math.abs(u.x - anchor.x) + Math.abs(u.y - anchor.y);
+    const maxConnSteps = Math.max(4, offsetDist + 2);
+
+    let best = null;
+    for (const key of reach.stoppable) {
+      if (claimed.has(key)) continue;
+      const [tx, ty] = key.split(',').map(Number);
+      const dIdeal = Math.abs(tx - idealX) + Math.abs(ty - idealY);
+      const dRally = Math.abs(tx - rallyX) + Math.abs(ty - rallyY);
+      const stayedPut = tx === u.x && ty === u.y;
+
+      // Never strand a unit in place unless it is already right beside the rally square
+      if (stayedPut && dRally > 1) continue;
+
+      const madeProgress =
+        (dIdeal <= 2 && dIdeal < startDistIdeal) ||
+        (dRally <= 2 && dRally < startDistRally) ||
+        (dIdeal <= 1 && dRally <= 2);
+      if (!madeProgress) continue;
+
+      // Ensure unit is not separated from the rally square by an uncrossable river/mountain/wall
+      if (!isTerrainConnectedWithinSteps(state, u, tx, ty, rallyX, rallyY, maxConnSteps)) {
+        continue;
+      }
+
+      const stepDist = reach.dist.get(key) ?? 999;
+      if (
+        !best ||
+        dIdeal < best.dIdeal ||
+        (dIdeal === best.dIdeal && dRally < best.dRally) ||
+        (dIdeal === best.dIdeal && dRally === best.dRally && stepDist < best.stepDist)
+      ) {
+        best = { toX: tx, toY: ty, dIdeal, dRally, stepDist };
+      }
+    }
+
+    if (!best) return null;
+    const bestKey = `${best.toX},${best.toY}`;
+    claimed.add(bestKey);
+    assignments.set(u.id, { toX: best.toX, toY: best.toY, exactSlot: false });
+  }
+
+  const rawMoves = units.map(u => {
+    const dest = assignments.get(u.id);
+    const reach = memberReach.get(u.id);
+    const path = buildPath(reach.parent, dest.toX, dest.toY);
+    return {
+      unitId: u.id,
+      fromX: u.x,
+      fromY: u.y,
+      toX: dest.toX,
+      toY: dest.toY,
+      path: path.length > 0 ? path : [[u.x, u.y]],
+      exactSlot: dest.exactSlot,
+      wasHarvesting: Boolean(u.type === 'villager' && u.harvesting)
+    };
+  });
+
+  if (!rawMoves.some(m => m.toX !== m.fromX || m.toY !== m.fromY)) {
+    return null;
+  }
+
+  const moves = orderRegimentMovesFrontToBack(rawMoves);
+  return {
+    anchorId: anchor.id,
+    rallyX,
+    rallyY,
+    minMove,
+    moves
+  };
+}
+
+export function getRegimentReachableTiles(state, unitIds) {
+  const validRallyTiles = new Set();
+  const plans = new Map();
+  if (!state || state.winner || !Array.isArray(unitIds) || unitIds.length === 0) {
+    return { minMove: 0, anchorId: null, validRallyTiles, plans };
+  }
+  if (isMandatorySacrificeActive(state, state.activeTeam)) {
+    return { minMove: 0, anchorId: null, validRallyTiles, plans };
+  }
+
+  const units = [];
+  const seen = new Set();
+  for (const id of unitIds) {
+    if (seen.has(id)) continue;
+    const u = getUnitById(state, id);
+    if (!u || u.team !== state.activeTeam || u.moved || u.acted || u.buildingTargetId || UNIT_TYPES[u.type]?.automated) {
+      return { minMove: 0, anchorId: null, validRallyTiles, plans };
+    }
+    seen.add(id);
+    units.push(u);
+  }
+  if (units.length === 0 || units.length > MAX_REGIMENT_SIZE) {
+    return { minMove: 0, anchorId: null, validRallyTiles, plans };
+  }
+
+  const anchor = units[0];
+  const memberIdSet = new Set(units.map(u => u.id));
+  const minMove = Math.min(...units.map(u => UNIT_TYPES[u.type].move));
+  const { visibleUnits } = computeVisibility(state, state.activeTeam);
+  const memberReach = new Map();
+  for (const u of units) {
+    memberReach.set(u.id, getRegimentMemberReachable(state, u, minMove, memberIdSet, visibleUnits));
+  }
+
+  const precomputed = { units, memberIdSet, minMove, memberReach };
+  const anchorReach = memberReach.get(anchor.id);
+
+  for (const key of anchorReach.stoppable) {
+    const [rx, ry] = key.split(',').map(Number);
+    if (rx === anchor.x && ry === anchor.y) continue;
+    const plan = planRegimentMarch(state, unitIds, rx, ry, precomputed);
+    if (plan) {
+      validRallyTiles.add(key);
+      plans.set(key, plan);
+    }
+  }
+
+  return {
+    minMove,
+    anchorId: anchor.id,
+    validRallyTiles,
+    plans
+  };
+}
+
+export function executeRegimentMarch(state, plan) {
+  if (!state || state.winner || !plan || !Array.isArray(plan.moves) || plan.moves.length === 0) {
+    return { ok: false, reason: 'Invalid regiment march plan.' };
+  }
+  if (isMandatorySacrificeActive(state, state.activeTeam)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+
+  const team = state.activeTeam;
+  const memberIds = new Set(plan.moves.map(m => m.unitId));
+  for (const m of plan.moves) {
+    const u = getUnitById(state, m.unitId);
+    if (!u || u.team !== team || u.moved || u.acted || u.buildingTargetId) {
+      return { ok: false, reason: 'One or more regiment units can no longer move.' };
+    }
+    if (u.x !== m.fromX || u.y !== m.fromY) {
+      return { ok: false, reason: 'Regiment formation changed before marching.' };
+    }
+  }
+
+  const preVis = computeVisibility(state, team);
+  const preVisibleEnemies = new Set(
+    [...preVis.visibleUnits].filter(id => {
+      const u = getUnitById(state, id);
+      return Boolean(u && u.team !== team);
+    })
+  );
+
+  // Check for Fog-of-War forest ambushes in front-to-back move order
+  const ordered = orderRegimentMovesFrontToBack(plan.moves);
+  const executedMoves = [];
+  const undoRecords = [];
+  let ambushed = false;
+  let ambushedUnitId = null;
+
+  // Track where units will end up so cyclic swaps never cause unit overlap
+  for (let idx = 0; idx < ordered.length; idx++) {
+    const m = ordered[idx];
+    const u = getUnitById(state, m.unitId);
+    if (!u) continue;
+
+    let hitAmbushStep = -1;
+    for (let i = 1; i < m.path.length; i++) {
+      const [px, py] = m.path[i];
+      const occ = getUnitAt(state, px, py);
+      if (occ && occ.team !== u.team) {
+        hitAmbushStep = i;
+        break;
+      }
+    }
+
+    if (hitAmbushStep >= 0) {
+      const [stopX, stopY] = m.path[hitAmbushStep - 1];
+      const movedTile = stopX !== u.x || stopY !== u.y;
+      if (movedTile && u.type === 'villager') u.harvesting = false;
+      u.facing = u.team === 1 ? 1 : -1;
+      u.x = stopX;
+      u.y = stopY;
+      u.moved = true;
+      u.acted = true;
+      ambushed = true;
+      ambushedUnitId = u.id;
+      executedMoves.push({
+        unitId: u.id,
+        fromX: m.fromX,
+        fromY: m.fromY,
+        toX: stopX,
+        toY: stopY,
+        path: m.path.slice(0, hitAmbushStep),
+        ambushed: true
+      });
+      // Halt the rest of the regiment immediately so trailing units don't walk into the trap
+      break;
+    }
+
+    // Check if destination is temporarily occupied by another later member of this same march (swap cycle)
+    const occAtDest = getUnitAt(state, m.toX, m.toY);
+    if (occAtDest && occAtDest.id !== u.id && !memberIds.has(occAtDest.id)) {
+      return { ok: false, reason: 'Destination became occupied.' };
+    }
+
+    const movedTile = m.toX !== u.x || m.toY !== u.y;
+    if (movedTile && u.type === 'villager') {
+      u.harvesting = false;
+    }
+    u.facing = u.team === 1 ? 1 : -1;
+    u.x = m.toX;
+    u.y = m.toY;
+    u.moved = true;
+
+    executedMoves.push({
+      unitId: u.id,
+      fromX: m.fromX,
+      fromY: m.fromY,
+      toX: m.toX,
+      toY: m.toY,
+      path: m.path,
+      ambushed: false
+    });
+    undoRecords.push({
+      unitId: u.id,
+      fromX: m.fromX,
+      fromY: m.fromY,
+      wasHarvesting: Boolean(m.wasHarvesting)
+    });
+  }
+
+  // Determine post-march status (Option 3A + Edge Cases #1 & #2):
+  // - Ranged units (Move-or-Fire) -> acted = true (never queued)
+  // - Villagers -> queued if they can build, harvest, repair, or attack (so you can build on the go!)
+  // - Wagons -> queued if carrying cargo with open drop tiles
+  // - Melee combat units -> queued ONLY if an enemy target is in attack range; otherwise Wait (acted = true)
+  const actionQueue = [];
+  for (const em of executedMoves) {
+    if (em.ambushed) continue;
+    const u = getUnitById(state, em.unitId);
+    if (!u) continue;
+    const uDef = UNIT_TYPES[u.type];
+    const movedTile = em.toX !== em.fromX || em.toY !== em.fromY;
+
+    if (uDef.ranged && movedTile) {
+      u.acted = true;
+      continue;
+    }
+
+    let needsAction = false;
+    if (u.type === 'villager') {
+      const canAtk = getAttackTargets(state, u.id, false).length > 0;
+      const canBuild = getBuildableByVillager(state, u.id).length > 0;
+      const canHarvest = Boolean(getVillagerHarvestOption(state, u.id));
+      const canRepair = Boolean(getRepairableBuildingForVillager(state, u.id));
+      needsAction = canAtk || canBuild || canHarvest || canRepair;
+    } else if (u.type === 'wagon') {
+      needsAction = u.cargo.length > 0 && getWagonDropTiles(state, u.id).length > 0;
+    } else if (uDef.power > 0 && !uDef.ranged) {
+      needsAction = getAttackTargets(state, u.id, false).length > 0;
+    }
+
+    if (needsAction) {
+      u.acted = false;
+      actionQueue.push(u.id);
+    } else {
+      u.acted = true;
+    }
+  }
+
+  const postVis = computeVisibility(state, team);
+  const revealedNewEnemy = [...postVis.visibleUnits].some(id => {
+    if (preVisibleEnemies.has(id)) return false;
+    const u = getUnitById(state, id);
+    return Boolean(u && u.team !== team);
+  });
+
+  return {
+    ok: true,
+    executedMoves,
+    ambushed,
+    ambushedUnitId,
+    actionQueue,
+    revealedNewEnemy,
+    undoRecords
+  };
+}
+
+export function undoRegimentMarch(state, undoRecords) {
+  if (!state || state.winner || !Array.isArray(undoRecords) || undoRecords.length === 0) {
+    return { ok: false, reason: 'Nothing to undo.' };
+  }
+  if (isMandatorySacrificeActive(state, state.activeTeam)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+
+  const memberIds = new Set(undoRecords.map(r => r.unitId));
+  for (const r of undoRecords) {
+    const u = getUnitById(state, r.unitId);
+    if (!u || u.team !== state.activeTeam || u.buildingTargetId) {
+      return { ok: false, reason: 'Cannot undo regiment march.' };
+    }
+    if (r.fromX < 0 || r.fromX >= state.size || r.fromY < 0 || r.fromY >= state.size) {
+      return { ok: false, reason: 'Invalid origin coordinates.' };
+    }
+    const occ = getUnitAt(state, r.fromX, r.fromY);
+    if (occ && !memberIds.has(occ.id)) {
+      return { ok: false, reason: 'An origin tile is now occupied.' };
+    }
+  }
+
+  // Atomic restoration so column marches never collide on undo
+  for (const r of undoRecords) {
+    const u = getUnitById(state, r.unitId);
+    u.x = r.fromX;
+    u.y = r.fromY;
+    u.moved = false;
+    u.acted = false;
+    if (u.type === 'villager') {
+      u.harvesting = Boolean(r.wasHarvesting);
+    }
+  }
+
+  return { ok: true, restoredCount: undoRecords.length };
 }
 
 export function getWagonDropTiles(state, wagonId) {

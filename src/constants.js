@@ -150,6 +150,8 @@ export const NATURE_CROWDING_CAP = {
   forest: 4,
   food: 2
 };
+export const MAX_REGIMENT_SIZE = 6;
+export const REGIMENT_MAX_SPREAD = 5;
 
 export const TERRAIN_TYPES = {
   prairie: {

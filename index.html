@@ -95,6 +95,7 @@
           <div id="quickPillSub" class="quick-pill-sub">Move 3</div>
         </div>
         <div class="quick-pill-btns">
+          <button id="quickPillGroupBtn" type="button" class="quick-pill-btn" style="display:none;border-color:rgba(250,204,21,0.55);color:#fef08a;">⚔️ Group</button>
           <button id="quickPillBldgBtn" type="button" class="quick-pill-btn quick-pill-bldg" style="display:none;">🏛️ HQ</button>
           <button id="quickPillUndoBtn" type="button" class="quick-pill-btn" style="display:none;border-color:rgba(125,211,252,0.55);color:#bae6fd;">↩️ Undo</button>
           <button id="quickPillWaitBtn" type="button" class="quick-pill-btn quick-pill-wait">Wait</button>
@@ -305,6 +306,7 @@
             <h3>V. Combat &amp; Unit Counter Wheel</h3>
             <ul>
               <li><strong>Action Rules:</strong> Melee units can <strong>move and attack</strong> in the same turn (survivors strike back in melee). Ranged units (<strong>Archers</strong>, <strong>Catapults</strong>) must choose to either <strong>move OR fire</strong> and take no counterattack.</li>
+              <li><strong>Regiment March (Multi-Unit Move):</strong> Long-press any idle unit (or tap <strong>⚔️ Group</strong> on its quick bar) to select up to <code>6</code> nearby idle units (within <code>5</code> tiles) and march them together at the slowest unit's speed. Elastic formation holds shape on open ground, flows around Mountains/Water/Walls without merging or stranding units, and queues any arrived units that can attack, build, or harvest (with <strong>Wait All</strong> &amp; <strong>↩️ Undo March</strong>).</li>
               <li><strong>Combining Units:</strong> Move a friendly unit onto another friendly unit of the <strong>same type</strong> (when at least one is below <code>10 HP</code>) to combine their HP up to <code>10 HP</code>, freeing <code>-1</code> Population and ending the combined unit's turn. Any overflow HP above <code>10</code> refunds proportional Meat/Coin (minimum <code>+1 Coin</code> for <code>2+</code> overflow HP).</li>
               <li><strong>Counter Wheel:</strong> <strong>Spearmen</strong> counter Cavalry &amp; Scouts (<code>1.5×</code>) · <strong>Cavalry</strong> counter Archers &amp; Siege (<code>1.4×</code>) · <strong>Archers</strong> counter Spearmen (<code>1.4×</code>) and pierce <strong>Knight</strong> armor (<code>1.25×</code> + 50% Armor Pierce) · <strong>Knights</strong> dominate head-on melee · <strong>Catapults &amp; Rams</strong> crush Buildings (<code>2×</code>) and Walls/Gates/Towers (<code>3×</code>).</li>
             </ul>

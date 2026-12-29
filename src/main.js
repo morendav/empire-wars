@@ -9,6 +9,7 @@ import {
   AI_PLAYSTYLES,
   AI_PLAYSTYLE_ORDER,
   MAX_RESOURCE_CHARGES,
+  MAX_REGIMENT_SIZE,
   TERRAIN_TYPES,
   UNIT_TYPES,
   BUILDING_TYPES,
@@ -38,6 +39,10 @@ import {
   buildPath,
   moveUnit,
   undoUnitMove,
+  canAddUnitToRegiment,
+  getRegimentReachableTiles,
+  executeRegimentMarch,
+  undoRegimentMarch,
   waitUnit,
   getWagonDropTiles,
   unloadWagon,
@@ -256,6 +261,17 @@ const BUILD_ASSET_VERSION = '20261228a';
     undoBtn.textContent = '↩️ Undo';
     waitPillBtn.parentNode?.insertBefore(undoBtn, waitPillBtn);
   }
+  // DEC-039: Self-heal Group button inside #unitQuickPill if cached HTML lacks it
+  const bldgPillBtn = document.getElementById('quickPillBldgBtn');
+  if (bldgPillBtn && !document.getElementById('quickPillGroupBtn')) {
+    const grpBtn = document.createElement('button');
+    grpBtn.id = 'quickPillGroupBtn';
+    grpBtn.type = 'button';
+    grpBtn.className = 'quick-pill-btn';
+    grpBtn.style.cssText = 'display:none;border-color:rgba(250,204,21,0.55);color:#fef08a;';
+    grpBtn.textContent = '⚔️ Group';
+    bldgPillBtn.parentNode?.insertBefore(grpBtn, bldgPillBtn);
+  }
 })();
 
 const canvasStage = document.getElementById('canvasStage');
@@ -283,6 +299,7 @@ const unitQuickPillEl = document.getElementById('unitQuickPill');
 const quickPillThumbEl = document.getElementById('quickPillThumb');
 const quickPillTitleEl = document.getElementById('quickPillTitle');
 const quickPillSubEl = document.getElementById('quickPillSub');
+const quickPillGroupBtn = document.getElementById('quickPillGroupBtn');
 const quickPillBldgBtn = document.getElementById('quickPillBldgBtn');
 const quickPillUndoBtn = document.getElementById('quickPillUndoBtn');
 const quickPillWaitBtn = document.getElementById('quickPillWaitBtn');
@@ -336,6 +353,13 @@ const uiState = {
   pendingMove: null,
   pendingAttack: null,
   undoableMove: null, // DEC-037: { unitId, fromX, fromY, wasHarvesting, revealedNewEnemy }
+  regimentMode: false, // DEC-039: Multi-unit selection & elastic march
+  regimentUnitIds: [],
+  regimentReachable: null,
+  pendingRegimentMarch: null,
+  regimentQueue: [],
+  regimentQueueTotal: 0,
+  undoableRegimentMarch: null, // { undoRecords, revealedNewEnemy }
   attackTargets: [],
   hoverTile: null,
   hoverForecast: null,
@@ -507,6 +531,8 @@ function syncTilePopoverPosition() {
     !aiPlaybackRunning &&
     !state.winner &&
     !uiState.wallBuildMode &&
+    !uiState.regimentMode &&
+    !uiState.pendingRegimentMarch &&
     !uiState.pendingMove &&
     !uiState.pendingAttack &&
     uiState.pendingUnloadIdx === null &&
@@ -610,8 +636,21 @@ function syncUnitQuickPillPosition() {
       ? getBuildingById(state, uiState.selectedTowerId)
       : null;
   const threat = state ? uiState.threatPreview : null;
+  const inRegimentMode = Boolean(state && uiState.regimentMode && uiState.regimentUnitIds.length > 0);
+  const showPostMarchUndoBanner = Boolean(
+    state &&
+      !inRegimentMode &&
+      uiState.regimentQueue.length === 0 &&
+      uiState.undoableRegimentMarch &&
+      !uiState.undoableRegimentMarch.revealedNewEnemy &&
+      !activeUnit &&
+      !activeTower &&
+      !threat
+  );
   const hasMapSelection = Boolean(
-    (activeUnit && activeUnit.team === 1 && !activeUnit.acted) ||
+    inRegimentMode ||
+      showPostMarchUndoBanner ||
+      (activeUnit && activeUnit.team === 1 && !activeUnit.acted) ||
       (activeTower && (uiState.attackTargets.length > 0 || uiState.standingRangePreview)) ||
       threat
   );
@@ -624,6 +663,7 @@ function syncUnitQuickPillPosition() {
     !state.winner &&
     !uiState.wallBuildMode &&
     !uiState.pendingMove &&
+    !uiState.pendingRegimentMarch &&
     !uiState.pendingAttack &&
     uiState.pendingUnloadIdx === null &&
     !uiState.mapSacrificeUnitId;
@@ -640,14 +680,25 @@ function syncUnitQuickPillPosition() {
   const stageH = canvasStage.clientHeight;
   if (stageH <= 0) return;
 
-  const entity = activeUnit || activeTower || threat;
+  const regAnchor =
+    inRegimentMode && uiState.regimentUnitIds.length > 0
+      ? getUnitById(state, uiState.regimentUnitIds[0])
+      : null;
+  const entity = regAnchor || activeUnit || activeTower || threat || uiState.selectedTile;
   const anchorPos = renderer.gridToCanvasCss(entity.x, entity.y);
   const halfTile = anchorPos.tileCss * 0.5;
 
   let minDiamondY = anchorPos.y - halfTile;
   let maxDiamondY = anchorPos.y + halfTile;
 
-  if (uiState.reachable && uiState.reachable.stoppable && !uiState.standingRangePreview) {
+  if (inRegimentMode && uiState.regimentReachable && uiState.regimentReachable.validRallyTiles) {
+    for (const key of uiState.regimentReachable.validRallyTiles) {
+      const [gxStr, gyStr] = key.split(',');
+      const p = renderer.gridToCanvasCss(Number(gxStr), Number(gyStr));
+      minDiamondY = Math.min(minDiamondY, p.y - halfTile);
+      maxDiamondY = Math.max(maxDiamondY, p.y + halfTile);
+    }
+  } else if (uiState.reachable && uiState.reachable.stoppable && !uiState.standingRangePreview) {
     for (const key of uiState.reachable.stoppable) {
       const [gxStr, gyStr] = key.split(',');
       const p = renderer.gridToCanvasCss(Number(gxStr), Number(gyStr));
@@ -763,6 +814,11 @@ function syncMovePopupPosition() {
   syncUnitQuickPillPosition();
   syncPopRosterPosition();
   if (!movePopupEl) return;
+  if (state && uiState.pendingRegimentMarch) {
+    const pr = uiState.pendingRegimentMarch;
+    positionFloatingTilePopup(movePopupEl, pr.rallyX, pr.rallyY, 108);
+    return;
+  }
   if (!state || !uiState.pendingMove) {
     movePopupEl.classList.remove('open');
     return;
@@ -771,7 +827,7 @@ function syncMovePopupPosition() {
   positionFloatingTilePopup(movePopupEl, pm.toX, pm.toY, pm.combinePreview ? 132 : 84);
 }
 
-function clearSelectionModes() {
+function clearSelectionModes({ preserveRegimentQueue = false } = {}) {
   uiState.selectedUnitId = null;
   uiState.selectedTowerId = null;
   uiState.standingRangePreview = null;
@@ -780,6 +836,15 @@ function clearSelectionModes() {
   uiState.pendingMove = null;
   uiState.pendingAttack = null;
   uiState.undoableMove = null;
+  uiState.regimentMode = false;
+  uiState.regimentUnitIds = [];
+  uiState.regimentReachable = null;
+  uiState.pendingRegimentMarch = null;
+  if (!preserveRegimentQueue) {
+    uiState.regimentQueue = [];
+    uiState.regimentQueueTotal = 0;
+    uiState.undoableRegimentMarch = null;
+  }
   uiState.attackTargets = [];
   uiState.hoverForecast = null;
   uiState.pendingUnloadIdx = null;
@@ -797,10 +862,15 @@ function clearSelectionModes() {
  * automatically commits `Wait` (`u.acted = true`, grayed out ✓) as soon as the player clicks off or
  * switches selection away from it, so moved units never appear unmoved on the map or in Next Unit.
  */
-function commitMovedUnitsToWait({ keepUnitId = null } = {}) {
+function commitMovedUnitsToWait({ keepUnitId = null, keepQueue = false } = {}) {
   if (!state || state.activeTeam !== 1 || state.winner || aiPlaybackRunning) return false;
   if (uiState.undoableMove && uiState.undoableMove.unitId !== keepUnitId) {
     uiState.undoableMove = null;
+  }
+  const keepSet = new Set();
+  if (keepUnitId) keepSet.add(keepUnitId);
+  if (keepQueue && Array.isArray(uiState.regimentQueue)) {
+    for (const qId of uiState.regimentQueue) keepSet.add(qId);
   }
   let committed = false;
   for (const u of state.units) {
@@ -810,7 +880,7 @@ function commitMovedUnitsToWait({ keepUnitId = null } = {}) {
       u.moved &&
       !u.acted &&
       !u.buildingTargetId &&
-      u.id !== keepUnitId
+      !keepSet.has(u.id)
     ) {
       if (waitUnit(state, u.id)) {
         committed = true;
@@ -849,17 +919,21 @@ function computeAllValidWallTiles() {
   return valid;
 }
 
-function selectTile(x, y, { activateEntity = true, openPopover = 'auto', preferredTab = null, playVoice = true } = {}) {
+function selectTile(
+  x,
+  y,
+  { activateEntity = true, openPopover = 'auto', preferredTab = null, playVoice = true, preserveRegimentQueue = false } = {}
+) {
   if (state && state.activeTeam === 1 && !state.winner && !aiPlaybackRunning) {
     const targetUnit = activateEntity ? getUnitAt(state, x, y) : null;
     const keepUnitId =
       targetUnit && targetUnit.team === 1 && targetUnit.moved && !targetUnit.acted
         ? targetUnit.id
         : null;
-    commitMovedUnitsToWait({ keepUnitId });
+    commitMovedUnitsToWait({ keepUnitId, keepQueue: preserveRegimentQueue });
   }
   uiState.selectedTile = { x, y };
-  clearSelectionModes();
+  clearSelectionModes({ preserveRegimentQueue });
 
   if (!state || state.activeTeam !== 1 || state.winner || aiPlaybackRunning) {
     refreshHud();
@@ -1139,6 +1213,10 @@ async function executeConfirmedMove(movingId, toX, toY) {
 
 function performUndoMove() {
   if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  if (uiState.undoableRegimentMarch && !uiState.undoableRegimentMarch.revealedNewEnemy) {
+    performUndoRegimentMarch();
+    return;
+  }
   const um = uiState.undoableMove;
   if (!um || um.revealedNewEnemy) return;
   const res = undoUnitMove(state, um.unitId, um.fromX, um.fromY, um.wasHarvesting);
@@ -1152,6 +1230,177 @@ function performUndoMove() {
   addLog(`Undid move for ${uName} (returned to [${um.fromX}, ${um.fromY}]).`);
   // Unselect cleanly so the player can immediately tap HQ/Town Market or re-select the unit
   selectTile(um.fromX, um.fromY, { activateEntity: false, openPopover: false });
+}
+
+// =========================================================================
+// Regiment Multi-Unit Selection, Elastic March & Post-March Queue (DEC-039)
+// =========================================================================
+function enterRegimentMode(firstUnitId) {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return false;
+  const check = canAddUnitToRegiment(state, [], firstUnitId);
+  if (!check.ok) {
+    if (check.reason) addLog(check.reason);
+    return false;
+  }
+  const u = getUnitById(state, firstUnitId);
+  if (!u) return false;
+  commitMovedUnitsToWait();
+  clearSelectionModes();
+  uiState.regimentMode = true;
+  uiState.regimentUnitIds = [u.id];
+  uiState.selectedTile = { x: u.x, y: u.y };
+  uiState.regimentReachable = getRegimentReachableTiles(state, uiState.regimentUnitIds);
+  unitAudio.playUnitVocal(state, u, 'select');
+  vfx.addFloatingText(u.x, u.y, '⚔️ Regiment (1)', '#fde047', 0.95);
+  addLog(`Regiment Mode: ${UNIT_TYPES[u.type].name} selected as leader. Tap nearby idle units to group (max ${MAX_REGIMENT_SIZE}), then tap a blue Rally Square.`);
+  refreshHud();
+  return true;
+}
+
+function focusNextRegimentQueueUnit() {
+  if (!state || state.winner || state.activeTeam !== 1) {
+    clearSelectionModes();
+    refreshHud();
+    return false;
+  }
+  uiState.regimentQueue = (uiState.regimentQueue || []).filter(id => {
+    const u = getUnitById(state, id);
+    return Boolean(u && u.team === 1 && !u.acted && !u.buildingTargetId);
+  });
+  if (uiState.regimentQueue.length === 0) {
+    clearSelectionModes();
+    refreshHud();
+    return false;
+  }
+  const nextId = uiState.regimentQueue[0];
+  const u = getUnitById(state, nextId);
+  if (!u) {
+    clearSelectionModes();
+    refreshHud();
+    return false;
+  }
+  selectTile(u.x, u.y, {
+    activateEntity: true,
+    openPopover: true,
+    preferredTab: 'unit',
+    playVoice: false,
+    preserveRegimentQueue: true
+  });
+  renderer.panToTileSmooth(u.x, u.y, state.size, { durationMs: 260, edgeMarginPx: 88 });
+  return true;
+}
+
+function advanceRegimentQueue({ commitCurrent = false, keepUndo = false } = {}) {
+  if (!keepUndo) {
+    uiState.undoableRegimentMarch = null;
+  }
+  if (commitCurrent && uiState.regimentQueue.length > 0) {
+    const curId = uiState.regimentQueue[0];
+    const cur = getUnitById(state, curId);
+    if (cur && cur.team === 1 && cur.moved && !cur.acted && !cur.buildingTargetId) {
+      waitUnit(state, cur.id);
+    }
+  }
+  return focusNextRegimentQueueUnit();
+}
+
+function waitAllRegimentQueue() {
+  if (!state || state.activeTeam !== 1 || state.winner || aiPlaybackRunning) return;
+  let waitedCount = 0;
+  for (const id of uiState.regimentQueue || []) {
+    const u = getUnitById(state, id);
+    if (u && u.team === 1 && !u.acted && !u.buildingTargetId) {
+      if (waitUnit(state, u.id)) waitedCount++;
+    }
+  }
+  clearSelectionModes();
+  if (waitedCount > 0) {
+    addLog(`Regiment held formation (${waitedCount} unit${waitedCount > 1 ? 's' : ''} waited).`);
+  }
+  refreshHud();
+}
+
+function performUndoRegimentMarch() {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const um = uiState.undoableRegimentMarch;
+  if (!um || um.revealedNewEnemy || !Array.isArray(um.undoRecords) || um.undoRecords.length === 0) return;
+  const res = undoRegimentMarch(state, um.undoRecords);
+  if (!res.ok) {
+    if (res.reason) addLog(res.reason);
+    return;
+  }
+  const firstRec = um.undoRecords[0];
+  clearSelectionModes();
+  vfx.addFloatingText(firstRec.fromX, firstRec.fromY, `↩️ Undid March (${res.restoredCount})`, '#7dd3fc', 0.98);
+  addLog(`Undid Regiment March (${res.restoredCount} unit${res.restoredCount > 1 ? 's' : ''} returned to starting positions).`);
+  selectTile(firstRec.fromX, firstRec.fromY, { activateEntity: false, openPopover: false });
+}
+
+async function executeConfirmedRegimentMarch(plan) {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1 || !plan) return;
+  const anchorBefore = getUnitById(state, plan.anchorId);
+  const res = executeRegimentMarch(state, plan);
+  if (!res.ok) {
+    if (res.reason) addLog(res.reason);
+    clearSelectionModes();
+    refreshHud();
+    return;
+  }
+
+  if (anchorBefore) {
+    unitAudio.playUnitVocal(state, anchorBefore, 'move');
+  }
+
+  clearSelectionModes();
+  uiState.selectedTile = { x: plan.rallyX, y: plan.rallyY };
+  refreshHud();
+
+  const animMoves = res.executedMoves.map(em => ({
+    unitId: em.unitId,
+    path: em.path,
+    hasGate: em.path.some(([px, py]) => {
+      const b = getBuildingAt(state, px, py);
+      return Boolean(b && b.type === 'gate');
+    })
+  }));
+  await vfx.playMultiMove(animMoves);
+
+  if (res.ambushed) {
+    addLog('Ambush! Regiment march halted by hidden enemy in Forest!');
+    const ambUnit = getUnitById(state, res.ambushedUnitId);
+    if (ambUnit) {
+      uiState.selectedTile = { x: ambUnit.x, y: ambUnit.y };
+      vfx.addFloatingText(ambUnit.x, ambUnit.y, '⚠️ Ambush!', '#f97316', 1.1);
+    }
+    refreshHud();
+    return;
+  }
+
+  if (res.actionQueue.length > 0) {
+    uiState.regimentQueue = [...res.actionQueue];
+    uiState.regimentQueueTotal = res.actionQueue.length;
+    uiState.undoableRegimentMarch = {
+      undoRecords: res.undoRecords,
+      revealedNewEnemy: res.revealedNewEnemy
+    };
+    addLog(
+      `Regiment marched (${res.executedMoves.length} units) — ${res.actionQueue.length} unit${
+        res.actionQueue.length > 1 ? 's' : ''
+      } ready to act.`
+    );
+    focusNextRegimentQueueUnit();
+    return;
+  }
+
+  // Pure cross-map march: every unit finished as Wait (✓). Keep 1-tap Undo March pill if no hidden enemy spotted!
+  if (!res.revealedNewEnemy && res.undoRecords.length > 0) {
+    uiState.undoableRegimentMarch = {
+      undoRecords: res.undoRecords,
+      revealedNewEnemy: false
+    };
+  }
+  addLog(`Regiment marched in formation (${res.executedMoves.length} units positioned & waited).`);
+  refreshHud();
 }
 
 async function executeConfirmedMoveAndAttack(attackerId, moveToX, moveToY, targetX, targetY) {
@@ -1185,6 +1434,7 @@ async function executeConfirmedMoveAndAttack(attackerId, moveToX, moveToY, targe
 
 async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
   if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
+  const hadQueue = uiState.regimentQueue.length > 0;
   const attackerUnitBefore = !isTower ? getUnitById(state, attackerId) : null;
   const res = executeCombat(state, attackerId, targetX, targetY, isTower);
   if (!res.ok) {
@@ -1196,7 +1446,8 @@ async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
     unitAudio.playUnitVocal(state, attackerUnitBefore, 'move');
   }
   const cr = res.combatResult;
-  clearSelectionModes();
+  uiState.undoableRegimentMarch = null;
+  clearSelectionModes({ preserveRegimentQueue: hadQueue });
   uiState.selectedTile = { x: targetX, y: targetY };
   refreshHud();
   await vfx.playCombat(cr);
@@ -1211,12 +1462,23 @@ async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
     );
   }
   checkAndShowVictory();
+  if (!state.winner && hadQueue && uiState.regimentQueue.length > 0) {
+    advanceRegimentQueue();
+    return;
+  }
   refreshHud();
 }
 
 // Floating Move, Attack, Sacrifice, Quick Pill & Popover Handlers
 confirmMoveBtn.addEventListener('click', async e => {
   e.stopPropagation();
+  if (uiState.pendingRegimentMarch) {
+    const plan = uiState.pendingRegimentMarch;
+    uiState.pendingRegimentMarch = null;
+    syncMovePopupPosition();
+    await executeConfirmedRegimentMarch(plan);
+    return;
+  }
   if (!uiState.pendingMove) return;
   const { unitId, toX, toY } = uiState.pendingMove;
   uiState.pendingMove = null;
@@ -1226,6 +1488,13 @@ confirmMoveBtn.addEventListener('click', async e => {
 
 cancelMoveBtn.addEventListener('click', e => {
   e.stopPropagation();
+  if (uiState.pendingRegimentMarch) {
+    // Keep Regiment selected so the player can tap a different Rally Square without re-selecting the squad
+    uiState.pendingRegimentMarch = null;
+    syncMovePopupPosition();
+    refreshHud();
+    return;
+  }
   clearSelectionModes();
   refreshHud();
 });
@@ -1272,7 +1541,13 @@ cancelMapSacrificeBtn?.addEventListener('click', e => {
   refreshHud();
 });
 
-// Quick Pill Controls ("Move First, Menu on Demand" + Standing / Enemy Range Previews)
+// Quick Pill Controls ("Move First, Menu on Demand" + Standing / Enemy Range Previews + Regiment Mode)
+quickPillGroupBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!state || !uiState.selectedUnitId) return;
+  enterRegimentMode(uiState.selectedUnitId);
+});
+
 quickPillActionsBtn?.addEventListener('click', e => {
   e.stopPropagation();
   uiState.standingRangePreview = null;
@@ -1313,12 +1588,20 @@ quickPillWaitBtn?.addEventListener('click', e => {
     } else {
       addLog(`${UNIT_TYPES[u.type].name} waited at [${u.x}, ${u.y}].`);
     }
+    if (uiState.regimentQueue.length > 0) {
+      advanceRegimentQueue();
+      return;
+    }
     selectTile(u.x, u.y, { activateEntity: false, openPopover: false });
   }
 });
 
 quickPillCloseBtn?.addEventListener('click', e => {
   e.stopPropagation();
+  if (uiState.regimentQueue.length > 0) {
+    advanceRegimentQueue({ commitCurrent: true });
+    return;
+  }
   commitMovedUnitsToWait();
   clearSelectionModes();
   refreshHud();
@@ -1334,6 +1617,10 @@ collapsePopoverToMapBtn?.addEventListener('click', e => {
 
 closePopoverBtn?.addEventListener('click', e => {
   e.stopPropagation();
+  if (uiState.regimentQueue.length > 0) {
+    advanceRegimentQueue({ commitCurrent: true });
+    return;
+  }
   commitMovedUnitsToWait();
   clearSelectionModes();
   refreshHud();
@@ -1431,11 +1718,82 @@ async function handleBoardTap(clientX, clientY) {
         vfx.spawnBurst(x, y, 'dust');
         addLog(`Unloaded ${UNIT_TYPES[res.unit.type].name} at [${x}, ${y}].`);
       }
+      if (uiState.regimentQueue.length > 0) {
+        advanceRegimentQueue();
+        return;
+      }
       selectTile(x, y, { activateEntity: false, openPopover: false });
       return;
     }
     uiState.pendingUnloadIdx = null;
     uiState.wagonDropTiles = [];
+  }
+
+  // 2b. Regiment Multi-Unit Selection & Elastic Rally Mode (DEC-039)
+  if (uiState.regimentMode) {
+    const tappedUnit = getUnitAt(state, x, y);
+    if (tappedUnit && uiState.regimentUnitIds.includes(tappedUnit.id)) {
+      // Remove unit from regiment (exits Regiment Mode if last unit is removed)
+      uiState.regimentUnitIds = uiState.regimentUnitIds.filter(id => id !== tappedUnit.id);
+      uiState.pendingRegimentMarch = null;
+      if (uiState.regimentUnitIds.length === 0) {
+        clearSelectionModes();
+      } else {
+        uiState.regimentReachable = getRegimentReachableTiles(state, uiState.regimentUnitIds);
+        const anchor = getUnitById(state, uiState.regimentUnitIds[0]);
+        if (anchor) uiState.selectedTile = { x: anchor.x, y: anchor.y };
+        vfx.addFloatingText(x, y, `Regiment (${uiState.regimentUnitIds.length})`, '#cbd5e1', 0.88);
+      }
+      syncMovePopupPosition();
+      refreshHud();
+      return;
+    }
+
+    if (tappedUnit && tappedUnit.team === 1) {
+      const check = canAddUnitToRegiment(state, uiState.regimentUnitIds, tappedUnit.id);
+      if (check.ok) {
+        uiState.regimentUnitIds = [...uiState.regimentUnitIds, tappedUnit.id];
+        uiState.pendingRegimentMarch = null;
+        uiState.regimentReachable = getRegimentReachableTiles(state, uiState.regimentUnitIds);
+        unitAudio.playUnitVocal(state, tappedUnit, 'select');
+        vfx.addFloatingText(x, y, `+Regiment (${uiState.regimentUnitIds.length})`, '#fde047', 0.92);
+        syncMovePopupPosition();
+        refreshHud();
+        return;
+      } else if (!uiState.regimentReachable?.validRallyTiles?.has(`${x},${y}`)) {
+        vfx.addFloatingText(x, y, check.reason, '#fca5a5', 0.82);
+        addLog(check.reason);
+        return;
+      }
+    }
+
+    const rallyKey = `${x},${y}`;
+    if (uiState.regimentReachable && uiState.regimentReachable.validRallyTiles.has(rallyKey)) {
+      const plan = uiState.regimentReachable.plans.get(rallyKey);
+      if (plan) {
+        uiState.pendingMove = null;
+        uiState.pendingAttack = null;
+        uiState.popoverOpen = false;
+        uiState.pendingRegimentMarch = plan;
+        if (confirmMoveBtn) {
+          confirmMoveBtn.textContent = `✓ March (${plan.moves.length})`;
+        }
+        syncMovePopupPosition();
+        refreshHud();
+        return;
+      }
+    }
+
+    // Tapping outside valid Rally Squares: first cancel staged march preview if open; else exit Regiment Mode
+    if (uiState.pendingRegimentMarch) {
+      uiState.pendingRegimentMarch = null;
+      syncMovePopupPosition();
+      refreshHud();
+      return;
+    }
+    clearSelectionModes();
+    selectTile(x, y);
+    return;
   }
 
   // 3. Re-tapping an already-selected unit, tower, or threat-previewed enemy:
@@ -1449,6 +1807,9 @@ async function handleBoardTap(clientX, clientY) {
         if (!uiState.popoverOpen) {
           uiState.popoverOpen = true;
           uiState.popoverTab = 'unit';
+        } else if (uiState.regimentQueue.length > 0) {
+          advanceRegimentQueue({ commitCurrent: true });
+          return;
         } else {
           commitMovedUnitsToWait();
           clearSelectionModes();
@@ -1610,6 +1971,13 @@ async function handleBoardTap(clientX, clientY) {
     }
   }
 
+  // 5c. Post-March Regiment Action Queue (DEC-039 Option 3A): clicking off the focused queued unit
+  //     commits Wait on that unit (preserving DEC-032) and automatically advances to the next queued unit!
+  if (uiState.regimentQueue.length > 0) {
+    advanceRegimentQueue({ commitCurrent: true });
+    return;
+  }
+
   // 6. Tapping an already-open tile while its popover is open toggles the popover closed (and commits Wait if unit moved)
   if (
     uiState.popoverOpen &&
@@ -1640,7 +2008,43 @@ async function handleBoardTap(clientX, clientY) {
   });
 }
 
-// Multi-Touch Pinch-to-Zoom, 1-Finger Drag-to-Pan & Desktop Wheel / Drag Camera Controls
+// Multi-Touch Pinch-to-Zoom, 1-Finger Drag-to-Pan, Long-Press Regiment Trigger & Desktop Wheel / Drag Controls
+const LONG_PRESS_MS = 400;
+const LONG_PRESS_MOVE_LIMIT_PX = 10;
+let longPressTimer = null;
+let longPressTriggered = false;
+
+function cancelLongPressTimer() {
+  if (longPressTimer !== null) {
+    clearTimeout(longPressTimer);
+    longPressTimer = null;
+  }
+}
+
+function handleBoardLongPress(clientX, clientY) {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1 || vfx.isBusy) return;
+  if (uiState.wallBuildMode || menuDrawerEl?.classList.contains('open')) return;
+  const { x, y } = renderer.clientToGrid(clientX, clientY, state.size);
+  const unit = getUnitAt(state, x, y);
+  if (!unit || unit.team !== 1) return;
+  if (uiState.regimentMode) return;
+  if (enterRegimentMode(unit.id)) {
+    longPressTriggered = true;
+    try {
+      navigator.vibrate?.(18);
+    } catch (_) {}
+  }
+}
+
+function scheduleLongPress(clientX, clientY) {
+  cancelLongPressTimer();
+  longPressTriggered = false;
+  longPressTimer = setTimeout(() => {
+    longPressTimer = null;
+    handleBoardLongPress(clientX, clientY);
+  }, LONG_PRESS_MS);
+}
+
 let lastTouchTs = 0;
 let gestureMultitouch = false;
 let touchDragDist = 0;
@@ -1656,6 +2060,7 @@ canvas.addEventListener(
     lastTouchTs = performance.now();
     if (e.touches.length >= 2) {
       e.preventDefault();
+      cancelLongPressTimer();
       gestureMultitouch = true;
       const t0 = e.touches[0];
       const t1 = e.touches[1];
@@ -1667,6 +2072,7 @@ canvas.addEventListener(
       touchDragDist = 0;
       lastTouchX = e.touches[0].clientX;
       lastTouchY = e.touches[0].clientY;
+      scheduleLongPress(lastTouchX, lastTouchY);
     }
   },
   { passive: false }
@@ -1680,6 +2086,7 @@ canvas.addEventListener(
     if (!state) return;
 
     if (e.touches.length >= 2) {
+      cancelLongPressTimer();
       gestureMultitouch = true;
       const t0 = e.touches[0];
       const t1 = e.touches[1];
@@ -1707,6 +2114,9 @@ canvas.addEventListener(
       touchDragDist += Math.hypot(dx, dy);
       lastTouchX = t0.clientX;
       lastTouchY = t0.clientY;
+      if (touchDragDist > LONG_PRESS_MOVE_LIMIT_PX) {
+        cancelLongPressTimer();
+      }
       if (touchDragDist > 6) {
         renderer.panByCssPixels(dx, dy);
         syncMovePopupPosition();
@@ -1720,8 +2130,11 @@ canvas.addEventListener(
   'touchend',
   e => {
     lastTouchTs = performance.now();
+    cancelLongPressTimer();
     if (e.touches.length === 0) {
-      if (!gestureMultitouch && touchDragDist < 10) {
+      if (longPressTriggered) {
+        longPressTriggered = false;
+      } else if (!gestureMultitouch && touchDragDist < 10) {
         handleBoardTap(lastTouchX, lastTouchY);
       }
       gestureMultitouch = false;
@@ -1734,6 +2147,12 @@ canvas.addEventListener(
   { passive: false }
 );
 
+canvas.addEventListener('touchcancel', () => {
+  cancelLongPressTimer();
+  longPressTriggered = false;
+  gestureMultitouch = false;
+});
+
 let mouseDown = false;
 let mouseDragDist = 0;
 let lastMouseX = 0;
@@ -1745,6 +2164,7 @@ canvas.addEventListener('mousedown', e => {
   mouseDragDist = 0;
   lastMouseX = e.clientX;
   lastMouseY = e.clientY;
+  scheduleLongPress(lastMouseX, lastMouseY);
 });
 
 window.addEventListener('mousemove', e => {
@@ -1755,6 +2175,9 @@ window.addEventListener('mousemove', e => {
     mouseDragDist += Math.hypot(dx, dy);
     lastMouseX = e.clientX;
     lastMouseY = e.clientY;
+    if (mouseDragDist > LONG_PRESS_MOVE_LIMIT_PX) {
+      cancelLongPressTimer();
+    }
     if (mouseDragDist > 5) {
       renderer.panByCssPixels(dx, dy);
       syncMovePopupPosition();
@@ -1777,9 +2200,14 @@ window.addEventListener('mousemove', e => {
 });
 
 window.addEventListener('mouseup', e => {
+  cancelLongPressTimer();
   if (!mouseDown) return;
   mouseDown = false;
   if (performance.now() - lastTouchTs < 500) return;
+  if (longPressTriggered) {
+    longPressTriggered = false;
+    return;
+  }
   if (mouseDragDist < 8 && e.target === canvas) {
     handleBoardTap(e.clientX, e.clientY);
   }
@@ -2106,6 +2534,72 @@ function renderTopTerrainBar() {
 
 function renderUnitQuickPill(myTurn) {
   if (!unitQuickPillEl || !state) return;
+
+  // DEC-039A: Regiment Selection Mode Quick Pill
+  if (myTurn && uiState.regimentMode && uiState.regimentUnitIds.length > 0) {
+    const anchor = getUnitById(state, uiState.regimentUnitIds[0]);
+    const count = uiState.regimentUnitIds.length;
+    const minMove = uiState.regimentReachable ? uiState.regimentReachable.minMove : 0;
+    if (anchor && quickPillThumbEl) {
+      const fObj = FACTIONS[anchor.faction];
+      quickPillThumbEl.src = `./assets/sprites/${getUnitSpriteFilename(fObj.id, anchor.type)}`;
+      quickPillThumbEl.alt = 'Regiment Leader';
+    }
+    if (quickPillTitleEl) {
+      quickPillTitleEl.textContent = `⚔️ Regiment (${count}/${MAX_REGIMENT_SIZE}) · Move ${minMove}`;
+    }
+    if (quickPillSubEl) {
+      quickPillSubEl.textContent =
+        count < 2
+          ? 'Tap nearby idle units to add · or tap blue Rally tile'
+          : 'Tap units to add/remove · Tap blue Rally Square to march';
+      quickPillSubEl.style.color = '#fde047';
+    }
+    if (quickPillGroupBtn) quickPillGroupBtn.style.display = 'none';
+    if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
+    if (quickPillUndoBtn) quickPillUndoBtn.style.display = 'none';
+    if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
+    if (quickPillActionsBtn) quickPillActionsBtn.style.display = 'none';
+    return;
+  }
+
+  // DEC-039B: Pure Cross-Map March Undo-Only Banner (after all regiment units arrived & waited with no enemy reveal)
+  if (
+    myTurn &&
+    !uiState.selectedUnitId &&
+    !uiState.selectedTowerId &&
+    !uiState.threatPreview &&
+    uiState.regimentQueue.length === 0 &&
+    uiState.undoableRegimentMarch &&
+    !uiState.undoableRegimentMarch.revealedNewEnemy
+  ) {
+    const recs = uiState.undoableRegimentMarch.undoRecords || [];
+    const lead = recs.length > 0 ? getUnitById(state, recs[0].unitId) : null;
+    if (lead && quickPillThumbEl) {
+      const fObj = FACTIONS[lead.faction];
+      quickPillThumbEl.src = `./assets/sprites/${getUnitSpriteFilename(fObj.id, lead.type)}`;
+      quickPillThumbEl.alt = 'Regiment';
+    }
+    if (quickPillTitleEl) {
+      quickPillTitleEl.textContent = `⚔️ Regiment Marched (${recs.length})`;
+    }
+    if (quickPillSubEl) {
+      quickPillSubEl.textContent = 'All units positioned & waited · Tap Undo to revert';
+      quickPillSubEl.style.color = '#7dd3fc';
+    }
+    if (quickPillGroupBtn) quickPillGroupBtn.style.display = 'none';
+    if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
+    if (quickPillUndoBtn) {
+      quickPillUndoBtn.textContent = '↩️ Undo March';
+      quickPillUndoBtn.style.display = 'inline-flex';
+    }
+    if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
+    if (quickPillActionsBtn) quickPillActionsBtn.style.display = 'none';
+    return;
+  }
+
+  if (quickPillActionsBtn) quickPillActionsBtn.style.display = 'inline-flex';
+
   const activeUnit =
     myTurn && uiState.selectedUnitId ? getUnitById(state, uiState.selectedUnitId) : null;
   const activeTower =
@@ -2128,7 +2622,13 @@ function renderUnitQuickPill(myTurn) {
       quickPillThumbEl.alt = uDef.name;
     }
     if (quickPillTitleEl) {
-      quickPillTitleEl.textContent = `${uDef.name} · ${activeUnit.hp} HP`;
+      const qTotal = uiState.regimentQueueTotal || 0;
+      const qRem = uiState.regimentQueue.length;
+      const qPrefix =
+        qRem > 0 && uiState.regimentQueue[0] === activeUnit.id && qTotal > 1
+          ? `[${qTotal - qRem + 1}/${qTotal}] `
+          : '';
+      quickPillTitleEl.textContent = `${qPrefix}${uDef.name} · ${activeUnit.hp} HP`;
     }
     if (quickPillSubEl) {
       const exhaustOn = state.resourceExhaustion !== false;
@@ -2165,23 +2665,39 @@ function renderUnitQuickPill(myTurn) {
       } else if (activeUnit.moved) {
         subText = 'Moved · Choose action';
       } else if (uDef.maxRange > 0 && uDef.power > 0) {
-        subText = `Move ${uDef.move} · Tap unit again for Attack Range`;
+        subText = `Move ${uDef.move} · Hold to Group · Tap again for Range`;
       } else {
-        subText = `Move ${uDef.move} · Tap cyan tile`;
+        subText = `Move ${uDef.move} · Tap cyan tile · Hold to Group`;
       }
       quickPillSubEl.textContent = subText;
       quickPillSubEl.style.color = subColor;
     }
 
+    if (quickPillGroupBtn) {
+      const canGroup = Boolean(
+        !activeUnit.moved &&
+          !activeUnit.acted &&
+          !activeUnit.buildingTargetId &&
+          !UNIT_TYPES[activeUnit.type]?.automated &&
+          uiState.regimentQueue.length === 0
+      );
+      quickPillGroupBtn.style.display = canGroup ? 'inline-flex' : 'none';
+    }
     if (quickPillUndoBtn) {
-      const canQuickUndo = Boolean(
+      const canSingleUndo = Boolean(
         activeUnit.moved &&
           !activeUnit.acted &&
           uiState.undoableMove &&
           uiState.undoableMove.unitId === activeUnit.id &&
           !uiState.undoableMove.revealedNewEnemy
       );
-      quickPillUndoBtn.style.display = canQuickUndo ? 'inline-flex' : 'none';
+      const canRegUndo = Boolean(
+        uiState.regimentQueue.length > 0 &&
+          uiState.undoableRegimentMarch &&
+          !uiState.undoableRegimentMarch.revealedNewEnemy
+      );
+      quickPillUndoBtn.textContent = canRegUndo ? '↩️ Undo March' : '↩️ Undo';
+      quickPillUndoBtn.style.display = canSingleUndo || canRegUndo ? 'inline-flex' : 'none';
     }
     if (quickPillWaitBtn) {
       quickPillWaitBtn.style.display = 'inline-flex';
@@ -2235,6 +2751,7 @@ function renderUnitQuickPill(myTurn) {
           : `🎯 Attack Range ${bDef.minRange}–${bDef.maxRange} · No enemies in range`;
       quickPillSubEl.style.color = '#fca5a5';
     }
+    if (quickPillGroupBtn) quickPillGroupBtn.style.display = 'none';
     if (quickPillUndoBtn) quickPillUndoBtn.style.display = 'none';
     if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
     if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
@@ -2285,6 +2802,7 @@ function renderUnitQuickPill(myTurn) {
         quickPillSubEl.style.color = enemyUnit.type === 'donkey' ? '#fde047' : '#fca5a5';
       }
     }
+    if (quickPillGroupBtn) quickPillGroupBtn.style.display = 'none';
     if (quickPillUndoBtn) quickPillUndoBtn.style.display = 'none';
     if (quickPillWaitBtn) quickPillWaitBtn.style.display = 'none';
     if (quickPillBldgBtn) quickPillBldgBtn.style.display = 'none';
@@ -2687,7 +3205,38 @@ function renderTilePopover(myTurn) {
         );
       }
 
-      if (
+      const isQueuedUnit = Boolean(
+        visUnit.moved &&
+          !visUnit.acted &&
+          uiState.regimentQueue.length > 0 &&
+          uiState.regimentQueue[0] === visUnit.id
+      );
+
+      if (isQueuedUnit) {
+        const qTotal = Math.max(uiState.regimentQueueTotal || 1, uiState.regimentQueue.length);
+        const qStep = qTotal - uiState.regimentQueue.length + 1;
+        actionBlocks.unshift(`
+          <div class="pop-cap-notice-card" style="border-color:rgba(250,204,21,0.55);color:#fef08a;padding:6px 9px;font-size:0.74rem;display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>⚔️ Regiment ${qStep} of ${qTotal} · Choose Action</span>
+            ${
+              uiState.regimentQueue.length > 1
+                ? `<button id="waitAllRegimentBtn" type="button" class="btn btn-slate" style="padding:3px 8px;font-size:0.7rem;">Wait All (${uiState.regimentQueue.length})</button>`
+                : ''
+            }
+          </div>`);
+      }
+
+      if (isQueuedUnit && uiState.undoableRegimentMarch) {
+        if (!uiState.undoableRegimentMarch.revealedNewEnemy) {
+          actionBlocks.push(
+            `<button id="undoRegimentMarchBtn" type="button" class="btn btn-slate" style="width:100%;border-color:rgba(125,211,252,0.55);color:#bae6fd;">↩️ Undo March</button>`
+          );
+        } else {
+          actionBlocks.push(
+            `<button id="undoRegimentMarchBtn" type="button" class="btn btn-slate" disabled style="width:100%;">↩️ Undo Locked (Spotted Enemy)</button>`
+          );
+        }
+      } else if (
         visUnit.moved &&
         !visUnit.acted &&
         uiState.undoableMove &&
@@ -2990,6 +3539,10 @@ function renderTilePopover(myTurn) {
       addLog(
         `Villager started repairing ${BUILDING_TYPES[res.building.type].name} (restores ${res.maxHp} HP next turn).`
       );
+      if (uiState.regimentQueue.length > 0) {
+        advanceRegimentQueue();
+        return;
+      }
       selectTile(x, y, { activateEntity: false, openPopover: false });
     }
   });
@@ -3004,6 +3557,10 @@ function renderTilePopover(myTurn) {
       addLog(
         `Villager started ${res.option.actionLabel} at [${x}, ${y}] (+1 ${res.option.resourceLabel}/turn until moved or stopped).`
       );
+      if (uiState.regimentQueue.length > 0) {
+        advanceRegimentQueue();
+        return;
+      }
       selectTile(x, y, { activateEntity: false, openPopover: false });
     } else if (res.reason) {
       addLog(res.reason);
@@ -3018,6 +3575,10 @@ function renderTilePopover(myTurn) {
         unitAudio.playUnitVocal(state, visUnit, 'move');
         vfx.spawnBurst(x, y, 'dust');
         addLog(`Villager started constructing ${BUILDING_TYPES[btn.dataset.vbuild].name} (completes next turn).`);
+        if (uiState.regimentQueue.length > 0) {
+          advanceRegimentQueue();
+          return;
+        }
         selectTile(x, y, { activateEntity: false, openPopover: false });
       }
     });
@@ -3034,6 +3595,15 @@ function renderTilePopover(myTurn) {
     });
   });
 
+  document.getElementById('waitAllRegimentBtn')?.addEventListener('click', e => {
+    e.stopPropagation();
+    waitAllRegimentQueue();
+  });
+
+  document.getElementById('undoRegimentMarchBtn')?.addEventListener('click', () => {
+    performUndoRegimentMarch();
+  });
+
   document.getElementById('undoMoveBtn')?.addEventListener('click', () => {
     performUndoMove();
   });
@@ -3046,6 +3616,10 @@ function renderTilePopover(myTurn) {
         vfx.addFloatingText(x, y, 'Stopped', '#cbd5e1', 0.92);
         addLog(`Villager stopped gathering and waited at [${x}, ${y}].`);
       }
+    }
+    if (uiState.regimentQueue.length > 0) {
+      advanceRegimentQueue();
+      return;
     }
     selectTile(x, y, { activateEntity: false, openPopover: false });
   });

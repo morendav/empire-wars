@@ -4,6 +4,8 @@
 export class VfxManager {
   constructor() {
     this.activeMove = null;
+    this.activeMultiMoves = [];
+    this.activeMultiMoveResolve = null;
     this.activeCombat = null;
     this.particles = [];
     this.floatingTexts = [];
@@ -88,7 +90,7 @@ export class VfxManager {
   }
 
   get isBusy() {
-    return Boolean(this.activeMove || this.activeCombat);
+    return Boolean(this.activeMove || this.activeMultiMoves.length > 0 || this.activeCombat);
   }
 
   skipActive() {
@@ -101,6 +103,18 @@ export class VfxManager {
       const done = m.resolve;
       this.activeMove = null;
       done();
+    }
+    if (this.activeMultiMoves.length > 0) {
+      for (const m of this.activeMultiMoves) {
+        if (this.playbackPositions.has(m.unitId) && m.path && m.path.length > 0) {
+          const last = m.path[m.path.length - 1];
+          this.playbackPositions.set(m.unitId, { x: last[0], y: last[1] });
+        }
+      }
+      const done = this.activeMultiMoveResolve;
+      this.activeMultiMoves = [];
+      this.activeMultiMoveResolve = null;
+      if (done) done();
     }
     if (this.activeCombat) {
       const c = this.activeCombat;
@@ -196,6 +210,25 @@ export class VfxManager {
     });
   }
 
+  playMultiMove(moveList) {
+    const valid = (moveList || []).filter(m => m && m.path && m.path.length >= 2);
+    if (valid.length === 0) return Promise.resolve();
+    return new Promise(resolve => {
+      this.activeMultiMoves = valid.map(m => {
+        const stepMs = m.hasGate ? 185 : 115;
+        const maxMs = m.hasGate ? 820 : 480;
+        const minMs = m.hasGate ? 340 : 180;
+        return {
+          unitId: m.unitId,
+          path: m.path,
+          elapsed: 0,
+          duration: Math.max(minMs, Math.min(maxMs, (m.path.length - 1) * stepMs))
+        };
+      });
+      this.activeMultiMoveResolve = resolve;
+    });
+  }
+
   playCombat(result) {
     const isRanged = Boolean(result.projectileType);
     const hasCounter = result.counterDamage > 0;
@@ -242,6 +275,27 @@ export class VfxManager {
         const done = m.resolve;
         this.activeMove = null;
         done();
+      }
+    }
+
+    // Update simultaneous Regiment march tweens
+    if (this.activeMultiMoves.length > 0) {
+      let allDone = true;
+      for (const m of this.activeMultiMoves) {
+        m.elapsed = Math.min(m.duration, m.elapsed + dtMs);
+        if (m.elapsed < m.duration) allDone = false;
+      }
+      if (allDone) {
+        for (const m of this.activeMultiMoves) {
+          if (this.playbackPositions.has(m.unitId) && m.path && m.path.length > 0) {
+            const last = m.path[m.path.length - 1];
+            this.playbackPositions.set(m.unitId, { x: last[0], y: last[1] });
+          }
+        }
+        const done = this.activeMultiMoveResolve;
+        this.activeMultiMoves = [];
+        this.activeMultiMoveResolve = null;
+        if (done) done();
       }
     }
 
@@ -328,9 +382,15 @@ export class VfxManager {
    * Returns visual transform overrides for a unit or building during active move/combat tweens.
    */
   getEntityTransform(id, isBuilding = false) {
-    // 1. Walking path interpolation
-    if (!isBuilding && this.activeMove && this.activeMove.unitId === id) {
-      const m = this.activeMove;
+    // 1. Walking path interpolation (single unit OR simultaneous Regiment march)
+    const activeWalk =
+      !isBuilding && this.activeMove && this.activeMove.unitId === id
+        ? this.activeMove
+        : !isBuilding && this.activeMultiMoves.length > 0
+        ? this.activeMultiMoves.find(m => m.unitId === id)
+        : null;
+    if (activeWalk) {
+      const m = activeWalk;
       const t = Math.min(1, m.elapsed / m.duration);
       const segs = m.path.length - 1;
       const pos = t * segs;
