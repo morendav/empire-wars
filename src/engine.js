@@ -20,8 +20,8 @@ import {
   WALL_SHAPES,
   COMBAT_MATCHUPS,
   getTerrainVariantIndex
-} from './constants.js?v=20261227t';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261227t';
+} from './constants.js?v=20261228a';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261228a';
 
 export function createInitialTileCharges(grid) {
   return grid.map(row =>
@@ -185,7 +185,7 @@ export function createGameState({
   resourceExhaustion = true,
   mapSize = 'small',
   mapDensity = 'medium',
-  aiDifficulty = 'veteran',
+  aiDifficulty = 'skirmish',
   aiPlaystyle = 'balanced',
   seed = Date.now(),
   customMap = null
@@ -194,7 +194,7 @@ export function createGameState({
     typeof mapSize === 'number'
       ? mapSize
       : (MAP_SIZES[mapSize] ? MAP_SIZES[mapSize].size : GRID_SIZE);
-  const resolvedDiff = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
+  const resolvedDiff = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'skirmish';
   const resolvedStyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
   const resolvedExhaustion = resourceExhaustion !== false;
   const mapData = customMap || generateBalancedMap(seed, resolvedSize, mapDensity);
@@ -319,7 +319,7 @@ export function restartGameState(state) {
       resourceExhaustion: resolvedExhaustion,
       mapSize: cfg.mapSize || state.size,
       mapDensity: cfg.mapDensity || state.mapDensity || 'medium',
-      aiDifficulty: cfg.aiDifficulty || state.aiDifficulty || 'veteran',
+      aiDifficulty: cfg.aiDifficulty || state.aiDifficulty || 'skirmish',
       aiPlaystyle: cfg.aiPlaystyle || state.aiPlaystyle || 'balanced',
       seed: cfg.seed
     });
@@ -346,7 +346,7 @@ export function restartGameState(state) {
     resourceExhaustion: resolvedExhaustion,
     mapSize: N,
     mapDensity: state.mapDensity || 'medium',
-    aiDifficulty: state.aiDifficulty || 'veteran',
+    aiDifficulty: state.aiDifficulty || 'skirmish',
     aiPlaystyle: state.aiPlaystyle || 'balanced',
     customMap: {
       size: N,
@@ -2942,13 +2942,20 @@ export function endTurn(state) {
     nextPlayer.powerCooldown = Math.max(0, nextPlayer.powerCooldown - 1);
   }
 
-  // 1b. AI Difficulty per-turn Coin tribute (e.g. Emperor +1 Coin/day)
+  // 1b. AI Difficulty per-turn resource tribute (Emperor Hard-only bonuses)
   if (nextTeam === 2) {
-    const diffDef = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
-    if (diffDef.turnCoinBonus > 0) {
-      nextPlayer.resources.coin += diffDef.turnCoinBonus;
-      if (state.stats && state.stats[2]) {
-        state.stats[2].harvested.coin += diffDef.turnCoinBonus;
+    const diffDef = AI_DIFFICULTIES[state.aiDifficulty || 'skirmish'] || AI_DIFFICULTIES.skirmish;
+    for (const [resKey, bonusKey] of [
+      ['coin', 'turnCoinBonus'],
+      ['meat', 'turnMeatBonus'],
+      ['wood', 'turnWoodBonus']
+    ]) {
+      const amt = diffDef[bonusKey] || 0;
+      if (amt > 0) {
+        nextPlayer.resources[resKey] += amt;
+        if (state.stats && state.stats[2]) {
+          state.stats[2].harvested[resKey] = (state.stats[2].harvested[resKey] || 0) + amt;
+        }
       }
     }
   }
@@ -3441,8 +3448,9 @@ export function serializeGameState(state) {
     schemaVersion: 1,
     size: state.size,
     mapDensity: state.mapDensity || 'medium',
-    aiDifficulty: state.aiDifficulty || 'veteran',
+    aiDifficulty: state.aiDifficulty || 'skirmish',
     aiPlaystyle: state.aiPlaystyle || 'balanced',
+    aiMemory: state.aiMemory ? JSON.parse(JSON.stringify(state.aiMemory)) : null,
     resourceExhaustion: state.resourceExhaustion !== false,
     matchConfig: state.matchConfig
       ? {
@@ -3539,7 +3547,7 @@ export function deserializeGameState(snapshot) {
     return null;
   }
 
-  const resolvedDiff = AI_DIFFICULTIES[snapshot.aiDifficulty] ? snapshot.aiDifficulty : 'veteran';
+  const resolvedDiff = AI_DIFFICULTIES[snapshot.aiDifficulty] ? snapshot.aiDifficulty : 'skirmish';
   const resolvedStyle = AI_PLAYSTYLES[snapshot.aiPlaystyle] ? snapshot.aiPlaystyle : 'balanced';
   const resolvedExhaustion =
     typeof snapshot.resourceExhaustion === 'boolean'
@@ -3567,6 +3575,10 @@ export function deserializeGameState(snapshot) {
     mapDensity: snapshot.mapDensity || 'medium',
     aiDifficulty: resolvedDiff,
     aiPlaystyle: resolvedStyle,
+    aiMemory:
+      snapshot.aiMemory && typeof snapshot.aiMemory === 'object'
+        ? JSON.parse(JSON.stringify(snapshot.aiMemory))
+        : null,
     resourceExhaustion: resolvedExhaustion,
     matchConfig: snapshot.matchConfig
       ? {

@@ -1008,10 +1008,18 @@ test('DEC-024 & CRIT-021: Match statistics ledger & Army Value Timeline track ha
   assert.equal(restarted.stats.timeline.length, 1);
 });
 
-test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish/Veteran/Emperor) & Playstyles (Defensive/Aggressive/Balanced) run cleanly', () => {
+test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish default/Veteran/Emperor) & Playstyles (Defensive/Aggressive/Balanced) run cleanly', () => {
+  const defaultState = createGameState({ seed: 505 });
+  assert.equal(defaultState.aiDifficulty, 'skirmish');
+
   const skirmishState = createGameState({
     aiDifficulty: 'skirmish',
     aiPlaystyle: 'defensive',
+    seed: 505
+  });
+  const veteranState = createGameState({
+    aiDifficulty: 'veteran',
+    aiPlaystyle: 'balanced',
     seed: 505
   });
   const emperorState = createGameState({
@@ -1020,10 +1028,11 @@ test('DEC-024 & CRIT-022: AI Difficulty Tiers (Skirmish/Veteran/Emperor) & Plays
     seed: 505
   });
 
-  // Skirmish AI starts with 3 resources (-1), Emperor AI starts with 6 resources (+2) while Player always has 4
+  // Skirmish & Veteran start with symmetric 4/4/4 resources (no Skirmish handicap); Emperor starts with 7/7/7 (+3 Hard-only)
   assert.deepEqual(skirmishState.players[1].resources, { meat: 4, wood: 4, coin: 4 });
-  assert.deepEqual(skirmishState.players[2].resources, { meat: 3, wood: 3, coin: 3 });
-  assert.deepEqual(emperorState.players[2].resources, { meat: 6, wood: 6, coin: 6 });
+  assert.deepEqual(skirmishState.players[2].resources, { meat: 4, wood: 4, coin: 4 });
+  assert.deepEqual(veteranState.players[2].resources, { meat: 4, wood: 4, coin: 4 });
+  assert.deepEqual(emperorState.players[2].resources, { meat: 7, wood: 7, coin: 7 });
 
   // Multi-turn simulation across all 3 playstyles executes cleanly without throwing and persists across Save/Load
   for (const style of ['balanced', 'aggressive', 'defensive']) {
@@ -2443,3 +2452,171 @@ test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.25x
 
 
 
+test('AI Overhaul: Uncapped spawns on Skirmish, Hard-only daily bonuses, All-style Walls/Gates, 2x/Center Towers, Anti-hoarding Market & Counter-AI', () => {
+  // 1. Emperor-only daily resource bonus (+2 Coin, +1 Meat, +1 Wood); Skirmish & Veteran get 0 daily cheat
+  for (const [diffId, expBonus] of [
+    ['skirmish', { meat: 0, wood: 0, coin: 0 }],
+    ['veteran', { meat: 0, wood: 0, coin: 0 }],
+    ['emperor', { meat: 1, wood: 1, coin: 2 }]
+  ]) {
+    const st = createGameState({ aiDifficulty: diffId, seed: 77 });
+    // Ensure AI villagers aren't harvesting so we isolate the daily turn bonus
+    for (const u of st.units) u.harvesting = false;
+    const before = { ...st.players[2].resources };
+    endTurn(st); // Switch to Team 2 (AI)
+    assert.deepEqual(st.players[2].resources, {
+      meat: before.meat + expBonus.meat,
+      wood: before.wood + expBonus.wood,
+      coin: before.coin + expBonus.coin
+    });
+  }
+
+  // 2. Uncapped military spawns on Skirmish (can spawn from 2+ open military buildings in 1 turn)
+  const skUncapped = createGameState({ aiDifficulty: 'skirmish', aiPlaystyle: 'balanced', mapSize: 'small', seed: 101 });
+  const aiHq = skUncapped.buildings.find(b => b.team === 2 && b.type === 'hq');
+  // Add a House (+5 Pop -> 10 Cap), a Barracks, and a Stables on clear tiles near AI HQ
+  skUncapped.buildings.push(
+    { id: skUncapped.nextId++, x: aiHq.x - 2, y: aiHq.y, team: 2, faction: 'greeks', type: 'house', hp: 12, maxHp: 12, acted: false, underConstruction: false, turnsLeft: 0 },
+    { id: skUncapped.nextId++, x: aiHq.x - 2, y: aiHq.y + 1, team: 2, faction: 'greeks', type: 'barracks', hp: 15, maxHp: 15, acted: false, underConstruction: false, turnsLeft: 0 },
+    { id: skUncapped.nextId++, x: aiHq.x - 1, y: aiHq.y + 2, team: 2, faction: 'greeks', type: 'stables', hp: 15, maxHp: 15, acted: false, underConstruction: false, turnsLeft: 0 }
+  );
+  skUncapped.players[2].resources = { meat: 14, wood: 5, coin: 16 };
+  endTurn(skUncapped);
+  runAiTurn(skUncapped);
+  const skMilAfter = skUncapped.units.filter(u => u.team === 2 && u.type !== 'villager').length;
+  assert.ok(skMilAfter >= 2, `Expected Skirmish AI to spawn >= 2 military units in one turn without cap, got ${skMilAfter}`);
+
+  // 3. Anti-hoarding Market: converts stockpiled Coin (16 Coin, 1 Meat, 1 Wood) into needed Meat/Wood & spawns military + eco units
+  const marketState = createGameState({ aiDifficulty: 'veteran', aiPlaystyle: 'balanced', mapSize: 'small', seed: 202 });
+  const mHq = marketState.buildings.find(b => b.team === 2 && b.type === 'hq');
+  marketState.buildings.push(
+    { id: marketState.nextId++, x: mHq.x - 2, y: mHq.y, team: 2, faction: 'greeks', type: 'house', hp: 12, maxHp: 12, acted: false, underConstruction: false, turnsLeft: 0 },
+    { id: marketState.nextId++, x: mHq.x - 2, y: mHq.y + 1, team: 2, faction: 'greeks', type: 'barracks', hp: 15, maxHp: 15, acted: false, underConstruction: false, turnsLeft: 0 }
+  );
+  marketState.players[2].resources = { meat: 1, wood: 1, coin: 16 };
+  endTurn(marketState);
+  runAiTurn(marketState);
+  assert.ok(marketState.players[2].resources.coin <= 4, 'AI should trade excess hoarded Coin instead of hoarding it');
+  assert.ok(
+    marketState.units.some(u => u.team === 2 && u.type !== 'villager'),
+    'AI should convert hoarded Coin into Meat to train military units'
+  );
+
+  // 4. All Playstyles build Stone Walls / Gates within Fog-of-War LoS, and Defensive builds Walls + Guard Towers (<= 2x Centers) + Units
+  for (const style of ['defensive', 'balanced', 'aggressive']) {
+    const fortSim = createGameState({
+      playerFaction: 'egyptians',
+      aiFaction: 'greeks',
+      aiDifficulty: 'emperor',
+      aiPlaystyle: style,
+      fogOfWar: true,
+      mapSize: 'medium',
+      seed: 404
+    });
+    for (let t = 0; t < 10 && !fortSim.winner; t++) {
+      endTurn(fortSim); // AI turn
+      runAiTurn(fortSim);
+      if (!fortSim.winner) endTurn(fortSim); // Player turn
+    }
+    const aiWallsAndGates = fortSim.buildings.filter(
+      b => b.team === 2 && (b.type === 'wall' || b.type === 'gate')
+    );
+    assert.ok(
+      aiWallsAndGates.length >= 1,
+      `Expected ${style} playstyle to build Stone Walls/Gates under Fog of War, built ${aiWallsAndGates.length}`
+    );
+
+    if (style === 'defensive') {
+      const aiCenters = 1 + fortSim.buildings.filter(b => b.team === 2 && b.type === 'town' && !b.underConstruction).length;
+      const aiTowers = fortSim.buildings.filter(b => b.team === 2 && b.type === 'tower');
+      const aiMilitary = fortSim.units.filter(u => u.team === 2 && u.type !== 'villager');
+      assert.ok(aiWallsAndGates.length >= 3, `Expected Defensive AI to build >= 3 wall/gate segments, built ${aiWallsAndGates.length}`);
+      assert.ok(aiWallsAndGates.some(b => b.type === 'gate'), 'Expected Defensive AI wall line to include a traversable Wall Gate');
+      assert.ok(aiTowers.length >= 1, 'Expected Defensive AI to construct Guard Towers');
+      assert.ok(aiTowers.length <= 2 * aiCenters, `Defensive Towers (${aiTowers.length}) must respect 2x Centers cap (${2 * aiCenters})`);
+      assert.ok(aiMilitary.length >= 2, 'Defensive AI must still build military regiments alongside Towers & Walls');
+    }
+  }
+
+  // 5. Smart Commander Powers: Vikings holds Berserker Fury out of combat & fires in combat; Egyptians holds Sun Decree on Day 2 with 0 combat units
+  const vikSim = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'vikings',
+    aiDifficulty: 'veteran',
+    aiPlaystyle: 'aggressive',
+    mapSize: 'medium',
+    seed: 606
+  });
+  const vHq = vikSim.buildings.find(b => b.team === 2 && b.type === 'hq');
+  vikSim.day = 3;
+  vikSim.units.push(
+    { id: vikSim.nextId++, x: vHq.x - 1, y: vHq.y + 1, team: 2, faction: 'vikings', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, facing: -1, cargo: [] },
+    { id: vikSim.nextId++, x: vHq.x - 2, y: vHq.y + 1, team: 2, faction: 'vikings', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, facing: -1, cargo: [] }
+  );
+  endTurn(vikSim);
+  const farEvents = runAiTurn(vikSim);
+  assert.equal(
+    farEvents.some(e => e.kind === 'power'),
+    false,
+    'Smart Vikings AI must not waste Berserker Fury when zero enemies are within melee strike distance'
+  );
+
+  const egySim = createGameState({
+    playerFaction: 'greeks',
+    aiFaction: 'egyptians',
+    aiDifficulty: 'veteran',
+    aiPlaystyle: 'balanced',
+    mapSize: 'medium',
+    seed: 707
+  });
+  egySim.day = 2;
+  endTurn(egySim);
+  const earlyEgyEvents = runAiTurn(egySim);
+  assert.equal(
+    earlyEgyEvents.some(e => e.kind === 'power'),
+    false,
+    'Smart Egyptians AI must not burn Sun Decree on Day 2 with zero military units'
+  );
+
+  // 6. Scout-Driven Counter-Production: spotting heavy enemy Cavalry makes Veteran AI prioritize Spearman at Barracks
+  const counterState = createGameState({
+    playerFaction: 'vikings',
+    aiFaction: 'greeks',
+    aiDifficulty: 'veteran',
+    aiPlaystyle: 'aggressive',
+    fogOfWar: true,
+    mapSize: 'small',
+    seed: 808
+  });
+  const cHq = counterState.buildings.find(b => b.team === 2 && b.type === 'hq');
+  const bx = cHq.x - 2;
+  const by = cHq.y + 1;
+  counterState.grid[by][bx] = 'prairie';
+  counterState.buildings.push(
+    { id: counterState.nextId++, x: cHq.x - 2, y: cHq.y, team: 2, faction: 'greeks', type: 'house', hp: 12, maxHp: 12, acted: false, underConstruction: false, turnsLeft: 0 },
+    { id: counterState.nextId++, x: bx, y: by, team: 2, faction: 'greeks', type: 'barracks', hp: 15, maxHp: 15, acted: false, underConstruction: false, turnsLeft: 0 }
+  );
+  // Place an AI Scout spotting 3 Player Cavalry units in middle of map
+  counterState.grid[7][8] = 'prairie';
+  counterState.grid[8][6] = 'prairie';
+  counterState.grid[8][7] = 'prairie';
+  counterState.grid[9][7] = 'prairie';
+  counterState.units.push(
+    { id: counterState.nextId++, x: 8, y: 7, team: 2, faction: 'greeks', type: 'scout', hp: 10, maxHp: 10, moved: true, acted: true, facing: -1, cargo: [] },
+    { id: counterState.nextId++, x: 6, y: 8, team: 1, faction: 'vikings', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] },
+    { id: counterState.nextId++, x: 7, y: 8, team: 1, faction: 'vikings', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] },
+    { id: counterState.nextId++, x: 7, y: 9, team: 1, faction: 'vikings', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, facing: 1, cargo: [] }
+  );
+  // Give enough resources to afford Knight (4M/4C), Archer (2M/2C), or Spearman (2M/1C) — normally Aggressive picks Knight,
+  // but spotting 3 Cavalry should counter-pick Spearman!
+  counterState.players[2].resources = { meat: 5, wood: 2, coin: 5 };
+  endTurn(counterState);
+  // Keep Scout stationary in sight of the 3 Cavalry
+  const spawnedBefore = new Set(counterState.units.map(u => u.id));
+  runAiTurn(counterState);
+  const newlySpawnedMil = counterState.units.filter(u => u.team === 2 && !spawnedBefore.has(u.id) && u.type !== 'villager');
+  assert.ok(
+    newlySpawnedMil.some(u => u.type === 'spearman'),
+    `Expected Veteran AI to counter-spawn Spearman when Scout spots 3 enemy Cavalry, spawned: ${newlySpawnedMil.map(u => u.type).join(',')}`
+  );
+});

@@ -38,35 +38,47 @@ export const AI_DIFFICULTIES = {
   skirmish: {
     id: 'skirmish',
     label: 'Skirmish',
-    desc: 'Relaxed pace (-1 start resources, max 1 military spawn/turn)',
-    startBonus: -1,
+    desc: 'Relaxed entry pace (symmetric start, straightforward tactics & light defenses)',
+    startBonus: 0,
     turnCoinBonus: 0,
-    maxMilitarySpawnsPerTurn: 1,
-    tradePasses: 1,
+    turnMeatBonus: 0,
+    turnWoodBonus: 0,
+    maxMilitarySpawnsPerTurn: 99,
+    tradePasses: 2,
     powerMinDay: 4,
-    focusFireWeight: 0.6
+    focusFireWeight: 0.65,
+    smartTactics: false,
+    masterTactics: false
   },
   veteran: {
     id: 'veteran',
     label: 'Veteran',
-    desc: 'Fair symmetric economy & smart combined-arms tactics',
+    desc: 'Symmetric economy with active scouting, counter-builds & regiment tactics',
     startBonus: 0,
     turnCoinBonus: 0,
+    turnMeatBonus: 0,
+    turnWoodBonus: 0,
     maxMilitarySpawnsPerTurn: 99,
-    tradePasses: 3,
+    tradePasses: 4,
     powerMinDay: 2,
-    focusFireWeight: 1.0
+    focusFireWeight: 1.15,
+    smartTactics: true,
+    masterTactics: false
   },
   emperor: {
     id: 'emperor',
     label: 'Emperor',
-    desc: 'Ruthless AI (+2 start resources, +1 Coin/day & lethal focus-fire)',
-    startBonus: 2,
-    turnCoinBonus: 1,
+    desc: 'Ruthless tactician (+3 start resources, +2 Coin/+1 Meat/+1 Wood/day & lethal regiments)',
+    startBonus: 3,
+    turnCoinBonus: 2,
+    turnMeatBonus: 1,
+    turnWoodBonus: 1,
     maxMilitarySpawnsPerTurn: 99,
-    tradePasses: 4,
+    tradePasses: 5,
     powerMinDay: 1,
-    focusFireWeight: 1.45
+    focusFireWeight: 1.55,
+    smartTactics: true,
+    masterTactics: true
   }
 };
 
@@ -75,17 +87,17 @@ export const AI_PLAYSTYLES = {
   balanced: {
     id: 'balanced',
     label: 'Balanced',
-    desc: 'Steady economy & combined-arms mix'
+    desc: 'Steady expansion, tactical walls/towers & combined-arms regiments'
   },
   aggressive: {
     id: 'aggressive',
     label: 'Aggressive',
-    desc: 'Early Cavalry & melee rush targeting Villagers & HQ'
+    desc: 'Active Scouts, periodic multi-size strike regiments & forward choke walls'
   },
   defensive: {
     id: 'defensive',
     label: 'Defensive',
-    desc: 'Fortifies with Guard Towers, Walls, Archers & Siege'
+    desc: 'Fortified Town/HQ wall-and-gate bastions, 2× Towers/center & large garrisons'
   }
 };
 

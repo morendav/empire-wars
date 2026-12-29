@@ -17,7 +17,7 @@ import {
   COMBAT_MATCHUPS,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
-} from './constants.js?v=20261227t';
+} from './constants.js?v=20261228a';
 import {
   createGameState,
   restartGameState,
@@ -79,13 +79,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261227t';
-import { runAiTurn } from './ai.js?v=20261227t';
-import { VfxManager } from './vfx.js?v=20261227t';
-import { BattlefieldRenderer } from './renderer.js?v=20261227t';
-import { unitAudio } from './audio.js?v=20261227t';
+} from './engine.js?v=20261228a';
+import { runAiTurn } from './ai.js?v=20261228a';
+import { VfxManager } from './vfx.js?v=20261228a';
+import { BattlefieldRenderer } from './renderer.js?v=20261228a';
+import { unitAudio } from './audio.js?v=20261228a';
 
-const BUILD_ASSET_VERSION = '20261227t';
+const BUILD_ASSET_VERSION = '20261228a';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -318,7 +318,7 @@ let state = null;
 let chosenPlayerFaction = 'egyptians';
 let chosenMapSize = 'medium';       // Default Medium (20×20)
 let chosenMapDensity = 'medium';    // Default Medium density
-let chosenAiDifficulty = 'veteran'; // Skirmish | Veteran | Emperor
+let chosenAiDifficulty = 'skirmish'; // Skirmish (default) | Veteran | Emperor
 let chosenAiPlaystyle = 'balanced'; // Balanced | Aggressive | Defensive
 let chosenResourceExhaustion = true; // Default ON: 10-harvest exhaustion & 5+5 day baby regrowth
 let showRadar = true;
@@ -988,7 +988,7 @@ function startNewMatch({
 } = {}) {
   chosenMapSize = MAP_SIZES[mapSize] ? mapSize : 'medium';
   chosenMapDensity = MAP_DENSITIES[mapDensity] ? mapDensity : 'medium';
-  chosenAiDifficulty = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'veteran';
+  chosenAiDifficulty = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'skirmish';
   chosenAiPlaystyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
   chosenResourceExhaustion = resourceExhaustion !== false;
   state = createGameState({
@@ -3287,7 +3287,7 @@ function openWarLedgerModal(isGameOver = false) {
   const p2 = state.players[2];
   const p1Fac = FACTIONS[p1.faction];
   const p2Fac = FACTIONS[p2.faction];
-  const diffDef = AI_DIFFICULTIES[state.aiDifficulty || 'veteran'] || AI_DIFFICULTIES.veteran;
+  const diffDef = AI_DIFFICULTIES[state.aiDifficulty || 'skirmish'] || AI_DIFFICULTIES.skirmish;
   const styleDef = AI_PLAYSTYLES[state.aiPlaystyle || 'balanced'] || AI_PLAYSTYLES.balanced;
 
   if (isGameOver && state.winner) {
@@ -3900,7 +3900,14 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
           const ghostUnit = !getUnitById(state, ev.unitId) ? preAiUnitSnapshots.get(ev.unitId) || null : null;
           await vfx.playMove(ev.unitId, ev.path, { ghostUnit });
         }
-        vfx.setPlaybackPosition(ev.unitId, last[0], last[1]);
+        if (ev.mergedIntoId || ev.loadedIntoWagon) {
+          vfx.removePlaybackGhost(ev.unitId, false);
+          if (ev.mergedIntoId && ev.newHp) {
+            vfx.setPlaybackHp(ev.mergedIntoId, ev.newHp, false);
+          }
+        } else {
+          vfx.setPlaybackPosition(ev.unitId, last[0], last[1]);
+        }
       } else if (ev.kind === 'combat') {
         const cr = ev.combatResult;
         const involvesPlayer =
@@ -4348,7 +4355,7 @@ startNewMatch({
   resourceExhaustion: true,
   mapSize: 'medium',
   mapDensity: 'medium',
-  aiDifficulty: 'veteran',
+  aiDifficulty: 'skirmish',
   aiPlaystyle: 'balanced'
 });
 requestAnimationFrame(loop);
