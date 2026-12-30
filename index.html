@@ -8,12 +8,12 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261229c" />
+  <link rel="stylesheet" href="./styles.css?v=20261229e" />
 </head>
 <body>
   <div class="app-shell">
-    <!-- Top Banner: Menu + Inline Radar Toggle + Full Terrain Inspector -->
-    <header class="top-banner" aria-label="Menu, Radar Toggle, and Terrain Inspector">
+    <!-- Top Banner: Menu + Full Terrain Inspector -->
+    <header class="top-banner" aria-label="Menu and Terrain Inspector">
       <div class="top-banner-inner">
         <div class="top-left-controls">
           <button id="menuToggleBtn" type="button" class="menu-trigger-btn" aria-expanded="false" aria-controls="menuDrawer">
@@ -21,12 +21,6 @@
               <path fill="currentColor" d="M3 6h18v2H3V6Zm0 5h18v2H3v-2Zm0 5h18v2H3v-2Z" />
             </svg>
             <span>MENU</span>
-          </button>
-          <button id="topRadarToggleBtn" type="button" class="top-radar-btn active" aria-pressed="true" title="Toggle Tactical Radar Minimap">
-            <svg class="radar-btn-icon" viewBox="0 0 24 24" aria-hidden="true">
-              <path fill="currentColor" d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2Zm0 18a8 8 0 1 1 8-8 8.01 8.01 0 0 1-8 8Zm0-13a5 5 0 1 0 5 5 5.01 5.01 0 0 0-5-5Zm0 8a3 3 0 1 1 3-3 3 3 0 0 1-3 3Zm0-4.2A1.2 1.2 0 1 0 13.2 12 1.2 1.2 0 0 0 12 10.8Z" />
-            </svg>
-            <span>RADAR</span>
           </button>
         </div>
 
@@ -50,11 +44,11 @@
         </div>
       </div>
 
-      <!-- Draggable Minimap / Radar Overview (Drag header to move anywhere; untoggle to hide completely) -->
+      <!-- Draggable & Resizable Minimap / Radar Overview (Toggle on/off in Menu -> Settings) -->
       <div id="minimapWidget" class="minimap-widget" aria-label="Tactical Radar Minimap">
-        <div id="minimapDragBar" class="minimap-bar" title="Drag to move Radar anywhere">
+        <div id="minimapDragBar" class="minimap-bar" title="Drag to move · Double-tap to resize">
           <span class="minimap-title"><span class="minimap-grip" aria-hidden="true">⠿</span> RADAR</span>
-          <button id="minimapCollapseBtn" type="button" class="minimap-collapse-btn" title="Hide Radar" aria-label="Hide Radar">✕</button>
+          <span id="minimapSizeHint" class="minimap-size-hint" aria-hidden="true">⤢</span>
         </div>
         <canvas id="minimapCanvas" class="minimap-canvas" width="128" height="128"></canvas>
       </div>
@@ -149,8 +143,6 @@
         </div>
 
         <div class="drawer-btn-stack">
-          <button id="openReadmeBtn" type="button" class="drawer-action-btn">Read Me</button>
-          <button id="openWarLedgerBtn" type="button" class="drawer-action-btn">War Ledger &amp; Timeline</button>
           <button id="saveLoadBtn" type="button" class="drawer-action-btn">Save / Load</button>
 
           <button id="restartMatchBtn" type="button" class="drawer-action-btn">Restart</button>
@@ -160,42 +152,13 @@
           </div>
 
           <button id="newMatchBtn" type="button" class="drawer-action-btn">Start New Campaign</button>
-          <button id="drawerFitMapBtn" type="button" class="drawer-action-btn drawer-action-sub">Fit Entire Map</button>
+          <button id="openSettingsBtn" type="button" class="drawer-action-btn">Settings</button>
+          <button id="openWarLedgerBtn" type="button" class="drawer-action-btn">War Ledger &amp; Timeline</button>
+          <button id="openReadmeBtn" type="button" class="drawer-action-btn">Game Manual</button>
         </div>
 
         <div class="drawer-diamond-divider" aria-hidden="true">
           <span></span><i>◆</i><span></span>
-        </div>
-
-        <div class="drawer-toggles">
-          <div class="drawer-toggle-row">
-            <span class="drawer-toggle-name">Radar</span>
-            <button id="toggleRadarBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
-              <span class="pill-switch-text">ON</span>
-              <span class="pill-switch-knob"></span>
-            </button>
-          </div>
-          <div class="drawer-toggle-row">
-            <span class="drawer-toggle-name">Fog</span>
-            <button id="toggleFogBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
-              <span class="pill-switch-text">ON</span>
-              <span class="pill-switch-knob"></span>
-            </button>
-          </div>
-          <div class="drawer-toggle-row">
-            <span class="drawer-toggle-name">Grid</span>
-            <button id="toggleGridBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
-              <span class="pill-switch-text">ON</span>
-              <span class="pill-switch-knob"></span>
-            </button>
-          </div>
-          <div class="drawer-toggle-row">
-            <span class="drawer-toggle-name">Sound Effects</span>
-            <button id="toggleVoicesBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
-              <span class="pill-switch-text">ON</span>
-              <span class="pill-switch-knob"></span>
-            </button>
-          </div>
         </div>
 
         <div class="drawer-chronicle-box">
@@ -261,7 +224,7 @@
     </footer>
   </div>
 
-  <!-- Aged-Parchment "Read Me" Field Manual Scroll Modal -->
+  <!-- Aged-Parchment "Game Manual" Scroll Modal -->
   <div id="readmeModal" class="modal-backdrop">
     <div class="parchment-scroll-shell" role="dialog" aria-labelledby="readmeTitle">
       <div class="parchment-roller" aria-hidden="true"></div>
@@ -269,9 +232,9 @@
         <div class="parchment-header">
           <div>
             <div class="parchment-kicker">Imperial Commander's Codex</div>
-            <h2 id="readmeTitle" class="parchment-title">Empire Wars — Field Guide</h2>
+            <h2 id="readmeTitle" class="parchment-title">Empire Wars — Game Manual</h2>
           </div>
-          <button id="closeReadmeBtn" type="button" class="parchment-close-btn">Close Scroll</button>
+          <button id="closeReadmeBtn" type="button" class="parchment-close-btn">Close Manual</button>
         </div>
 
         <div class="parchment-body">
@@ -286,7 +249,7 @@
             <h3>II. Economy, Exhaustion, Natural Regrowth &amp; Trade Donkey</h3>
             <ul>
               <li><strong>Resource Gathering &amp; Exhaustion (Default ON):</strong> Move a <strong>Villager</strong> onto a <strong>Forest</strong> and choose <strong>Chop Wood</strong> (<code>+1 Wood/day</code>), onto a <strong>Gold Mountain</strong> for <strong>Mine Gold</strong> (<code>+1 Coin/day</code>), onto <strong>Deer or Bunnies</strong> for <strong>Hunt</strong> (<code>+1 Meat/day</code>), or onto an <strong>Orchard</strong> for <strong>Harvest</strong> (<code>+1 Meat/day</code>). Once started, they keep gathering automatically every turn until you move them or click <strong>Wait</strong> (choosing <strong>Wait</strong> lets a Villager rest on a resource square without harvesting it). Each tile holds <code>10</code> harvests: depleted Forests &amp; Food turn into Plains, while depleted Gold Mountains become non-mineable <strong>Rocky Mountains</strong>. (You can toggle exhaustion OFF in <strong>Start New Campaign</strong>.)</li>
-              <li><strong>Natural Proliferation &amp; Clearing:</strong> Every <code>10</code> days, untouched <code>10/10</code> Forests &amp; Food squares left to nature have a <code>40%</code> chance at mid-cycle (Days <code>5, 15, 25...</code>) to sprout a matching <strong>Baby tile</strong> onto an adjacent Plains square (up to <code>4</code> neighbors for Forests, <code>2</code> for Food, capped globally at <code>1.25×</code> starting map count per category), maturing into a full <code>10/10</code> adult <code>5</code> days later (Days <code>10, 20, 30...</code>). Any partially harvested (<code>&lt; 10/10</code>) Forest or Food tile stops sprouting babies and instead recovers <code>+3</code> inventory every <code>10</code> days when left alone until back at <code>10/10</code>. Civilians can also build structures directly over Forest, Orchards, Deer, Bunnies, and Baby tiles (clearing the square to Plains).</li>
+              <li><strong>Natural Proliferation &amp; Clearing:</strong> Every <code>10</code> days, untouched <code>10/10</code> Forests &amp; Food squares left to nature can sprout a matching <strong>Baby tile</strong> onto an adjacent Plains square at mid-cycle (Days <code>5, 15, 25...</code>), maturing into a full <code>10/10</code> adult <code>5</code> days later (Days <code>10, 20, 30...</code>). Tune regrowth in <strong>Start New Campaign</strong> with the <strong>Low</strong> (<code>30%</code> / <code>1.10×</code> cap), <strong>Medium</strong> (<code>45%</code> / <code>1.30×</code> cap), or <strong>High</strong> (<code>65%</code> / <code>1.55×</code> cap) slider. Partially harvested (<code>&lt; 10/10</code>) tiles recover <code>+3</code> every <code>10</code> days until full. Civilians can also build structures directly over Forest, Orchards, Deer, Bunnies, and Baby tiles (clearing to Plains).</li>
               <li><strong>Kingdom Trade Donkey:</strong> Once you hold <code>N</code> completed <strong>Towns</strong> (~35% of the map's Towns: <code>2</code> on Small, <code>3</code> on Medium, <code>4</code> on Large), your <strong>HQ</strong> can spawn up to <strong>1 Trade Donkey</strong> (takes <code>2 days</code>, uses <code>1 Pop</code>, <code>5 HP</code>, <code>0 Armor</code>, <code>0 Attack</code>). It automatically follows the shortest path between your HQ and Towns at random, earning distance-scaled <code>M</code> Coin on each completed route—or yielding those <code>M</code> Coins to the enemy if destroyed!</li>
               <li><strong>Resource Roles &amp; Market:</strong> All <strong>Units</strong> cost <code>Meat + Coin</code>; all <strong>Buildings &amp; Walls</strong> cost <code>Wood + Coin</code>. Tap your <strong>HQ</strong> or any owned <strong>Town</strong> to exchange resources at the <strong>Market</strong>.</li>
             </ul>
@@ -391,13 +354,25 @@
             <div>
               <div id="setupExhaustionTitle" style="font-weight:800;font-size:0.83rem;color:var(--text-ivory);">Natural Resources Exhaust &amp; Proliferate</div>
               <div id="setupExhaustionDesc" style="font-size:0.71rem;color:var(--text-sand);margin-top:2px;line-height:1.34;">
-                ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days up to 1.25× starting count (+3 recovery if harvested).
+                ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days (+3 recovery if harvested).
               </div>
             </div>
             <button id="setupExhaustionSwitch" type="button" class="pill-switch on" role="switch" aria-checked="true" style="flex-shrink:0;">
               <span class="pill-switch-text">ON</span>
               <span class="pill-switch-knob"></span>
             </button>
+          </div>
+          <div id="proliferationSliderWrap" class="density-slider-card" style="margin-top:8px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+              <span id="proliferationLabelText" style="font-weight:800;font-size:0.84rem;color:var(--accent-gold-bright);">Medium Proliferation</span>
+              <span id="proliferationReadout" style="font-size:0.73rem;color:var(--text-sand);">45% sprout · 1.30× cap</span>
+            </div>
+            <input id="proliferationSlider" class="density-range" type="range" min="0" max="2" step="1" value="1" aria-label="Natural Proliferation Rate" />
+            <div class="density-ticks">
+              <span>Low</span>
+              <span>Medium</span>
+              <span>High</span>
+            </div>
           </div>
         </div>
       </div>
@@ -443,6 +418,69 @@
           <span id="saveModalStatus" class="save-status-pill" aria-live="polite"></span>
         </div>
         <div id="saveSlotsContainer" class="save-slots-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal Page -->
+  <div id="settingsModal" class="modal-backdrop">
+    <div class="modal-box setup-modal-box settings-modal-box" role="dialog" aria-labelledby="settingsModalTitle">
+      <div class="modal-header-bar">
+        <h2 id="settingsModalTitle" class="panel-title" style="font-size:1.1rem;">Settings</h2>
+        <button id="closeSettingsModalBtn" type="button" class="btn" style="padding:4px 10px;font-size:0.75rem;">Close</button>
+      </div>
+      <div class="modal-scroll-body">
+        <div class="settings-list">
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <span class="settings-row-title">Radar</span>
+              <span class="settings-row-sub">Show floating battlefield minimap (drag bar to move, double-tap bar to resize).</span>
+            </div>
+            <button id="toggleRadarBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <span class="settings-row-title">Fog of War</span>
+              <span class="settings-row-sub">Shroud areas outside friendly unit &amp; building sight.</span>
+            </div>
+            <button id="toggleFogBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <span class="settings-row-title">Grid Lines</span>
+              <span class="settings-row-sub">Display crisp tile borders across the battlefield.</span>
+            </div>
+            <button id="toggleGridBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <span class="settings-row-title">Sound Effects</span>
+              <span class="settings-row-sub">Unit callouts and battlefield audio cues.</span>
+            </div>
+            <button id="toggleVoicesBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
+              <span class="settings-row-title">Fit Entire Map</span>
+              <span class="settings-row-sub">Reset camera zoom to frame the full theater of war.</span>
+            </div>
+            <button id="drawerFitMapBtn" type="button" class="btn btn-slate" style="padding:6px 12px;font-size:0.76rem;flex-shrink:0;">
+              Fit Map
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </div>
@@ -561,6 +599,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261229d"></script>
+  <script type="module" src="./src/main.js?v=20261229e"></script>
 </body>
 </html>

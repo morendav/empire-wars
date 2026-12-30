@@ -8,6 +8,8 @@ import {
   AI_DIFFICULTY_ORDER,
   AI_PLAYSTYLES,
   AI_PLAYSTYLE_ORDER,
+  PROLIFERATION_RATES,
+  PROLIFERATION_RATE_ORDER,
   MAX_RESOURCE_CHARGES,
   MAX_REGIMENT_SIZE,
   TERRAIN_TYPES,
@@ -23,7 +25,7 @@ import {
   getTerrainSpriteFilename,
   getUnitSpriteFilename,
   getBuildingSpriteFilename
-} from './constants.js?v=20261229c';
+} from './constants.js?v=20261229e';
 import {
   createGameState,
   restartGameState,
@@ -104,17 +106,17 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261229c';
-import { runAiTurn } from './ai.js?v=20261229c';
-import { VfxManager } from './vfx.js?v=20261229c';
-import { BattlefieldRenderer } from './renderer.js?v=20261229c';
-import { unitAudio } from './audio.js?v=20261229c';
+} from './engine.js?v=20261229e';
+import { runAiTurn } from './ai.js?v=20261229e';
+import { VfxManager } from './vfx.js?v=20261229e';
+import { BattlefieldRenderer } from './renderer.js?v=20261229e';
+import { unitAudio } from './audio.js?v=20261229e';
 
-const BUILD_ASSET_VERSION = '20261229c';
+const BUILD_ASSET_VERSION = '20261229e';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
- * so the inline top-banner Radar toggle, full-width terrain inspector, 4-button bottom bar, and fresh CSS always appear immediately.
+ * so the clean top banner, Settings page, draggable/resizable Radar, 4-button bottom bar, and fresh CSS always appear immediately.
  */
 (function ensureLatestHudDom() {
   const cssLink = document.querySelector('link[rel="stylesheet"][href*="styles.css"]');
@@ -123,46 +125,119 @@ const BUILD_ASSET_VERSION = '20261229c';
   }
 
   document.getElementById('tileCoordsLabel')?.remove();
+  // Remove legacy top-banner Radar button (Radar toggle lives solely in Menu -> Settings)
+  document.getElementById('topRadarToggleBtn')?.remove();
 
-  // Upgrade cached top banner with .top-left-controls + inline #topRadarToggleBtn
-  const menuBtn = document.getElementById('menuToggleBtn');
-  if (menuBtn && !document.getElementById('topRadarToggleBtn')) {
-    let leftWrap = menuBtn.closest('.top-left-controls');
-    if (!leftWrap) {
-      leftWrap = document.createElement('div');
-      leftWrap.className = 'top-left-controls';
-      menuBtn.parentNode?.insertBefore(leftWrap, menuBtn);
-      leftWrap.appendChild(menuBtn);
-    }
-    const radarBtn = document.createElement('button');
-    radarBtn.id = 'topRadarToggleBtn';
-    radarBtn.type = 'button';
-    radarBtn.className = 'top-radar-btn active';
-    radarBtn.setAttribute('aria-pressed', 'true');
-    radarBtn.title = 'Toggle Tactical Radar Minimap';
-    radarBtn.innerHTML = `
-      <svg class="radar-btn-icon" viewBox="0 0 24 24" aria-hidden="true">
-        <path fill="currentColor" d="M12 2a10 10 0 1 0 10 10A10.01 10.01 0 0 0 12 2Zm0 18a8 8 0 1 1 8-8 8.01 8.01 0 0 1-8 8Zm0-13a5 5 0 1 0 5 5 5.01 5.01 0 0 0-5-5Zm0 8a3 3 0 1 1 3-3 3 3 0 0 1-3 3Zm0-4.2A1.2 1.2 0 1 0 13.2 12 1.2 1.2 0 0 0 12 10.8Z" />
-      </svg>
-      <span>RADAR</span>
-    `;
-    leftWrap.appendChild(radarBtn);
-  }
-
-  // Upgrade cached minimap header bar to draggable handle + hide button
+  // Upgrade cached minimap header bar: remove X dismiss button, add double-tap resize hint
   const mBar = document.querySelector('#minimapWidget .minimap-bar');
-  if (mBar && !mBar.id) {
-    mBar.id = 'minimapDragBar';
-    mBar.title = 'Drag to move Radar anywhere';
+  if (mBar) {
+    if (!mBar.id) mBar.id = 'minimapDragBar';
+    mBar.title = 'Drag to move · Double-tap to resize';
     const titleEl = mBar.querySelector('.minimap-title');
     if (titleEl && !titleEl.querySelector('.minimap-grip')) {
       titleEl.innerHTML = `<span class="minimap-grip" aria-hidden="true">⠿</span> RADAR`;
     }
-    const closeBtn = document.getElementById('minimapCollapseBtn');
-    if (closeBtn) {
-      closeBtn.textContent = '✕';
-      closeBtn.title = 'Hide Radar';
-      closeBtn.setAttribute('aria-label', 'Hide Radar');
+    document.getElementById('minimapCollapseBtn')?.remove();
+    if (!document.getElementById('minimapSizeHint')) {
+      const hint = document.createElement('span');
+      hint.id = 'minimapSizeHint';
+      hint.className = 'minimap-size-hint';
+      hint.setAttribute('aria-hidden', 'true');
+      hint.textContent = '⤢';
+      mBar.appendChild(hint);
+    }
+  }
+
+  // Self-heal Menu Drawer button order + Settings modal if cached HTML lacks #settingsModal
+  if (!document.getElementById('settingsModal')) {
+    const settingsModal = document.createElement('div');
+    settingsModal.id = 'settingsModal';
+    settingsModal.className = 'modal-backdrop';
+    settingsModal.innerHTML = `
+      <div class="modal-box setup-modal-box settings-modal-box" role="dialog" aria-labelledby="settingsModalTitle">
+        <div class="modal-header-bar">
+          <h2 id="settingsModalTitle" class="panel-title" style="font-size:1.1rem;">Settings</h2>
+          <button id="closeSettingsModalBtn" type="button" class="btn" style="padding:4px 10px;font-size:0.75rem;">Close</button>
+        </div>
+        <div class="modal-scroll-body">
+          <div class="settings-list">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Radar</span>
+                <span class="settings-row-sub">Show floating battlefield minimap (drag bar to move, double-tap bar to resize).</span>
+              </div>
+              <button id="toggleRadarBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+                <span class="pill-switch-text">ON</span>
+                <span class="pill-switch-knob"></span>
+              </button>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Fog of War</span>
+                <span class="settings-row-sub">Shroud areas outside friendly unit &amp; building sight.</span>
+              </div>
+              <button id="toggleFogBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+                <span class="pill-switch-text">ON</span>
+                <span class="pill-switch-knob"></span>
+              </button>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Grid Lines</span>
+                <span class="settings-row-sub">Display crisp tile borders across the battlefield.</span>
+              </div>
+              <button id="toggleGridBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+                <span class="pill-switch-text">ON</span>
+                <span class="pill-switch-knob"></span>
+              </button>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Sound Effects</span>
+                <span class="settings-row-sub">Unit callouts and battlefield audio cues.</span>
+              </div>
+              <button id="toggleVoicesBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+                <span class="pill-switch-text">ON</span>
+                <span class="pill-switch-knob"></span>
+              </button>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Fit Entire Map</span>
+                <span class="settings-row-sub">Reset camera zoom to frame the full theater of war.</span>
+              </div>
+              <button id="drawerFitMapBtn" type="button" class="btn btn-slate" style="padding:6px 12px;font-size:0.76rem;flex-shrink:0;">
+                Fit Map
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+    document.querySelector('#menuDrawer .drawer-toggles')?.remove();
+    document.getElementById('drawerFitMapBtn')?.remove();
+    document.body.appendChild(settingsModal);
+
+    const btnStack = document.querySelector('#menuDrawer .drawer-btn-stack');
+    if (btnStack) {
+      let settingsBtn = document.getElementById('openSettingsBtn');
+      if (!settingsBtn) {
+        settingsBtn = document.createElement('button');
+        settingsBtn.id = 'openSettingsBtn';
+        settingsBtn.type = 'button';
+        settingsBtn.className = 'drawer-action-btn';
+        settingsBtn.textContent = 'Settings';
+      }
+      const saveBtn = document.getElementById('saveLoadBtn');
+      const restartBtn = document.getElementById('restartMatchBtn');
+      const confirmRow = document.getElementById('restartConfirmRow');
+      const newBtn = document.getElementById('newMatchBtn');
+      const ledgerBtn = document.getElementById('openWarLedgerBtn');
+      const manualBtn = document.getElementById('openReadmeBtn');
+      if (manualBtn) manualBtn.textContent = 'Game Manual';
+      [saveBtn, restartBtn, confirmRow, newBtn, settingsBtn, ledgerBtn, manualBtn]
+        .filter(Boolean)
+        .forEach(el => btnStack.appendChild(el));
     }
   }
 
@@ -230,7 +305,7 @@ const BUILD_ASSET_VERSION = '20261229c';
         <div>
           <div id="setupExhaustionTitle" style="font-weight:800;font-size:0.83rem;color:var(--text-ivory);">Natural Resources Exhaust &amp; Proliferate</div>
           <div id="setupExhaustionDesc" style="font-size:0.71rem;color:var(--text-sand);margin-top:2px;line-height:1.34;">
-            ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days up to 1.25× starting count (+3 recovery if harvested).
+            ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days (+3 recovery if harvested).
           </div>
         </div>
         <button id="setupExhaustionSwitch" type="button" class="pill-switch on" role="switch" aria-checked="true" style="flex-shrink:0;">
@@ -241,7 +316,6 @@ const BUILD_ASSET_VERSION = '20261229c';
     `;
     playstyleCards.insertAdjacentElement('afterend', sec);
   } else {
-    // Self-heal cached index.html text for the renamed toggle
     const sec = document.getElementById('setupEcosystemSection');
     if (sec) {
       const heading = sec.firstElementChild;
@@ -254,6 +328,27 @@ const BUILD_ASSET_VERSION = '20261229c';
         titleEl.textContent = 'Natural Resources Exhaust & Proliferate';
       }
     }
+  }
+
+  const ecoSec = document.getElementById('setupEcosystemSection');
+  if (ecoSec && !document.getElementById('proliferationSliderWrap')) {
+    const sliderWrap = document.createElement('div');
+    sliderWrap.id = 'proliferationSliderWrap';
+    sliderWrap.className = 'density-slider-card';
+    sliderWrap.style.marginTop = '8px';
+    sliderWrap.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;margin-bottom:6px;">
+        <span id="proliferationLabelText" style="font-weight:800;font-size:0.84rem;color:var(--accent-gold-bright);">Medium Proliferation</span>
+        <span id="proliferationReadout" style="font-size:0.73rem;color:var(--text-sand);">45% sprout · 1.30× cap</span>
+      </div>
+      <input id="proliferationSlider" class="density-range" type="range" min="0" max="2" step="1" value="1" aria-label="Natural Proliferation Rate" />
+      <div class="density-ticks">
+        <span>Low</span>
+        <span>Medium</span>
+        <span>High</span>
+      </div>
+    `;
+    ecoSec.appendChild(sliderWrap);
   }
 
   const fogCheckbox = document.getElementById('setupFogCheckbox');
@@ -320,8 +415,7 @@ const canvas = document.getElementById('battleCanvas');
 const minimapWidgetEl = document.getElementById('minimapWidget');
 const minimapDragBarEl = document.getElementById('minimapDragBar') || document.querySelector('#minimapWidget .minimap-bar');
 const minimapCanvasEl = document.getElementById('minimapCanvas');
-const minimapCollapseBtn = document.getElementById('minimapCollapseBtn');
-const topRadarToggleBtn = document.getElementById('topRadarToggleBtn');
+const minimapSizeHintEl = document.getElementById('minimapSizeHint');
 
 const movePopupEl = document.getElementById('moveConfirmPopup');
 const confirmMoveBtn = document.getElementById('confirmMoveBtn');
@@ -378,7 +472,9 @@ let chosenMapDensity = 'medium';    // Default Medium density
 let chosenAiDifficulty = 'skirmish'; // Skirmish (default) | Veteran | Emperor
 let chosenAiPlaystyle = 'balanced'; // Balanced | Aggressive | Defensive
 let chosenResourceExhaustion = true; // Default ON: 10-harvest exhaustion & 5+5 day baby regrowth
+let chosenProliferationRate = 'medium'; // Low | Medium (default) | High
 let showRadar = true;
+let minimapExpanded = false; // Double-tap top bar toggles compact <-> expanded
 let minimapCustomPos = null; // { left, top } once user drags Radar anywhere on screen
 let aiPlaybackRunning = false;
 let turnBannerTimer = null;
@@ -1092,6 +1188,7 @@ function startNewMatch({
   aiFaction = 'greeks',
   fogOfWar = true,
   resourceExhaustion = chosenResourceExhaustion,
+  proliferationRate = chosenProliferationRate,
   mapSize = chosenMapSize,
   mapDensity = chosenMapDensity,
   aiDifficulty = chosenAiDifficulty,
@@ -1102,11 +1199,13 @@ function startNewMatch({
   chosenAiDifficulty = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'skirmish';
   chosenAiPlaystyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
   chosenResourceExhaustion = resourceExhaustion !== false;
+  chosenProliferationRate = PROLIFERATION_RATES[proliferationRate] ? proliferationRate : 'medium';
   state = createGameState({
     playerFaction,
     aiFaction,
     fogOfWar,
     resourceExhaustion: chosenResourceExhaustion,
+    proliferationRate: chosenProliferationRate,
     mapSize: chosenMapSize,
     mapDensity: chosenMapDensity,
     aiDifficulty: chosenAiDifficulty,
@@ -1130,9 +1229,10 @@ function startNewMatch({
 
   const p1FirstVillager = focusCameraOnStartingBase();
 
+  const prolifLabel = PROLIFERATION_RATES[chosenProliferationRate]?.label || 'Medium';
   addLog(
     `Campaign started (${state.size}×${state.size}, ${MAP_DENSITIES[chosenMapDensity].label} density, ${
-      state.resourceExhaustion ? 'Exhaustion & Regrowth ON' : 'Infinite Resources'
+      state.resourceExhaustion ? `Proliferation: ${prolifLabel}` : 'Infinite Resources'
     }, ${AI_DIFFICULTIES[chosenAiDifficulty].label} · ${AI_PLAYSTYLES[chosenAiPlaystyle].label} AI): ${FACTIONS[playerFaction].name} vs. ${FACTIONS[aiFaction].name}.`
   );
   showTurnBanner(state.day);
@@ -2404,6 +2504,7 @@ document.getElementById('zoomOutBtn')?.addEventListener('click', () => {
 document.getElementById('zoomFitBtn')?.addEventListener('click', fitEntireMap);
 document.getElementById('drawerFitMapBtn')?.addEventListener('click', () => {
   closeMenuDrawer();
+  document.getElementById('settingsModal')?.classList.remove('open');
   fitEntireMap();
 });
 
@@ -4806,8 +4907,8 @@ function clampMinimapPosition() {
   const stageW = canvasStage.clientWidth;
   const stageH = canvasStage.clientHeight;
   if (stageW <= 0 || stageH <= 0) return;
-  const w = minimapWidgetEl.offsetWidth || 96;
-  const h = minimapWidgetEl.offsetHeight || 112;
+  const w = minimapWidgetEl.offsetWidth || (minimapExpanded ? 206 : 114);
+  const h = minimapWidgetEl.offsetHeight || (minimapExpanded ? 230 : 136);
   const pad = 6;
   minimapCustomPos.left = Math.max(pad, Math.min(stageW - w - pad, minimapCustomPos.left));
   minimapCustomPos.top = Math.max(pad, Math.min(stageH - h - pad, minimapCustomPos.top));
@@ -4815,22 +4916,41 @@ function clampMinimapPosition() {
   minimapWidgetEl.style.top = `${Math.round(minimapCustomPos.top)}px`;
 }
 
+function syncMinimapSize() {
+  if (minimapWidgetEl) {
+    minimapWidgetEl.classList.toggle('expanded', minimapExpanded);
+  }
+  if (minimapSizeHintEl) {
+    minimapSizeHintEl.textContent = minimapExpanded ? '⤡' : '⤢';
+  }
+  if (minimapCanvasEl) {
+    const res = minimapExpanded ? 224 : 128;
+    if (minimapCanvasEl.width !== res || minimapCanvasEl.height !== res) {
+      minimapCanvasEl.width = res;
+      minimapCanvasEl.height = res;
+    }
+  }
+  if (showRadar && minimapCustomPos) {
+    clampMinimapPosition();
+    setTimeout(() => clampMinimapPosition(), 180);
+  }
+}
+
+function toggleMinimapExpanded() {
+  minimapExpanded = !minimapExpanded;
+  syncMinimapSize();
+}
+
 function syncMinimapVisibility() {
   if (minimapWidgetEl) {
     minimapWidgetEl.classList.toggle('hidden', !showRadar);
     minimapWidgetEl.classList.remove('collapsed');
   }
-  if (topRadarToggleBtn) {
-    topRadarToggleBtn.classList.toggle('active', showRadar);
-    topRadarToggleBtn.setAttribute('aria-pressed', showRadar ? 'true' : 'false');
+  const settingsRadarSwitch = document.getElementById('toggleRadarBtn');
+  if (settingsRadarSwitch) {
+    syncSwitchUI(settingsRadarSwitch, showRadar);
   }
-  const drawerRadarSwitch = document.getElementById('toggleRadarBtn');
-  if (drawerRadarSwitch) {
-    syncSwitchUI(drawerRadarSwitch, showRadar);
-  }
-  if (showRadar && minimapCustomPos) {
-    clampMinimapPosition();
-  }
+  syncMinimapSize();
 }
 
 function setRadarEnabled(nextVal) {
@@ -4838,42 +4958,49 @@ function setRadarEnabled(nextVal) {
   syncMinimapVisibility();
 }
 
-topRadarToggleBtn?.addEventListener('click', () => {
-  setRadarEnabled(!showRadar);
-});
-
 document.getElementById('toggleRadarBtn')?.addEventListener('click', () => {
   setRadarEnabled(!showRadar);
 });
 
-minimapCollapseBtn?.addEventListener('click', e => {
-  e.stopPropagation();
-  setRadarEnabled(false);
+// Settings Modal Open / Close
+const settingsModalEl = document.getElementById('settingsModal');
+function openSettingsModal() {
+  closeMenuDrawer();
+  syncSwitchUI(document.getElementById('toggleRadarBtn'), showRadar);
+  if (state) syncSwitchUI(document.getElementById('toggleFogBtn'), state.fogOfWar);
+  syncSwitchUI(document.getElementById('toggleGridBtn'), renderer.showGrid);
+  syncSwitchUI(document.getElementById('toggleVoicesBtn'), unitAudio.enabled);
+  settingsModalEl?.classList.add('open');
+}
+function closeSettingsModal() {
+  settingsModalEl?.classList.remove('open');
+}
+document.getElementById('openSettingsBtn')?.addEventListener('click', openSettingsModal);
+document.getElementById('closeSettingsModalBtn')?.addEventListener('click', closeSettingsModal);
+settingsModalEl?.addEventListener('click', e => {
+  if (e.target.id === 'settingsModal') closeSettingsModal();
 });
 
-// Drag-anywhere support on Radar header bar (`⠿ RADAR`)
+// Drag-anywhere & double-tap-to-resize on Radar header bar (`⠿ RADAR`)
 let minimapMoveDrag = null;
+let lastMinimapBarTap = { time: 0, x: 0, y: 0 };
+
 minimapDragBarEl?.addEventListener('pointerdown', e => {
   if (!minimapWidgetEl || !canvasStage) return;
-  if (e.target && e.target.closest('#minimapCollapseBtn')) return;
   e.preventDefault();
   e.stopPropagation();
   const stageRect = canvasStage.getBoundingClientRect();
   const widgetRect = minimapWidgetEl.getBoundingClientRect();
-  minimapWidgetEl.classList.remove('shifted-down');
-  minimapWidgetEl.classList.add('dragging');
   minimapMoveDrag = {
     pointerId: e.pointerId,
+    startX: e.clientX,
+    startY: e.clientY,
     offsetX: e.clientX - widgetRect.left,
     offsetY: e.clientY - widgetRect.top,
-    stageLeft: stageRect.left,
-    stageTop: stageRect.top
+    initLeft: widgetRect.left - stageRect.left,
+    initTop: widgetRect.top - stageRect.top,
+    dragged: false
   };
-  minimapCustomPos = {
-    left: widgetRect.left - stageRect.left,
-    top: widgetRect.top - stageRect.top
-  };
-  clampMinimapPosition();
   minimapDragBarEl.setPointerCapture?.(e.pointerId);
 });
 
@@ -4881,6 +5008,13 @@ minimapDragBarEl?.addEventListener('pointermove', e => {
   if (!minimapMoveDrag || e.pointerId !== minimapMoveDrag.pointerId || !canvasStage) return;
   e.preventDefault();
   e.stopPropagation();
+  const dist = Math.hypot(e.clientX - minimapMoveDrag.startX, e.clientY - minimapMoveDrag.startY);
+  if (!minimapMoveDrag.dragged && dist < 5) return;
+  if (!minimapMoveDrag.dragged) {
+    minimapMoveDrag.dragged = true;
+    minimapWidgetEl.classList.remove('shifted-down');
+    minimapWidgetEl.classList.add('dragging');
+  }
   const stageRect = canvasStage.getBoundingClientRect();
   minimapCustomPos = {
     left: e.clientX - stageRect.left - minimapMoveDrag.offsetX,
@@ -4892,11 +5026,25 @@ minimapDragBarEl?.addEventListener('pointermove', e => {
 const stopMinimapMoveDrag = e => {
   if (!minimapMoveDrag) return;
   if (e && e.pointerId !== undefined && e.pointerId !== minimapMoveDrag.pointerId) return;
+  const dragInfo = minimapMoveDrag;
   if (e && minimapDragBarEl?.hasPointerCapture?.(e.pointerId)) {
     minimapDragBarEl.releasePointerCapture(e.pointerId);
   }
   minimapMoveDrag = null;
   minimapWidgetEl?.classList.remove('dragging');
+
+  // Double-tap / double-click top Radar bar to toggle compact <-> enlarged size
+  if (e && e.type === 'pointerup' && !dragInfo.dragged) {
+    const now = performance.now();
+    const dt = now - lastMinimapBarTap.time;
+    const tapDist = Math.hypot(e.clientX - lastMinimapBarTap.x, e.clientY - lastMinimapBarTap.y);
+    if (dt > 0 && dt < 340 && tapDist < 28) {
+      lastMinimapBarTap = { time: 0, x: 0, y: 0 };
+      toggleMinimapExpanded();
+    } else {
+      lastMinimapBarTap = { time: now, x: e.clientX, y: e.clientY };
+    }
+  }
 };
 minimapDragBarEl?.addEventListener('pointerup', stopMinimapMoveDrag);
 minimapDragBarEl?.addEventListener('pointercancel', stopMinimapMoveDrag);
@@ -4935,7 +5083,7 @@ const stopRadarDrag = e => {
 minimapCanvasEl?.addEventListener('pointerup', stopRadarDrag);
 minimapCanvasEl?.addEventListener('pointercancel', stopRadarDrag);
 
-document.getElementById('toggleFogBtn').addEventListener('click', e => {
+document.getElementById('toggleFogBtn')?.addEventListener('click', e => {
   if (!state) return;
   state.fogOfWar = !state.fogOfWar;
   syncSwitchUI(e.currentTarget, state.fogOfWar);
@@ -4945,7 +5093,7 @@ document.getElementById('toggleFogBtn').addEventListener('click', e => {
   });
 });
 
-document.getElementById('toggleGridBtn').addEventListener('click', e => {
+document.getElementById('toggleGridBtn')?.addEventListener('click', e => {
   renderer.showGrid = !renderer.showGrid;
   syncSwitchUI(e.currentTarget, renderer.showGrid);
 });
@@ -4976,6 +5124,27 @@ document.getElementById('mapDensitySlider')?.addEventListener('input', e => {
   const idx = Math.min(2, Math.max(0, Number(e.target.value) || 0));
   chosenMapDensity = MAP_DENSITY_ORDER[idx] || 'medium';
   updateDensityReadoutUI();
+});
+
+function updateProliferationReadoutUI() {
+  const wrap = document.getElementById('proliferationSliderWrap');
+  const slider = document.getElementById('proliferationSlider');
+  const labelEl = document.getElementById('proliferationLabelText');
+  const readoutEl = document.getElementById('proliferationReadout');
+  const pCfg = PROLIFERATION_RATES[chosenProliferationRate] || PROLIFERATION_RATES.medium;
+
+  if (wrap) wrap.style.display = chosenResourceExhaustion ? '' : 'none';
+  if (slider) slider.value = String(pCfg.index);
+  if (labelEl) labelEl.textContent = `${pCfg.label} Proliferation`;
+  if (readoutEl) {
+    readoutEl.textContent = `${Math.round(pCfg.spawnChance * 100)}% sprout · ${pCfg.carryingCapMult.toFixed(2)}× cap`;
+  }
+}
+
+document.getElementById('proliferationSlider')?.addEventListener('input', e => {
+  const idx = Math.min(2, Math.max(0, Number(e.target.value) || 0));
+  chosenProliferationRate = PROLIFERATION_RATE_ORDER[idx] || 'medium';
+  updateProliferationReadoutUI();
 });
 
 function populateSetupModal() {
@@ -5084,9 +5253,10 @@ function syncSetupExhaustionToggleUI() {
   if (cb) cb.checked = chosenResourceExhaustion;
   if (desc) {
     desc.textContent = chosenResourceExhaustion
-      ? 'ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days up to 1.25× starting count (+3 recovery if harvested).'
+      ? 'ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days (+3 recovery if harvested).'
       : 'OFF: Classic infinite resource tiles; nature does not exhaust or proliferate.';
   }
+  updateProliferationReadoutUI();
 }
 
 document.getElementById('setupExhaustionSwitch')?.addEventListener('click', () => {
@@ -5117,6 +5287,9 @@ document.getElementById('newMatchBtn').addEventListener('click', () => {
   if (state && typeof state.resourceExhaustion === 'boolean') {
     chosenResourceExhaustion = state.resourceExhaustion;
   }
+  if (state && PROLIFERATION_RATES[state.proliferationRate]) {
+    chosenProliferationRate = state.proliferationRate;
+  }
   populateSetupModal();
   document.getElementById('setupModal').classList.add('open');
 });
@@ -5127,6 +5300,9 @@ document.getElementById('playAgainBtn').addEventListener('click', () => {
   document.getElementById('victoryModal').classList.remove('open');
   if (state && typeof state.resourceExhaustion === 'boolean') {
     chosenResourceExhaustion = state.resourceExhaustion;
+  }
+  if (state && PROLIFERATION_RATES[state.proliferationRate]) {
+    chosenProliferationRate = state.proliferationRate;
   }
   populateSetupModal();
   document.getElementById('setupModal').classList.add('open');
@@ -5141,6 +5317,7 @@ document.getElementById('startMatchBtn').addEventListener('click', () => {
     aiFaction,
     fogOfWar,
     resourceExhaustion,
+    proliferationRate: chosenProliferationRate,
     mapSize: chosenMapSize,
     mapDensity: chosenMapDensity,
     aiDifficulty: chosenAiDifficulty,

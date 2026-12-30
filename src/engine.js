@@ -13,6 +13,7 @@ import {
   NATURE_BABY_GROW_TURNS,
   NATURE_SPAWN_CHANCE,
   NATURE_CARRYING_CAPACITY_MULT,
+  PROLIFERATION_RATES,
   NATURE_CROWDING_CAP,
   MAX_REGIMENT_SIZE,
   REGIMENT_MAX_SPREAD,
@@ -27,8 +28,13 @@ import {
   RESEARCH_TREE,
   RESEARCH_BRANCH_NODES,
   getTerrainVariantIndex
-} from './constants.js?v=20261229c';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261229c';
+} from './constants.js?v=20261229e';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261229e';
+
+export function getProliferationConfig(state) {
+  const rate = state?.proliferationRate || state?.matchConfig?.proliferationRate || 'medium';
+  return PROLIFERATION_RATES[rate] || PROLIFERATION_RATES.medium;
+}
 
 export function createInitialTileCharges(grid) {
   return grid.map(row =>
@@ -190,6 +196,7 @@ export function createGameState({
   aiFaction = 'greeks',
   fogOfWar = true,
   resourceExhaustion = true,
+  proliferationRate = 'medium',
   mapSize = 'small',
   mapDensity = 'medium',
   aiDifficulty = 'skirmish',
@@ -204,6 +211,7 @@ export function createGameState({
   const resolvedDiff = AI_DIFFICULTIES[aiDifficulty] ? aiDifficulty : 'skirmish';
   const resolvedStyle = AI_PLAYSTYLES[aiPlaystyle] ? aiPlaystyle : 'balanced';
   const resolvedExhaustion = resourceExhaustion !== false;
+  const resolvedProliferation = PROLIFERATION_RATES[proliferationRate] ? proliferationRate : 'medium';
   const mapData = customMap || generateBalancedMap(seed, resolvedSize, mapDensity);
   const initialVariants = Array.isArray(mapData.tileVariants)
     ? mapData.tileVariants.map(row => [...row])
@@ -216,11 +224,13 @@ export function createGameState({
     aiDifficulty: resolvedDiff,
     aiPlaystyle: resolvedStyle,
     resourceExhaustion: resolvedExhaustion,
+    proliferationRate: resolvedProliferation,
     matchConfig: {
       playerFaction: FACTIONS[playerFaction] ? playerFaction : 'egyptians',
       aiFaction: FACTIONS[aiFaction] ? aiFaction : 'greeks',
       fogOfWar: Boolean(fogOfWar),
       resourceExhaustion: resolvedExhaustion,
+      proliferationRate: resolvedProliferation,
       mapSize: mapData.size || resolvedSize,
       mapDensity: mapData.density || mapDensity,
       aiDifficulty: resolvedDiff,
@@ -318,12 +328,18 @@ export function restartGameState(state) {
       : cfg && typeof cfg.resourceExhaustion === 'boolean'
       ? cfg.resourceExhaustion
       : true;
+  const resolvedProliferation = PROLIFERATION_RATES[state.proliferationRate]
+    ? state.proliferationRate
+    : cfg && PROLIFERATION_RATES[cfg.proliferationRate]
+    ? cfg.proliferationRate
+    : 'medium';
   if (cfg && typeof cfg.seed === 'number') {
     const next = createGameState({
       playerFaction: cfg.playerFaction || state.players[1].faction,
       aiFaction: cfg.aiFaction || state.players[2].faction,
       fogOfWar: state.fogOfWar,
       resourceExhaustion: resolvedExhaustion,
+      proliferationRate: resolvedProliferation,
       mapSize: cfg.mapSize || state.size,
       mapDensity: cfg.mapDensity || state.mapDensity || 'medium',
       aiDifficulty: cfg.aiDifficulty || state.aiDifficulty || 'skirmish',
@@ -351,6 +367,7 @@ export function restartGameState(state) {
     aiFaction: state.players[2].faction,
     fogOfWar: state.fogOfWar,
     resourceExhaustion: resolvedExhaustion,
+    proliferationRate: resolvedProliferation,
     mapSize: N,
     mapDensity: state.mapDensity || 'medium',
     aiDifficulty: state.aiDifficulty || 'skirmish',
@@ -4229,6 +4246,7 @@ export function advanceNatureCycleOnNewDay(state) {
 
     const seed = state.matchConfig?.seed || 1;
     const forestVariantCount = TERRAIN_TYPES.forest.sprites?.length || 5;
+    const prolifCfg = getProliferationConfig(state);
     const currentCounts = countNatureCategoryTiles(state.grid);
     const initialCounts =
       state.natureInitialCounts || countNatureCategoryTiles(state.matchConfig?.initialGrid || state.grid);
@@ -4240,7 +4258,7 @@ export function advanceNatureCycleOnNewDay(state) {
 
       const cat = pDef.natureCategory;
       if (cat === 'forest' || cat === 'food') {
-        const cap = Math.ceil((initialCounts[cat] || 0) * NATURE_CARRYING_CAPACITY_MULT);
+        const cap = Math.ceil((initialCounts[cat] || 0) * prolifCfg.carryingCapMult);
         if (cap > 0 && currentCounts[cat] >= cap) continue;
       }
 
@@ -4266,7 +4284,7 @@ export function advanceNatureCycleOnNewDay(state) {
 
       const maxNeighbors = NATURE_CROWDING_CAP[pDef.natureCategory] ?? 2;
       if (sameCatNeighbors > maxNeighbors || openPlains.length === 0) continue;
-      if (nextNatureRandom(state) >= NATURE_SPAWN_CHANCE) continue;
+      if (nextNatureRandom(state) >= prolifCfg.spawnChance) continue;
 
       const [bx, by] = openPlains[Math.floor(nextNatureRandom(state) * openPlains.length)];
       state.grid[by][bx] = pDef.babyTerrain;
@@ -5079,6 +5097,7 @@ export function serializeGameState(state) {
     aiPlaystyle: state.aiPlaystyle || 'balanced',
     aiMemory: state.aiMemory ? JSON.parse(JSON.stringify(state.aiMemory)) : null,
     resourceExhaustion: state.resourceExhaustion !== false,
+    proliferationRate: PROLIFERATION_RATES[state.proliferationRate] ? state.proliferationRate : 'medium',
     matchConfig: state.matchConfig
       ? {
           ...state.matchConfig,
@@ -5086,6 +5105,11 @@ export function serializeGameState(state) {
             typeof state.matchConfig.resourceExhaustion === 'boolean'
               ? state.matchConfig.resourceExhaustion
               : state.resourceExhaustion !== false,
+          proliferationRate: PROLIFERATION_RATES[state.matchConfig.proliferationRate]
+            ? state.matchConfig.proliferationRate
+            : PROLIFERATION_RATES[state.proliferationRate]
+            ? state.proliferationRate
+            : 'medium',
           initialGrid: Array.isArray(state.matchConfig.initialGrid)
             ? state.matchConfig.initialGrid.map(row => [...row])
             : undefined,
@@ -5207,6 +5231,11 @@ export function deserializeGameState(snapshot) {
       : snapshot.matchConfig && typeof snapshot.matchConfig.resourceExhaustion === 'boolean'
       ? snapshot.matchConfig.resourceExhaustion
       : true;
+  const resolvedProliferation = PROLIFERATION_RATES[snapshot.proliferationRate]
+    ? snapshot.proliferationRate
+    : snapshot.matchConfig && PROLIFERATION_RATES[snapshot.matchConfig.proliferationRate]
+    ? snapshot.matchConfig.proliferationRate
+    : 'medium';
   const rawStats = snapshot.stats || createInitialStats();
   const fallbackSeed = (snapshot.matchConfig && snapshot.matchConfig.seed) || 1;
   const hydratedVariants =
@@ -5232,6 +5261,7 @@ export function deserializeGameState(snapshot) {
         ? JSON.parse(JSON.stringify(snapshot.aiMemory))
         : null,
     resourceExhaustion: resolvedExhaustion,
+    proliferationRate: resolvedProliferation,
     matchConfig: snapshot.matchConfig
       ? {
           ...snapshot.matchConfig,
@@ -5239,6 +5269,9 @@ export function deserializeGameState(snapshot) {
             typeof snapshot.matchConfig.resourceExhaustion === 'boolean'
               ? snapshot.matchConfig.resourceExhaustion
               : resolvedExhaustion,
+          proliferationRate: PROLIFERATION_RATES[snapshot.matchConfig.proliferationRate]
+            ? snapshot.matchConfig.proliferationRate
+            : resolvedProliferation,
           aiDifficulty: snapshot.matchConfig.aiDifficulty || resolvedDiff,
           aiPlaystyle: snapshot.matchConfig.aiPlaystyle || resolvedStyle,
           initialGrid: Array.isArray(snapshot.matchConfig.initialGrid)

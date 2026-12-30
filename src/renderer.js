@@ -7,7 +7,7 @@ import {
   WALL_SHAPES,
   getTerrainVariantIndex,
   getUnitSpriteFilename
-} from './constants.js?v=20261229c';
+} from './constants.js?v=20261229e';
 import {
   computeVisibility,
   buildPath,
@@ -17,7 +17,7 @@ import {
   getTeamMilitaryArmorTier,
   getEffectiveBuildingStats,
   getGrandAcademyStatus
-} from './engine.js?v=20261229c';
+} from './engine.js?v=20261229e';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',

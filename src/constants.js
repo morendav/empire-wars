@@ -144,8 +144,35 @@ export const MAX_RESOURCE_CHARGES = 10;
 export const NATURE_RECOVERY_AMOUNT = 3;
 export const NATURE_CYCLE_TURNS = 10;
 export const NATURE_BABY_GROW_TURNS = 5;
-export const NATURE_SPAWN_CHANCE = 0.4;
-export const NATURE_CARRYING_CAPACITY_MULT = 1.25;
+export const NATURE_SPAWN_CHANCE = 0.45;
+export const NATURE_CARRYING_CAPACITY_MULT = 1.3;
+export const PROLIFERATION_RATE_ORDER = ['low', 'medium', 'high'];
+export const PROLIFERATION_RATES = {
+  low: {
+    id: 'low',
+    index: 0,
+    label: 'Low',
+    spawnChance: 0.3,
+    carryingCapMult: 1.1,
+    desc: 'Sparse regrowth (30% sprout · 1.10× cap) — resources tighten steadily'
+  },
+  medium: {
+    id: 'medium',
+    index: 1,
+    label: 'Medium',
+    spawnChance: 0.45,
+    carryingCapMult: 1.3,
+    desc: 'Balanced & lively (45% sprout · 1.30× cap) without crowding the center'
+  },
+  high: {
+    id: 'high',
+    index: 2,
+    label: 'High',
+    spawnChance: 0.65,
+    carryingCapMult: 1.55,
+    desc: 'Lush, fast-rebounding forests & wildlife (65% sprout · 1.55× cap)'
+  }
+};
 export const NATURE_CROWDING_CAP = {
   forest: 4,
   food: 2

@@ -2146,27 +2146,13 @@ html, body {
   opacity: 0.85;
 }
 
-.minimap-collapse-btn {
-  width: 18px;
-  height: 18px;
-  border-radius: 5px;
-  border: 1px solid rgba(226, 212, 183, 0.25);
-  background: rgba(24, 35, 50, 0.9);
-  color: var(--text-ivory);
-  font-family: inherit;
-  font-size: 0.68rem;
-  font-weight: 900;
+.minimap-size-hint {
+  font-size: 0.72rem;
   line-height: 1;
-  cursor: pointer;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-}
-
-.minimap-collapse-btn:hover {
-  border-color: var(--accent-gold-bright);
-  color: var(--accent-gold-bright);
+  color: var(--text-sand);
+  opacity: 0.72;
+  padding-right: 2px;
+  pointer-events: none;
 }
 
 .minimap-canvas {
@@ -2177,6 +2163,12 @@ html, body {
   border: 1px solid rgba(226, 212, 183, 0.24);
   cursor: crosshair;
   touch-action: none;
+  transition: width 0.16s ease, height 0.16s ease;
+}
+
+.minimap-widget.expanded .minimap-canvas {
+  width: 196px;
+  height: 196px;
 }
 
 @media (max-width: 640px) {
@@ -2184,6 +2176,51 @@ html, body {
     width: 82px;
     height: 82px;
   }
+  .minimap-widget.expanded .minimap-canvas {
+    width: 156px;
+    height: 156px;
+  }
+}
+
+/* Settings Modal Page */
+.settings-modal-box {
+  max-width: 440px;
+}
+
+.settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 35, 0.78);
+  border: 1px solid rgba(226, 212, 183, 0.16);
+}
+
+.settings-row-info {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.settings-row-title {
+  font-size: 0.86rem;
+  font-weight: 800;
+  color: var(--text-ivory);
+}
+
+.settings-row-sub {
+  font-size: 0.71rem;
+  color: var(--text-sand);
+  line-height: 1.32;
 }
 
 /* Enemy Threat Preview accent on #unitQuickPill */

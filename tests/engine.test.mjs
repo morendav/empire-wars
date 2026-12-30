@@ -67,6 +67,7 @@ import {
   getTileCharges,
   getBabyTurnsLeft,
   countNatureCategoryTiles,
+  getProliferationConfig,
   advanceNatureCycleOnNewDay,
   hasTech,
   getTeamMilitaryArmorTier,
@@ -89,6 +90,8 @@ import {
   MAX_RESOURCE_CHARGES,
   NATURE_SPAWN_CHANCE,
   NATURE_CARRYING_CAPACITY_MULT,
+  PROLIFERATION_RATES,
+  PROLIFERATION_RATE_ORDER,
   RESEARCH_TREE,
   WALL_TILES_PER_DAY,
   getNextScrollCadenceDays,
@@ -2375,9 +2378,9 @@ test('DEC-036 & DEC-037: One-Tap Move & Attack best-cover approach and Pre-Actio
   assert.equal(blockedUndo.ok, false);
 });
 
-test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.25x Global Carrying Capacity (40% sprout)', () => {
-  assert.equal(NATURE_SPAWN_CHANCE, 0.4);
-  assert.equal(NATURE_CARRYING_CAPACITY_MULT, 1.25);
+test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.30x Medium Global Carrying Capacity (45% sprout)', () => {
+  assert.equal(NATURE_SPAWN_CHANCE, 0.45);
+  assert.equal(NATURE_CARRYING_CAPACITY_MULT, 1.3);
 
   const s = createGameState({
     playerFaction: 'egyptians',
@@ -2431,7 +2434,7 @@ test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.25x
   assert.deepEqual(getBuildableByVillager(s, 5010), []);
   assert.deepEqual(getBuildableByVillager(s, 5011), []);
 
-  // 2. Global Carrying Capacity (1.25x initial count per category) caps Forest & Food proliferation
+  // 2. Global Carrying Capacity (Medium 1.30x initial count per category) caps Forest & Food proliferation
   const capState = createGameState({
     playerFaction: 'egyptians',
     aiFaction: 'greeks',
@@ -2447,10 +2450,10 @@ test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.25x
   }
   capState.buildings = [];
   capState.units = [];
-  // Set initial counts = 4 each -> cap = Math.ceil(4 * 1.25) = 5 each
+  // Set initial counts = 4 each -> Medium cap = Math.ceil(4 * 1.30) = 6 each
   capState.natureInitialCounts = { forest: 4, food: 4 };
-  // Place 5 full-charge Forests (already at cap 5) and 4 full-charge Deer (1 slot left below cap 5)
-  const forestCoords = [[2, 2], [5, 2], [8, 2], [11, 2], [2, 5]];
+  // Place 6 full-charge Forests (already at cap 6) and 4 full-charge Deer (2 slots below cap 6)
+  const forestCoords = [[2, 2], [5, 2], [8, 2], [11, 2], [2, 5], [5, 5]];
   for (const [fx, fy] of forestCoords) {
     capState.grid[fy][fx] = 'forest';
     capState.tileCharges[fy][fx] = MAX_RESOURCE_CHARGES;
@@ -2467,9 +2470,9 @@ test('DEC-038: Build over Forest/Orchard/Deer/Bunnies (clears to Plains) & 1.25x
     advanceNatureCycleOnNewDay(capState);
   }
   const afterCounts = countNatureCategoryTiles(capState.grid);
-  assert.equal(afterCounts.forest, 5, 'Forest at 1.25x cap (5) must not sprout any additional babies');
-  assert.ok(afterCounts.food <= 5, 'Food must never exceed 1.25x cap (5)');
-  assert.equal(afterCounts.food, 5, 'Food below cap (4 -> 5) should sprout up to cap 5 and then stop');
+  assert.equal(afterCounts.forest, 6, 'Forest at 1.30x cap (6) must not sprout any additional babies');
+  assert.ok(afterCounts.food <= 6, 'Food must never exceed 1.30x cap (6)');
+  assert.equal(afterCounts.food, 6, 'Food below cap (4 -> 6) should sprout up to cap 6 and then stop');
 
   // 3. natureInitialCounts persists across Save/Load round-trip
   const rt = deserializeGameState(serializeGameState(capState));
@@ -3548,4 +3551,68 @@ test('DEC-040 & DEC-041: Villager Wall Blueprint Builder (3 tiles/day, contiguou
   assert.equal(s.grid[by][bx], 'prairie');
   assert.equal(s.tileCharges[by][bx], 0);
 });
+
+test('DEC-042: Natural Proliferation Rate Slider tiers (Low 30%/1.10x, Medium 45%/1.30x, High 65%/1.55x), Cap Enforcement & Persistence', () => {
+  assert.deepEqual(PROLIFERATION_RATE_ORDER, ['low', 'medium', 'high']);
+  assert.equal(PROLIFERATION_RATES.low.spawnChance, 0.3);
+  assert.equal(PROLIFERATION_RATES.low.carryingCapMult, 1.1);
+  assert.equal(PROLIFERATION_RATES.medium.spawnChance, 0.45);
+  assert.equal(PROLIFERATION_RATES.medium.carryingCapMult, 1.3);
+  assert.equal(PROLIFERATION_RATES.high.spawnChance, 0.65);
+  assert.equal(PROLIFERATION_RATES.high.carryingCapMult, 1.55);
+
+  // Default state uses Medium
+  const defState = createGameState({ mapSize: 'small', seed: 4201 });
+  assert.equal(defState.proliferationRate, 'medium');
+  assert.equal(getProliferationConfig(defState).id, 'medium');
+
+  // Low vs High carrying cap enforcement on identical initial setup (initial = 10 -> Low cap = 11, High cap = 16)
+  const runCapSim = rate => {
+    const st = createGameState({ mapSize: 'small', seed: 4202, proliferationRate: rate });
+    for (let y = 0; y < st.size; y++) {
+      for (let x = 0; x < st.size; x++) {
+        st.grid[y][x] = 'prairie';
+        st.tileCharges[y][x] = 0;
+        st.babyTurns[y][x] = 0;
+      }
+    }
+    st.buildings = [];
+    st.units = [];
+    st.natureInitialCounts = { forest: 10, food: 0 };
+    // Place 10 well-spaced adult forests so crowding never blocks sprouting
+    const coords = [
+      [1, 1], [4, 1], [7, 1], [10, 1], [13, 1],
+      [1, 6], [4, 6], [7, 6], [10, 6], [13, 6]
+    ];
+    for (const [fx, fy] of coords) {
+      st.grid[fy][fx] = 'forest';
+      st.tileCharges[fy][fx] = MAX_RESOURCE_CHARGES;
+    }
+    for (let c = 0; c < 6; c++) {
+      st.day = 5 + c * 10;
+      advanceNatureCycleOnNewDay(st);
+    }
+    return countNatureCategoryTiles(st.grid).forest;
+  };
+
+  const lowForests = runCapSim('low');
+  const highForests = runCapSim('high');
+  assert.equal(lowForests, 11, 'Low proliferation (1.10x of 10) must cap at 11 forests');
+  assert.equal(highForests, 16, 'High proliferation (1.55x of 10) must grow up to cap 16 forests');
+
+  // Save/Load & Restart preserve proliferationRate (and legacy snapshots default cleanly to 'medium')
+  const highState = createGameState({ mapSize: 'small', seed: 4203, proliferationRate: 'high' });
+  const saved = serializeGameState(highState);
+  assert.equal(saved.proliferationRate, 'high');
+  const loaded = deserializeGameState(saved);
+  assert.equal(loaded.proliferationRate, 'high');
+  const restarted = restartGameState(loaded);
+  assert.equal(restarted.proliferationRate, 'high');
+
+  const legacySnap = { ...saved };
+  delete legacySnap.proliferationRate;
+  if (legacySnap.matchConfig) delete legacySnap.matchConfig.proliferationRate;
+  assert.equal(deserializeGameState(legacySnap).proliferationRate, 'medium');
+});
+
 
