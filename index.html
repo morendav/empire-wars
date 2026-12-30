@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261229e" />
+  <link rel="stylesheet" href="./styles.css?v=20261230a" />
 </head>
 <body>
   <div class="app-shell">
@@ -126,6 +126,20 @@
         <div id="popRosterCaret" class="pop-roster-caret" aria-hidden="true"></div>
       </div>
 
+      <!-- Compact Anchored Hint Pop-up when tapping Locked Research Scrolls Chip -->
+      <div id="scrollsHintPopover" class="pop-roster-popover scrolls-hint-popover" role="dialog" aria-label="Research Scrolls Unlock Info">
+        <div class="pop-roster-header">
+          <div class="pop-roster-title-group">
+            <span class="pop-roster-title">📜 Research Scrolls</span>
+          </div>
+          <button id="closeScrollsHintBtn" type="button" class="pop-roster-close" aria-label="Dismiss Scrolls Info">✕</button>
+        </div>
+        <div id="scrollsHintBody" class="scrolls-hint-body">
+          Build a <strong>Grand Academy</strong> (<code>5🪵 4🪙</code>) with a Villager to unlock Scrolls. Spend Scrolls to research <strong>Economy</strong>, <strong>Military</strong>, and <strong>Science</strong> upgrades and unlock advanced units.
+        </div>
+        <div id="scrollsHintCaret" class="pop-roster-caret" aria-hidden="true"></div>
+      </div>
+
       <!-- Bottom-of-Map Over-Capacity 1-Turn Grace / Mandatory Sacrifice Warning Bar -->
       <div id="popCapBanner" class="pop-cap-banner" role="status" aria-live="polite">
         <span id="popCapBannerIcon" class="pop-cap-banner-icon">⚠️</span>
@@ -168,7 +182,7 @@
       </aside>
     </main>
 
-    <!-- Bottom Banner: Faction + Day, Resources (+/day) & Pop Ratio, and Turn Actions -->
+    <!-- Bottom Banner: Faction + Day, Resources (+/day), Scrolls & Pop Ratio, and Turn Actions -->
     <footer class="bottom-banner" aria-label="Commander Economy and Turn Controls">
       <div class="bottom-economy">
         <div class="portrait-wrap" id="factionPortraitWrap" title="Your Faction Commander">
@@ -192,15 +206,15 @@
             <span id="resMeat" class="res-val">4</span>
             <span id="incMeat" class="res-income">(+0/d)</span>
           </div>
+          <button id="academyHudChip" type="button" class="bottom-res-item academy-hud-chip is-locked" aria-expanded="false" aria-controls="scrollsHintPopover" title="Research Scrolls (Locked) — Tap for unlock info">
+            <span id="academyHudChipIcon" aria-hidden="true">📜</span>
+            <span id="academyHudChipLabel" class="res-val">0</span>
+          </button>
           <button id="popChip" type="button" class="bottom-res-item pop-chip" aria-expanded="false" aria-controls="popRosterPopover" title="Click to view unit &amp; Guard Tower breakdown (Idle : Used)">
             <svg class="pop-chip-icon" viewBox="0 0 24 24" aria-hidden="true">
               <path fill="currentColor" d="M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm8 1a3 3 0 1 0 0-6 3 3 0 0 0 0 6Zm-8 2c-3.87 0-7 1.98-7 4.5V20h14v-1.5c0-2.52-3.13-4.5-7-4.5Zm8 1c-.68 0-1.33.08-1.93.22 1.21.92 1.93 2.1 1.93 3.43V20h5v-1.35C22 16.58 19.65 15 17 15Z"/>
             </svg>
             <span id="resPop" class="res-val">2/5</span>
-          </button>
-          <button id="academyHudChip" type="button" class="bottom-res-item academy-hud-chip" style="display:none;" title="Open Grand Academy Research Skill Tree">
-            <span id="academyHudChipIcon" aria-hidden="true">🏛️</span>
-            <span id="academyHudChipLabel" class="res-val">📜 0</span>
           </button>
         </div>
       </div>
@@ -599,6 +613,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261229e"></script>
+  <script type="module" src="./src/main.js?v=20261230a"></script>
 </body>
 </html>

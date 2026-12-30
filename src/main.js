@@ -112,7 +112,7 @@ import { VfxManager } from './vfx.js?v=20261229e';
 import { BattlefieldRenderer } from './renderer.js?v=20261229e';
 import { unitAudio } from './audio.js?v=20261229e';
 
-const BUILD_ASSET_VERSION = '20261229e';
+const BUILD_ASSET_VERSION = '20261230a';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -407,6 +407,40 @@ const BUILD_ASSET_VERSION = '20261229e';
       wallBannerEl.appendChild(wrap);
     }
   }
+  // Always place Scrolls chip directly to the left of Pop ratio chip and ensure unlock hint popover exists
+  const popChipNode = document.getElementById('popChip');
+  const acChipNode = document.getElementById('academyHudChip');
+  if (popChipNode && acChipNode && acChipNode.nextElementSibling !== popChipNode) {
+    popChipNode.parentNode?.insertBefore(acChipNode, popChipNode);
+  }
+  if (acChipNode) {
+    acChipNode.style.display = '';
+  }
+  if (stageEl && !document.getElementById('scrollsHintPopover')) {
+    const hintPop = document.createElement('div');
+    hintPop.id = 'scrollsHintPopover';
+    hintPop.className = 'pop-roster-popover scrolls-hint-popover';
+    hintPop.setAttribute('role', 'dialog');
+    hintPop.setAttribute('aria-label', 'Research Scrolls Unlock Info');
+    hintPop.innerHTML = `
+      <div class="pop-roster-header">
+        <div class="pop-roster-title-group">
+          <span class="pop-roster-title">📜 Research Scrolls</span>
+        </div>
+        <button id="closeScrollsHintBtn" type="button" class="pop-roster-close" aria-label="Dismiss Scrolls Info">✕</button>
+      </div>
+      <div id="scrollsHintBody" class="scrolls-hint-body">
+        Build a <strong>Grand Academy</strong> (<code>5🪵 4🪙</code>) with a Villager to unlock Scrolls. Spend Scrolls to research <strong>Economy</strong>, <strong>Military</strong>, and <strong>Science</strong> upgrades and unlock advanced units.
+      </div>
+      <div id="scrollsHintCaret" class="pop-roster-caret" aria-hidden="true"></div>
+    `;
+    const capBanner = document.getElementById('popCapBanner');
+    if (capBanner) {
+      stageEl.insertBefore(hintPop, capBanner);
+    } else {
+      stageEl.appendChild(hintPop);
+    }
+  }
 })();
 
 const canvasStage = document.getElementById('canvasStage');
@@ -453,6 +487,10 @@ const popRosterTitleEl = document.getElementById('popRosterTitle');
 const popRosterListEl = document.getElementById('popRosterList');
 const popRosterCaretEl = document.getElementById('popRosterCaret');
 const closePopRosterBtn = document.getElementById('closePopRosterBtn');
+
+const scrollsHintPopoverEl = document.getElementById('scrollsHintPopover');
+const scrollsHintCaretEl = document.getElementById('scrollsHintCaret');
+const closeScrollsHintBtn = document.getElementById('closeScrollsHintBtn');
 
 const menuDrawerEl = document.getElementById('menuDrawer');
 const menuDrawerBackdropEl = document.getElementById('menuDrawerBackdrop');
@@ -510,7 +548,8 @@ const uiState = {
   mapSacrificeUnitId: null,
   popoverOpen: false,
   popoverTab: 'unit', // 'unit' | 'building'
-  popRosterOpen: false
+  popRosterOpen: false,
+  scrollsHintOpen: false
 };
 
 const logs = [];
@@ -531,8 +570,10 @@ function escapeHtml(str) {
 function openMenuDrawer() {
   uiState.popoverOpen = false;
   uiState.popRosterOpen = false;
+  uiState.scrollsHintOpen = false;
   syncTilePopoverPosition();
   syncPopRosterPosition();
+  syncScrollsHintPosition();
   restartConfirmRow?.classList.remove('open');
   restartMatchBtn.style.display = '';
   menuDrawerEl?.classList.add('open');
@@ -945,12 +986,51 @@ function syncPopRosterPosition() {
   }
 }
 
+function syncScrollsHintPosition() {
+  if (!scrollsHintPopoverEl) return;
+  const acChipEl = document.getElementById('academyHudChip');
+  const isOpen = Boolean(state && uiState.scrollsHintOpen && !state.winner);
+  scrollsHintPopoverEl.classList.toggle('open', isOpen);
+  if (acChipEl) {
+    acChipEl.classList.toggle('active', isOpen);
+    acChipEl.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+  if (!isOpen || !canvasStage) return;
+
+  const popBannerEl = document.getElementById('popCapBanner');
+  const popBannerOpen = Boolean(popBannerEl && popBannerEl.classList.contains('open'));
+  scrollsHintPopoverEl.style.bottom = popBannerOpen ? '54px' : '10px';
+
+  const stageRect = canvasStage.getBoundingClientRect();
+  const stageW = stageRect.width || canvasStage.clientWidth || 360;
+  const cardW = scrollsHintPopoverEl.offsetWidth || Math.min(290, stageW - 16);
+
+  let chipCenterX = stageW * 0.5;
+  if (acChipEl) {
+    const chipRect = acChipEl.getBoundingClientRect();
+    if (chipRect.width > 0) {
+      chipCenterX = chipRect.left + chipRect.width * 0.5 - stageRect.left;
+    }
+  }
+
+  const minLeft = 8;
+  const maxLeft = Math.max(minLeft, stageW - cardW - 8);
+  const clampedLeft = Math.min(maxLeft, Math.max(minLeft, Math.round(chipCenterX - cardW * 0.5)));
+  scrollsHintPopoverEl.style.left = `${clampedLeft}px`;
+
+  if (scrollsHintCaretEl) {
+    const caretX = Math.min(cardW - 18, Math.max(18, Math.round(chipCenterX - clampedLeft)));
+    scrollsHintCaretEl.style.left = `${caretX}px`;
+  }
+}
+
 function syncMovePopupPosition() {
   syncSacrificePopupPosition();
   syncAttackPopupPosition();
   syncTilePopoverPosition();
   syncUnitQuickPillPosition();
   syncPopRosterPosition();
+  syncScrollsHintPosition();
   if (!movePopupEl) return;
   if (state && uiState.pendingRegimentMarch) {
     const pr = uiState.pendingRegimentMarch;
@@ -992,6 +1072,7 @@ function clearSelectionModes({ preserveRegimentQueue = false } = {}) {
   uiState.mapSacrificeUnitId = null;
   uiState.popoverOpen = false;
   uiState.popRosterOpen = false;
+  uiState.scrollsHintOpen = false;
   syncMovePopupPosition();
 }
 
@@ -1876,6 +1957,7 @@ popChipBtnEl?.addEventListener('click', e => {
   uiState.popRosterOpen = nextOpen;
   if (nextOpen) {
     closeMenuDrawer();
+    uiState.scrollsHintOpen = false;
     uiState.popoverOpen = false;
     uiState.confirmingSacrificeUnitId = null;
     uiState.confirmingDemolishBuildingId = null;
@@ -1893,6 +1975,16 @@ popRosterPopoverEl?.addEventListener('click', e => {
   e.stopPropagation();
 });
 
+closeScrollsHintBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  uiState.scrollsHintOpen = false;
+  refreshHud();
+});
+
+scrollsHintPopoverEl?.addEventListener('click', e => {
+  e.stopPropagation();
+});
+
 async function handleBoardTap(clientX, clientY) {
   if (!state) return;
 
@@ -1904,6 +1996,10 @@ async function handleBoardTap(clientX, clientY) {
   if (uiState.popRosterOpen) {
     uiState.popRosterOpen = false;
     syncPopRosterPosition();
+  }
+  if (uiState.scrollsHintOpen) {
+    uiState.scrollsHintOpen = false;
+    syncScrollsHintPosition();
   }
 
   if (aiPlaybackRunning && renderer.cameraTween) {
@@ -2629,32 +2725,41 @@ function refreshHud() {
     endTurnBtn.disabled = !myTurn || !canEndTurn(state, 1).ok;
   }
 
-  // Grand Academy Quick-Access HUD Chip (visible once built, under construction, or destroyed)
+  // Grand Academy / Research Scrolls HUD Chip (always visible to the left of Pop ratio so buttons never shift)
   const acChipEl = document.getElementById('academyHudChip');
   const acChipIconEl = document.getElementById('academyHudChipIcon');
   const acChipLabelEl = document.getElementById('academyHudChipLabel');
   if (acChipEl && acChipIconEl && acChipLabelEl) {
     const acSt = getGrandAcademyStatus(state, 1);
-    const showChip = acSt.standing || acSt.underConstruction || acSt.destroyed;
-    acChipEl.style.display = showChip ? '' : 'none';
+    const isLocked = !acSt.standing && !acSt.underConstruction && !acSt.destroyed;
+    acChipEl.style.display = '';
+    acChipEl.classList.toggle('is-locked', isLocked);
+    acChipEl.classList.toggle('is-building', Boolean(acSt.underConstruction));
     acChipEl.classList.toggle('is-researching', Boolean(acSt.standing && acSt.active));
     acChipEl.classList.toggle('is-burned', Boolean(acSt.destroyed));
-    if (acSt.destroyed) {
+    if (!isLocked && uiState.scrollsHintOpen) {
+      uiState.scrollsHintOpen = false;
+    }
+    if (isLocked) {
+      acChipIconEl.textContent = '📜';
+      acChipLabelEl.textContent = '0';
+      acChipEl.title = 'Research Scrolls (Locked) — Tap to see how to unlock';
+    } else if (acSt.destroyed) {
       acChipIconEl.textContent = '🔥';
-      acChipLabelEl.textContent = 'Ruins';
+      acChipLabelEl.textContent = '0';
       acChipEl.title = 'Grand Academy Destroyed — Click to view kept research';
     } else if (acSt.underConstruction) {
-      acChipIconEl.textContent = '🏛️';
+      acChipIconEl.textContent = '📜';
       acChipLabelEl.textContent = '1d';
-      acChipEl.title = 'Grand Academy under construction (completes next turn)';
+      acChipEl.title = 'Grand Academy under construction (+1 Scroll next turn)';
     } else if (acSt.active) {
       const aNode = RESEARCH_TREE[acSt.active.id];
-      acChipIconEl.textContent = '🏛️';
-      acChipLabelEl.textContent = `${acSt.active.daysLeft}d`;
-      acChipEl.title = `Researching ${aNode ? aNode.name : ''} (${acSt.active.daysLeft}d left) · ${acSt.scrolls} Scrolls`;
+      acChipIconEl.textContent = '📜';
+      acChipLabelEl.textContent = String(acSt.scrolls);
+      acChipEl.title = `Researching ${aNode ? aNode.name : ''} (${acSt.active.daysLeft}d left) · ${acSt.scrolls} Scroll${acSt.scrolls === 1 ? '' : 's'}`;
     } else if (acSt.standing) {
-      acChipIconEl.textContent = '🏛️';
-      acChipLabelEl.textContent = `📜${acSt.scrolls}`;
+      acChipIconEl.textContent = '📜';
+      acChipLabelEl.textContent = String(acSt.scrolls);
       acChipEl.title = `Grand Academy · ${acSt.scrolls} Scroll${acSt.scrolls === 1 ? '' : 's'} (Next in ${acSt.daysUntilScroll}d)`;
     }
   }
@@ -5620,7 +5725,27 @@ function renderAcademyModal() {
   }
 }
 
-document.getElementById('academyHudChip')?.addEventListener('click', () => {
+document.getElementById('academyHudChip')?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!state) return;
+  const acSt = getGrandAcademyStatus(state, 1);
+  const isLocked = !acSt.standing && !acSt.underConstruction && !acSt.destroyed;
+  if (isLocked) {
+    if (state.winner) return;
+    const nextOpen = !uiState.scrollsHintOpen;
+    uiState.scrollsHintOpen = nextOpen;
+    if (nextOpen) {
+      closeMenuDrawer();
+      uiState.popRosterOpen = false;
+      uiState.popoverOpen = false;
+      uiState.confirmingSacrificeUnitId = null;
+      uiState.confirmingDemolishBuildingId = null;
+    }
+    refreshHud();
+    return;
+  }
+  uiState.scrollsHintOpen = false;
+  syncScrollsHintPosition();
   openAcademyModal();
 });
 document.getElementById('closeAcademyModalBtn')?.addEventListener('click', () => {

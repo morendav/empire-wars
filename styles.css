@@ -63,10 +63,10 @@ html, body {
 
 .top-banner-inner {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: stretch;
+  gap: 8px;
   min-height: 62px;
-  padding: 6px 10px;
+  padding: 5px 8px;
   border: 1px solid rgba(217, 164, 65, 0.42);
   border-radius: 10px;
   background: rgba(12, 19, 29, 0.72);
@@ -74,27 +74,29 @@ html, body {
 
 .top-left-controls {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
+  align-self: stretch;
   flex-shrink: 0;
 }
 
 .menu-trigger-btn,
 .top-radar-btn {
   display: inline-flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 5px;
-  padding: 4px 9px;
+  align-self: stretch;
+  gap: 2px;
+  padding: 4px 7px;
+  min-width: 44px;
   border-radius: 7px;
   background: rgba(25, 36, 52, 0.88);
   border: 1px solid rgba(217, 164, 65, 0.48);
   color: var(--accent-gold-bright);
   font-family: inherit;
-  font-size: 0.7rem;
+  font-size: 0.62rem;
   font-weight: 800;
-  letter-spacing: 0.06em;
-  line-height: 1.1;
+  letter-spacing: 0.05em;
+  line-height: 1.05;
   cursor: pointer;
   flex-shrink: 0;
   transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
@@ -126,8 +128,8 @@ html, body {
 
 .menu-bars-icon,
 .radar-btn-icon {
-  width: 13px;
-  height: 13px;
+  width: 15px;
+  height: 15px;
   flex-shrink: 0;
 }
 
@@ -220,22 +222,21 @@ html, body {
 @media (min-width: 860px) {
   .top-banner-inner {
     min-height: 52px;
-    padding: 5px 12px;
+    padding: 5px 10px;
   }
   .top-left-controls {
-    flex-direction: row;
-    align-items: center;
-    gap: 6px;
+    align-self: stretch;
   }
   .menu-trigger-btn,
   .top-radar-btn {
-    padding: 6px 10px;
-    font-size: 0.74rem;
+    padding: 4px 9px;
+    min-width: 48px;
+    font-size: 0.64rem;
   }
   .menu-bars-icon,
   .radar-btn-icon {
-    width: 15px;
-    height: 15px;
+    width: 16px;
+    height: 16px;
   }
   .top-terrain-body {
     flex-direction: row;
@@ -254,20 +255,21 @@ html, body {
     padding: 4px 5px;
   }
   .top-banner-inner {
-    gap: 7px;
+    gap: 6px;
     min-height: 64px;
-    padding: 5px 7px;
+    padding: 4px 6px;
   }
   .menu-trigger-btn,
   .top-radar-btn {
-    padding: 4px 7px;
-    font-size: 0.66rem;
-    gap: 4px;
+    padding: 4px 6px;
+    min-width: 40px;
+    font-size: 0.58rem;
+    gap: 2px;
   }
   .menu-bars-icon,
   .radar-btn-icon {
-    width: 12px;
-    height: 12px;
+    width: 14px;
+    height: 14px;
   }
   .top-terrain-strip {
     gap: 7px;
@@ -991,9 +993,13 @@ html, body {
   position: relative;
   display: inline-flex;
   align-items: center;
+  flex: 0 0 66px;
+  flex-shrink: 0;
   width: 66px;
+  min-width: 66px;
   height: 30px;
   padding: 0 8px;
+  box-sizing: border-box;
   border-radius: 999px;
   border: 1.5px solid rgba(148, 163, 184, 0.45);
   background: rgba(30, 41, 59, 0.9);
@@ -1035,7 +1041,7 @@ html, body {
 }
 
 .pill-switch.on .pill-switch-knob {
-  transform: translateX(35px);
+  transform: translateX(34px);
 }
 
 .drawer-chronicle-box {
@@ -1119,9 +1125,9 @@ html, body {
 }
 
 .bottom-resources-grid {
-  display: grid;
-  grid-template-columns: repeat(2, auto);
-  gap: 4px 14px;
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 4px 12px;
   align-items: center;
 }
 
@@ -1180,33 +1186,38 @@ html, body {
     flex-direction: column;
     align-items: stretch;
     gap: 6px;
-    padding: 6px 9px calc(6px + env(safe-area-inset-bottom, 0px));
+    padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
   }
   .bottom-divider {
     display: none;
   }
   .bottom-economy {
     justify-content: space-between;
-    gap: 8px;
+    gap: 6px;
   }
   .commander-portrait {
-    width: 40px;
-    height: 40px;
+    width: 38px;
+    height: 38px;
   }
   .bottom-resources-grid {
     display: flex;
-    flex-wrap: wrap;
+    flex-wrap: nowrap;
     align-items: center;
-    justify-content: space-around;
-    gap: 4px 10px;
+    justify-content: space-between;
+    gap: 3px 5px;
     flex: 1 1 auto;
+    min-width: 0;
   }
   .bottom-res-item {
-    font-size: 0.79rem;
-    gap: 4px;
+    font-size: 0.75rem;
+    gap: 3px;
+  }
+  .bottom-res-item img {
+    width: 15px;
+    height: 15px;
   }
   .res-income {
-    font-size: 0.69rem;
+    font-size: 0.64rem;
   }
   .bottom-actions {
     display: grid;
@@ -1219,6 +1230,20 @@ html, body {
     padding: 5px 4px;
     font-size: 0.71rem;
     line-height: 1.14;
+  }
+}
+
+@media (max-width: 400px) {
+  .bottom-res-item {
+    font-size: 0.7rem;
+    gap: 2px;
+  }
+  .bottom-res-item img {
+    width: 14px;
+    height: 14px;
+  }
+  .res-income {
+    font-size: 0.6rem;
   }
 }
 
@@ -2352,18 +2377,40 @@ html, body {
 /* ==================== 10. GRAND ACADEMY SKILL TREE MODAL & HUD CHIP ==================== */
 .academy-hud-chip {
   cursor: pointer;
-  padding: 3px 8px;
+  padding: 2px 7px;
   border-radius: 7px;
   border: 1px solid rgba(229, 179, 75, 0.58);
   background: rgba(120, 53, 15, 0.36);
   color: var(--accent-gold-bright);
   font-family: inherit;
-  transition: background 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+  flex-shrink: 0;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease, transform 0.12s ease;
 }
 
 .academy-hud-chip:hover {
   background: rgba(180, 83, 9, 0.45);
   border-color: var(--accent-gold-bright);
+}
+
+.academy-hud-chip.is-locked {
+  border-color: rgba(148, 163, 184, 0.34);
+  background: rgba(30, 41, 59, 0.58);
+  color: var(--text-muted);
+  opacity: 0.62;
+  filter: grayscale(0.45);
+}
+
+.academy-hud-chip.is-locked:hover,
+.academy-hud-chip.is-locked.active {
+  opacity: 0.9;
+  border-color: rgba(217, 164, 65, 0.55);
+  color: var(--text-sand);
+}
+
+.academy-hud-chip.is-building {
+  border-color: rgba(251, 191, 36, 0.52);
+  background: rgba(120, 53, 15, 0.32);
+  color: #fde68a;
 }
 
 .academy-hud-chip.is-researching {
@@ -2376,6 +2423,29 @@ html, body {
   border-color: rgba(239, 68, 68, 0.6);
   background: rgba(127, 29, 29, 0.42);
   color: #fecaca;
+}
+
+.scrolls-hint-popover {
+  width: min(290px, calc(100% - 16px));
+}
+
+.scrolls-hint-body {
+  font-size: 0.76rem;
+  line-height: 1.44;
+  color: var(--text-sand);
+}
+
+.scrolls-hint-body strong {
+  color: var(--accent-gold-bright);
+}
+
+.scrolls-hint-body code {
+  font-family: inherit;
+  font-weight: 800;
+  color: var(--text-ivory);
+  background: rgba(255, 255, 255, 0.08);
+  padding: 0 4px;
+  border-radius: 4px;
 }
 
 .academy-modal-box {
