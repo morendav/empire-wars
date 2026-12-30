@@ -113,7 +113,7 @@ import { VfxManager } from './vfx.js?v=20261229e';
 import { BattlefieldRenderer } from './renderer.js?v=20261230c';
 import { unitAudio } from './audio.js?v=20261229e';
 
-const BUILD_ASSET_VERSION = '20261230c';
+const BUILD_ASSET_VERSION = '20261230d';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -352,19 +352,10 @@ const BUILD_ASSET_VERSION = '20261230c';
     ecoSec.appendChild(sliderWrap);
   }
 
-  const fogCheckbox = document.getElementById('setupFogCheckbox');
-  if (fogCheckbox && !document.getElementById('setupExhaustionCheckbox')) {
-    const fogLabel = fogCheckbox.closest('label');
-    if (fogLabel) {
-      const exhLabel = document.createElement('label');
-      exhLabel.id = 'setupExhaustionFooterLabel';
-      exhLabel.style.cssText =
-        'font-size:0.78rem;font-weight:700;color:var(--text-sand);display:flex;align-items:center;gap:4px;cursor:pointer;';
-      exhLabel.title = 'Toggle Natural Resources Exhaust & Proliferate';
-      exhLabel.innerHTML = `<input id="setupExhaustionCheckbox" type="checkbox" checked /> Proliferate`;
-      fogLabel.insertAdjacentElement('afterend', exhLabel);
-    }
-  }
+  // Remove redundant Fog & Proliferate footer checkboxes from New Campaign modal (Fog defaults ON & lives in Settings)
+  document.getElementById('setupFogCheckbox')?.closest('label')?.remove();
+  document.getElementById('setupExhaustionFooterLabel')?.remove();
+  document.getElementById('setupExhaustionCheckbox')?.closest('label')?.remove();
 
   // DEC-037: Self-heal Undo button inside #unitQuickPill if cached HTML lacks it
   const waitPillBtn = document.getElementById('quickPillWaitBtn');
@@ -5702,10 +5693,8 @@ function populateSetupModal() {
 
 function syncSetupExhaustionToggleUI() {
   const sw = document.getElementById('setupExhaustionSwitch');
-  const cb = document.getElementById('setupExhaustionCheckbox');
   const desc = document.getElementById('setupExhaustionDesc');
   syncSwitchUI(sw, chosenResourceExhaustion);
-  if (cb) cb.checked = chosenResourceExhaustion;
   if (desc) {
     desc.textContent = chosenResourceExhaustion
       ? 'ON: Tiles hold 10 harvests; untouched nature proliferates every 5–10 days (+3 recovery if harvested).'
@@ -5716,11 +5705,6 @@ function syncSetupExhaustionToggleUI() {
 
 document.getElementById('setupExhaustionSwitch')?.addEventListener('click', () => {
   chosenResourceExhaustion = !chosenResourceExhaustion;
-  syncSetupExhaustionToggleUI();
-});
-
-document.getElementById('setupExhaustionCheckbox')?.addEventListener('change', e => {
-  chosenResourceExhaustion = Boolean(e.target.checked);
   syncSetupExhaustionToggleUI();
 });
 
@@ -5764,14 +5748,11 @@ document.getElementById('playAgainBtn').addEventListener('click', () => {
 });
 document.getElementById('startMatchBtn').addEventListener('click', () => {
   const aiFaction = document.getElementById('aiFactionSelect').value;
-  const fogOfWar = document.getElementById('setupFogCheckbox').checked;
-  const exhCb = document.getElementById('setupExhaustionCheckbox');
-  const resourceExhaustion = exhCb ? exhCb.checked : chosenResourceExhaustion;
   startNewMatch({
     playerFaction: chosenPlayerFaction,
     aiFaction,
-    fogOfWar,
-    resourceExhaustion,
+    fogOfWar: true,
+    resourceExhaustion: chosenResourceExhaustion,
     proliferationRate: chosenProliferationRate,
     mapSize: chosenMapSize,
     mapDensity: chosenMapDensity,
