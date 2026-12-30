@@ -27,6 +27,12 @@ import {
   getUnitTurnHealInfo,
   canPlaceWallAt,
   placeWall,
+  getWallBlueprintBuildDays,
+  isValidWallBlueprintTile,
+  isWallBlueprintConnectedToVillager,
+  getValidNextWallBlueprintTiles,
+  canVillagerStartWallBuilder,
+  startVillagerWallBlueprint,
   flipWallOrientation,
   getGateConversionInfo,
   convertWallToGate,
@@ -84,6 +90,8 @@ import {
   NATURE_SPAWN_CHANCE,
   NATURE_CARRYING_CAPACITY_MULT,
   RESEARCH_TREE,
+  WALL_TILES_PER_DAY,
+  getNextScrollCadenceDays,
   getTerrainSpriteFilename,
   getUnitSpriteFilename
 } from '../src/constants.js';
@@ -2643,7 +2651,7 @@ test('Grand Academy: uniqueOnce build, Scrolls 5d->10d cadence, 1d/2d research d
   assert.equal(isBuildingUnlockedForTeam(s, 1, 'grand_academy'), false);
   assert.equal(startVillagerBuild(s, v2.id, 'grand_academy').ok, false);
 
-  // Day 2: Grand Academy completes! Awards 1 Scroll immediately and starts the 5-day Scroll clock
+  // Day 2: Grand Academy completes! Awards 1 Scroll immediately and starts the 3-day early Scroll clock (DEC-041)
   advanceFullDays(s, 1);
   const ac = s.buildings.find(b => b.team === 1 && b.type === 'grand_academy');
   assert.ok(ac && !ac.underConstruction);
@@ -2652,7 +2660,8 @@ test('Grand Academy: uniqueOnce build, Scrolls 5d->10d cadence, 1d/2d research d
   assert.equal(st.standing, true);
   assert.equal(st.scrolls, 1);
   assert.equal(st.scrollsEarned, 1);
-  assert.equal(st.daysUntilScroll, 5);
+  assert.equal(st.nextCadenceDays, 3);
+  assert.equal(st.daysUntilScroll, 3);
   assert.equal(s.turnEvents.some(ev => ev.type === 'academy_complete'), true);
 
   // Prerequisite enforced: cannot jump to eco_2 before eco_1
@@ -2669,32 +2678,43 @@ test('Grand Academy: uniqueOnce build, Scrolls 5d->10d cadence, 1d/2d research d
   assert.equal(hasTech(s, 1, 'eco_1'), true);
   assert.equal(s.turnEvents.some(ev => ev.type === 'research_complete' && ev.techId === 'eco_1'), true);
 
-  // Verify exact 5-day cadence for Scrolls #2..#6 (earned on days +5,+10,+15,+20,+25 after completion),
-  // then transition to 10-day cadence for Scroll #7 (+35)!
-  // We are currently 1 day past completion (daysUntilScroll === 4).
-  assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 4);
-  advanceFullDays(s, 4); // +5 days since completion -> Scroll #2!
+  // Verify DEC-041 staggered cadence:
+  //   Scrolls #2, #3, #4 -> 3 days each (+3, +6, +9 after completion)
+  //   Scrolls #5, #6, #7 -> 5 days each (+14, +19, +24 after completion)
+  //   Scrolls #8+        -> 10 days each (+34, +44...)
+  // We are currently 1 day past completion (daysUntilScroll === 2).
+  assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 2);
+  advanceFullDays(s, 2); // +3 days since completion -> Scroll #2!
   assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 2);
   assert.equal(getGrandAcademyStatus(s, 1).scrolls, 1);
-  assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 5);
+  assert.equal(getGrandAcademyStatus(s, 1).nextCadenceDays, 3);
+  assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 3);
 
-  // Fast-forward 20 more days (4 intervals of 5 days) -> Scrolls #3, #4, #5, #6!
-  advanceFullDays(s, 20);
+  // Fast-forward 6 more days (2 intervals of 3 days) -> Scrolls #3 & #4!
+  advanceFullDays(s, 6);
   st = getGrandAcademyStatus(s, 1);
-  assert.equal(st.scrollsEarned, 6);
-  assert.equal(st.scrolls, 5); // 6 earned - 1 spent on eco_1
-  assert.equal(st.nextCadenceDays, 10); // Late-game slowdown kicks in after 6 earned!
+  assert.equal(st.scrollsEarned, 4);
+  assert.equal(st.scrolls, 3); // 4 earned - 1 spent on eco_1
+  assert.equal(st.nextCadenceDays, 5); // Mid-game 5d pace starts after Scroll #4!
+  assert.equal(st.daysUntilScroll, 5);
+
+  // Fast-forward 15 more days (3 intervals of 5 days) -> Scrolls #5, #6, #7!
+  advanceFullDays(s, 15);
+  st = getGrandAcademyStatus(s, 1);
+  assert.equal(st.scrollsEarned, 7);
+  assert.equal(st.scrolls, 6); // 7 earned - 1 spent on eco_1
+  assert.equal(st.nextCadenceDays, 10); // Late-game 10d pace starts after Scroll #7!
   assert.equal(st.daysUntilScroll, 10);
 
   // 5 days later: NO new scroll yet (5 days remaining)
   advanceFullDays(s, 5);
-  assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 6);
+  assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 7);
   assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 5);
 
-  // 5 more days (total +10): Scroll #7 awarded!
+  // 5 more days (total +10): Scroll #8 awarded!
   advanceFullDays(s, 5);
-  assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 7);
-  assert.equal(getGrandAcademyStatus(s, 1).scrolls, 6);
+  assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 8);
+  assert.equal(getGrandAcademyStatus(s, 1).scrolls, 7);
 
   // Research eco_2 (1d), eco_3 (1d), and verify eco_4 (Tier 4) takes 2 full days!
   assert.equal(startResearch(s, 1, 'eco_2').daysLeft, 1);
@@ -3347,3 +3367,185 @@ test('AI Overhaul: Uncapped spawns on Skirmish, Hard-only daily bonuses, All-sty
     `Expected Veteran AI to counter-spawn Spearman when Scout spots 3 enemy Cavalry, spawned: ${newlySpawnedMil.map(u => u.type).join(',')}`
   );
 });
+
+test('DEC-040 & DEC-041: Villager Wall Blueprint Builder (3 tiles/day, contiguous adjacency), Wildlife Displacement & Staggered 3/5/10d Scrolls', () => {
+  // 1. Duration formula (3 tiles/day -> 1-3 = 1d, 4-6 = 2d, 7-9 = 3d)
+  assert.equal(WALL_TILES_PER_DAY, 3);
+  assert.equal(getWallBlueprintBuildDays(0), 0);
+  assert.equal(getWallBlueprintBuildDays(1), 1);
+  assert.equal(getWallBlueprintBuildDays(3), 1);
+  assert.equal(getWallBlueprintBuildDays(4), 2);
+  assert.equal(getWallBlueprintBuildDays(5), 2);
+  assert.equal(getWallBlueprintBuildDays(6), 2);
+  assert.equal(getWallBlueprintBuildDays(7), 3);
+
+  // 2. Staggered Grand Academy Scroll Cadence (DEC-041: 3d for Scrolls #2-#4, 5d for #5-#7, 10d for #8+)
+  assert.equal(getNextScrollCadenceDays(0), 3);
+  assert.equal(getNextScrollCadenceDays(1), 3);
+  assert.equal(getNextScrollCadenceDays(2), 3);
+  assert.equal(getNextScrollCadenceDays(3), 3);
+  assert.equal(getNextScrollCadenceDays(4), 5);
+  assert.equal(getNextScrollCadenceDays(5), 5);
+  assert.equal(getNextScrollCadenceDays(6), 5);
+  assert.equal(getNextScrollCadenceDays(7), 10);
+  assert.equal(getNextScrollCadenceDays(12), 10);
+
+  // 3. Villager Wall Blueprint connectivity, multi-day construction & villager locking
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 4041 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+      s.tileCharges[y][x] = 0;
+      s.babyTurns[y][x] = 0;
+    }
+  }
+  s.buildings = s.buildings.filter(b => b.type === 'hq');
+  s.units = s.units.filter(u => u.type === 'villager');
+  const v = s.units.find(u => u.team === 1);
+  v.x = 6;
+  v.y = 8;
+  v.moved = false;
+  v.acted = false;
+  s.players[1].resources = { meat: 10, wood: 20, coin: 30 };
+
+  const startInfo = canVillagerStartWallBuilder(s, v.id);
+  assert.equal(startInfo.ok, true);
+  assert.equal(startInfo.hasAdjacentSlot, true);
+  assert.equal(startInfo.maxAffordable, 15); // min(20/1, 30/2) = 15
+
+  // Villager cannot build on its own square
+  assert.equal(isValidWallBlueprintTile(s, 1, v.x, v.y), false);
+  assert.equal(isWallBlueprintConnectedToVillager(v, [{ x: v.x, y: v.y }]), false);
+
+  // Disconnected tile (distance 2 without intermediate link) is rejected
+  assert.equal(isWallBlueprintConnectedToVillager(v, [{ x: 8, y: 8 }]), false);
+  const badRes = startVillagerWallBlueprint(s, v.id, [{ x: 8, y: 8 }]);
+  assert.equal(badRes.ok, false);
+
+  // Valid next tiles start as the 4 orthogonal neighbors of the Villager
+  const initialValid = getValidNextWallBlueprintTiles(s, v.id, []);
+  assert.equal(initialValid.size, 4);
+  assert.equal(initialValid.has('6,7'), true);
+  assert.equal(initialValid.has('6,9'), true);
+  assert.equal(initialValid.has('5,8'), true);
+  assert.equal(initialValid.has('7,8'), true);
+  assert.equal(initialValid.has('6,8'), false);
+
+  // Place wildlife & stationary nature along the planned 5-tile contiguous L-wall:
+  // (7,8) Deer with 7 charges -> should flee to an adjacent Plains NOT in the blueprint!
+  // (8,8) Orchard -> should clear cleanly to Plains
+  // (9,8) Forest -> should clear cleanly to Plains
+  // (9,7) & (9,6) Plains
+  s.grid[8][7] = 'food_deer';
+  s.tileCharges[8][7] = 7;
+  s.grid[8][8] = 'food';
+  s.tileCharges[8][8] = 10;
+  s.grid[8][9] = 'forest';
+  s.tileCharges[8][9] = 9;
+
+  const fiveTiles = [
+    { x: 7, y: 8 },
+    { x: 8, y: 8 },
+    { x: 9, y: 8 },
+    { x: 9, y: 7 },
+    { x: 9, y: 6 }
+  ];
+  assert.equal(isWallBlueprintConnectedToVillager(v, fiveTiles), true);
+
+  const res5 = startVillagerWallBlueprint(s, v.id, fiveTiles);
+  assert.equal(res5.ok, true);
+  assert.equal(res5.buildDays, 2);
+  assert.equal(res5.buildings.length, 5);
+  // Cost deducted upfront: 5 Wood, 10 Coin
+  assert.equal(s.players[1].resources.wood, 15);
+  assert.equal(s.players[1].resources.coin, 20);
+  assert.equal(v.acted, true);
+  assert.equal(v.moved, true);
+  assert.ok(v.buildingTargetId != null);
+  const actDay0 = describeUnitActivity(s, v);
+  assert.equal(actDay0.title, 'Building 5 Walls');
+  assert.match(actDay0.detail, /2 days/);
+
+  // Verify every wall site is cleared to prairie (never stuck over deer/orchard/forest) and under construction for 2 days
+  for (const pt of fiveTiles) {
+    assert.equal(s.grid[pt.y][pt.x], 'prairie');
+    const wb = getBuildingAt(s, pt.x, pt.y);
+    assert.ok(wb && wb.type === 'wall' && wb.underConstruction === true && wb.turnsLeft === 2);
+    // Cannot convert under-construction wall into a Gate
+    assert.equal(getGateConversionInfo(s, pt.x, pt.y, 1).canConvert, false);
+  }
+
+  // Verify Deer from (7,8) fled to an open adjacent Plains square NOT in fiveTiles and preserved its 7 charges!
+  assert.equal(res5.displacedWildlife.length, 1);
+  const fled = res5.displacedWildlife[0];
+  assert.equal(fled.terrain, 'food_deer');
+  assert.equal(s.grid[fled.toY][fled.toX], 'food_deer');
+  assert.equal(getTileCharges(s, fled.toX, fled.toY), 7);
+  assert.equal(fiveTiles.some(t => t.x === fled.toX && t.y === fled.toY), false);
+
+  // Advance 1 full day (P1 -> P2 -> P1): walls now have 1d left, Villager MUST stay locked!
+  endTurn(s);
+  endTurn(s);
+  assert.equal(v.acted, true);
+  assert.equal(v.moved, true);
+  const actDay1 = describeUnitActivity(s, v);
+  assert.equal(actDay1.title, 'Building 5 Walls');
+  assert.match(actDay1.detail, /next turn|1 day/i);
+  assert.equal(getBuildingAt(s, 7, 8).underConstruction, true);
+  assert.equal(getBuildingAt(s, 7, 8).turnsLeft, 1);
+
+  // Advance 1 more full day: all 5 walls complete, Villager is freed, and straight wall can now convert to Gate!
+  endTurn(s);
+  endTurn(s);
+  assert.equal(v.acted, false);
+  assert.equal(v.moved, false);
+  assert.equal(v.buildingTargetId, null);
+  for (const pt of fiveTiles) {
+    const wb = getBuildingAt(s, pt.x, pt.y);
+    assert.ok(wb && wb.type === 'wall' && wb.underConstruction === false && wb.turnsLeft === 0);
+  }
+  assert.equal(getGateConversionInfo(s, 8, 8, 1).canConvert, true);
+
+  // 4. Boxing-in Villager on all 4 orthogonal sides (N, E, S, W) is explicitly allowed!
+  const v2 = s.units.find(u => u.team === 1 && u.id !== v.id);
+  v2.x = 3;
+  v2.y = 4;
+  v2.moved = false;
+  v2.acted = false;
+  const boxTiles = [
+    { x: 3, y: 3 },
+    { x: 4, y: 4 },
+    { x: 3, y: 5 },
+    { x: 2, y: 4 }
+  ];
+  assert.equal(isWallBlueprintConnectedToVillager(v2, boxTiles), true);
+  const boxRes = startVillagerWallBlueprint(s, v2.id, boxTiles);
+  assert.equal(boxRes.ok, true);
+  assert.equal(boxRes.buildDays, 2); // 4 tiles -> ceil(4/3) = 2d
+
+  // 5. Boxed-in wildlife (7 Water + 1 Villager occupying all 8 neighbors) is eliminated cleanly
+  const bx = 12;
+  const by = 4;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      s.grid[by + dy][bx + dx] = 'water';
+    }
+  }
+  // Put Villager on prairie at (bx - 1, by) so all 8 neighbors of (bx, by) are blocked (7 water + 1 unit)
+  s.grid[by][bx - 1] = 'prairie';
+  v.x = bx - 1;
+  v.y = by;
+  v.moved = false;
+  v.acted = false;
+  v.buildingTargetId = null;
+  s.grid[by][bx] = 'food_bunnies';
+  s.tileCharges[by][bx] = 6;
+  const elimRes = startVillagerWallBlueprint(s, v.id, [{ x: bx, y: by }]);
+  assert.equal(elimRes.ok, true);
+  assert.equal(elimRes.displacedWildlife.length, 0);
+  assert.equal(elimRes.eliminatedWildlifeCount, 1);
+  assert.equal(s.grid[by][bx], 'prairie');
+  assert.equal(s.tileCharges[by][bx], 0);
+});
+

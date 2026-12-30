@@ -23,7 +23,7 @@ import {
   getTerrainSpriteFilename,
   getUnitSpriteFilename,
   getBuildingSpriteFilename
-} from './constants.js?v=20261229b';
+} from './constants.js?v=20261229c';
 import {
   createGameState,
   restartGameState,
@@ -72,6 +72,11 @@ import {
   getBuildingRepairCost,
   getRepairableBuildingForVillager,
   startVillagerRepair,
+  getWallBlueprintBuildDays,
+  isWallBlueprintConnectedToVillager,
+  getValidNextWallBlueprintTiles,
+  canVillagerStartWallBuilder,
+  startVillagerWallBlueprint,
   canPlaceWallAt,
   placeWall,
   flipWallOrientation,
@@ -99,13 +104,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261229b';
-import { runAiTurn } from './ai.js?v=20261229b';
-import { VfxManager } from './vfx.js?v=20261229b';
-import { BattlefieldRenderer } from './renderer.js?v=20261229b';
-import { unitAudio } from './audio.js?v=20261229b';
+} from './engine.js?v=20261229c';
+import { runAiTurn } from './ai.js?v=20261229c';
+import { VfxManager } from './vfx.js?v=20261229c';
+import { BattlefieldRenderer } from './renderer.js?v=20261229c';
+import { unitAudio } from './audio.js?v=20261229c';
 
-const BUILD_ASSET_VERSION = '20261229b';
+const BUILD_ASSET_VERSION = '20261229c';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -287,6 +292,26 @@ const BUILD_ASSET_VERSION = '20261229b';
     grpBtn.textContent = '⚔️ Group';
     bldgPillBtn.parentNode?.insertBefore(grpBtn, bldgPillBtn);
   }
+  // DEC-040: Self-heal Villager Wall Blueprint controls inside #wallPaintBanner if cached HTML lacks them
+  const wallBannerEl = document.getElementById('wallPaintBanner');
+  if (wallBannerEl && !document.getElementById('confirmWallBlueprintBtn')) {
+    const exitBtn = document.getElementById('exitWallPaintBtn');
+    const wrap = document.createElement('div');
+    wrap.style.cssText = 'display:flex;align-items:center;gap:5px;flex-shrink:0;';
+    wrap.innerHTML = `
+      <button id="undoWallBlueprintBtn" type="button" class="btn btn-slate" style="padding:3px 8px;font-size:0.74rem;display:none;" title="Remove last wall tile">↩️</button>
+      <button id="confirmWallBlueprintBtn" type="button" class="btn btn-emerald" style="padding:3px 10px;font-size:0.74rem;" disabled>✓ Build</button>
+    `;
+    if (exitBtn) {
+      exitBtn.className = 'btn btn-danger';
+      exitBtn.style.cssText = 'padding:3px 9px;font-size:0.74rem;';
+      exitBtn.textContent = '✕ Cancel';
+      wallBannerEl.insertBefore(wrap, exitBtn);
+      wrap.appendChild(exitBtn);
+    } else {
+      wallBannerEl.appendChild(wrap);
+    }
+  }
 })();
 
 const canvasStage = document.getElementById('canvasStage');
@@ -379,6 +404,8 @@ const uiState = {
   hoverTile: null,
   hoverForecast: null,
   wallBuildMode: false,
+  wallBuilderUnitId: null,
+  wallBlueprintTiles: [],
   wallValidTiles: null,
   pendingUnloadIdx: null,
   wagonDropTiles: [],
@@ -924,16 +951,6 @@ function performPlayerSacrifice(unitId) {
   selectTile(u.x, u.y, { activateEntity: false, openPopover: false });
 }
 
-function computeAllValidWallTiles() {
-  const valid = new Set();
-  for (let y = 0; y < state.size; y++) {
-    for (let x = 0; x < state.size; x++) {
-      if (canPlaceWallAt(state, 1, x, y)) valid.add(`${x},${y}`);
-    }
-  }
-  return valid;
-}
-
 function selectTile(
   x,
   y,
@@ -958,6 +975,8 @@ function selectTile(
   // During Mandatory Start-of-Turn Sacrifice, pause wall mode & movement and pop floating Sacrifice pill on tapped owned unit (or Demolish popover on owned Guard Tower)
   if (isMandatorySacrificeActive(state, 1)) {
     uiState.wallBuildMode = false;
+    uiState.wallBuilderUnitId = null;
+    uiState.wallBlueprintTiles = [];
     uiState.wallValidTiles = null;
     if (activateEntity) {
       const unit = getUnitAt(state, x, y);
@@ -978,8 +997,12 @@ function selectTile(
     return;
   }
 
-  if (uiState.wallBuildMode) {
-    uiState.wallValidTiles = computeAllValidWallTiles();
+  if (uiState.wallBuildMode && uiState.wallBuilderUnitId) {
+    uiState.wallValidTiles = getValidNextWallBlueprintTiles(
+      state,
+      uiState.wallBuilderUnitId,
+      uiState.wallBlueprintTiles
+    );
     refreshHud();
     return;
   }
@@ -1010,8 +1033,6 @@ function selectTile(
     }
   }
 
-  const canWallHere = !visUnit && !bldg && canPlaceWallAt(state, 1, x, y);
-
   // Default preferred tab even when full popover starts collapsed in Move-First / Threat-Preview mode
   if (preferredTab) {
     uiState.popoverTab = preferredTab;
@@ -1032,7 +1053,8 @@ function selectTile(
   const shouldOpenFullPopover =
     openPopover === true || (openPopover === 'auto' && !preferUnobstructedMap);
 
-  if (shouldOpenFullPopover && (visUnit || bldg || canWallHere)) {
+  // DEC-040: Clicking empty Plains/Deer/Forest/etc. no longer pops up a Wall Builder modal
+  if (shouldOpenFullPopover && (visUnit || bldg)) {
     uiState.popoverOpen = true;
   } else {
     uiState.popoverOpen = false;
@@ -1091,6 +1113,8 @@ function startNewMatch({
     aiPlaystyle: chosenAiPlaystyle
   });
   uiState.wallBuildMode = false;
+  uiState.wallBuilderUnitId = null;
+  uiState.wallBlueprintTiles = [];
   uiState.wallValidTiles = null;
   clearSelectionModes();
   closeMenuDrawer();
@@ -1119,6 +1143,8 @@ function restartCurrentCampaign() {
   if (!state || aiPlaybackRunning) return;
   state = restartGameState(state);
   uiState.wallBuildMode = false;
+  uiState.wallBuilderUnitId = null;
+  uiState.wallBlueprintTiles = [];
   uiState.wallValidTiles = null;
   clearSelectionModes();
   closeMenuDrawer();
@@ -1646,11 +1672,101 @@ closePopoverBtn?.addEventListener('click', e => {
   refreshHud();
 });
 
+function exitWallBlueprintMode({ reopenBuilderCard = false } = {}) {
+  const prevBuilderId = uiState.wallBuilderUnitId;
+  uiState.wallBuildMode = false;
+  uiState.wallBuilderUnitId = null;
+  uiState.wallBlueprintTiles = [];
+  uiState.wallValidTiles = null;
+  if (reopenBuilderCard && prevBuilderId && state) {
+    const bUnit = getUnitById(state, prevBuilderId);
+    if (bUnit && bUnit.team === 1 && !bUnit.acted) {
+      uiState.selectedTile = { x: bUnit.x, y: bUnit.y };
+      uiState.selectedUnitId = bUnit.id;
+      uiState.popoverOpen = true;
+      uiState.popoverTab = 'unit';
+    }
+  }
+  refreshHud();
+}
+
+function enterVillagerWallBuilderMode(villagerId) {
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return false;
+  const info = canVillagerStartWallBuilder(state, villagerId);
+  if (!info.ok) {
+    addLog(info.hasAdjacentSlot ? 'Insufficient Wood or Coin to build a Wall.' : 'No open adjacent squares for a Wall.');
+    return false;
+  }
+  const v = getUnitById(state, villagerId);
+  if (!v) return false;
+  uiState.popoverOpen = false;
+  uiState.pendingMove = null;
+  uiState.pendingAttack = null;
+  uiState.wallBuildMode = true;
+  uiState.wallBuilderUnitId = v.id;
+  uiState.wallBlueprintTiles = [];
+  uiState.wallValidTiles = getValidNextWallBlueprintTiles(state, v.id, []);
+  uiState.selectedTile = { x: v.x, y: v.y };
+  refreshHud();
+  return true;
+}
+
+document.getElementById('undoWallBlueprintBtn')?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!uiState.wallBuildMode || !uiState.wallBuilderUnitId || uiState.wallBlueprintTiles.length === 0) return;
+  uiState.wallBlueprintTiles = uiState.wallBlueprintTiles.slice(0, -1);
+  uiState.wallValidTiles = getValidNextWallBlueprintTiles(
+    state,
+    uiState.wallBuilderUnitId,
+    uiState.wallBlueprintTiles
+  );
+  refreshHud();
+});
+
+document.getElementById('confirmWallBlueprintBtn')?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!state || !uiState.wallBuildMode || !uiState.wallBuilderUnitId) return;
+  if (uiState.wallBlueprintTiles.length === 0) return;
+  const builderId = uiState.wallBuilderUnitId;
+  const builder = getUnitById(state, builderId);
+  const tiles = [...uiState.wallBlueprintTiles];
+  const res = startVillagerWallBlueprint(state, builderId, tiles);
+  if (!res.ok) {
+    if (res.reason) addLog(res.reason);
+    return;
+  }
+  if (builder) unitAudio.playUnitVocal(state, builder, 'move');
+  for (const b of res.buildings) {
+    vfx.spawnBurst(b.x, b.y, 'dust');
+  }
+  for (const dw of res.displacedWildlife || []) {
+    const label = dw.terrain.includes('deer') ? '🦌 Fled!' : '🐇 Fled!';
+    vfx.addFloatingText(dw.toX, dw.toY, label, '#fde047', 0.92);
+  }
+  const wildlifeNote =
+    res.displacedWildlife?.length > 0
+      ? ` · ${res.displacedWildlife.length} wildlife fled to adjacent Plains`
+      : res.eliminatedWildlifeCount > 0
+      ? ` · ${res.eliminatedWildlifeCount} boxed-in wildlife cleared`
+      : '';
+  addLog(
+    `Villager started building ${res.buildings.length} Stone Wall${res.buildings.length > 1 ? 's' : ''} (${
+      res.buildDays
+    } day${res.buildDays > 1 ? 's' : ''}${wildlifeNote}).`
+  );
+  exitWallBlueprintMode();
+  if (uiState.regimentQueue.length > 0) {
+    advanceRegimentQueue();
+    return;
+  }
+  if (builder) {
+    selectTile(builder.x, builder.y, { activateEntity: false, openPopover: false });
+  }
+});
+
 document.getElementById('exitWallPaintBtn')?.addEventListener('click', e => {
   e.stopPropagation();
-  uiState.wallBuildMode = false;
-  uiState.wallValidTiles = null;
-  refreshHud();
+  exitWallBlueprintMode({ reopenBuilderCard: true });
 });
 
 popChipBtnEl?.addEventListener('click', e => {
@@ -1702,29 +1818,39 @@ async function handleBoardTap(clientX, clientY) {
 
   const { x, y } = renderer.clientToGrid(clientX, clientY, state.size);
 
-  // 1. Continuous Wall Paint Mode
+  // 1. Villager Wall Blueprint Builder Mode (DEC-040): contiguous graph anchored adjacent to builder (not on builder tile)
   if (uiState.wallBuildMode) {
-    commitMovedUnitsToWait();
-    if (canPlaceWallAt(state, 1, x, y)) {
-      const res = placeWall(state, 1, x, y);
-      if (res.ok) {
-        vfx.spawnBurst(x, y, 'dust');
-        addLog(
-          res.clearedForest
-            ? `Cleared Forest to Plains & built Stone Wall at [${x}, ${y}].`
-            : `Built Stone Wall at [${x}, ${y}].`
-        );
+    const builder = uiState.wallBuilderUnitId ? getUnitById(state, uiState.wallBuilderUnitId) : null;
+    if (!builder || builder.team !== 1 || builder.acted || builder.buildingTargetId) {
+      exitWallBlueprintMode();
+      return;
+    }
+
+    const existingIdx = uiState.wallBlueprintTiles.findIndex(t => t.x === x && t.y === y);
+    if (existingIdx >= 0) {
+      const nextList = uiState.wallBlueprintTiles.filter((_, i) => i !== existingIdx);
+      if (nextList.length === 0 || isWallBlueprintConnectedToVillager(builder, nextList)) {
+        uiState.wallBlueprintTiles = nextList;
+        uiState.wallValidTiles = getValidNextWallBlueprintTiles(state, builder.id, uiState.wallBlueprintTiles);
         uiState.selectedTile = { x, y };
-        uiState.wallValidTiles = computeAllValidWallTiles();
         refreshHud();
       } else {
-        addLog(res.reason);
+        vfx.addFloatingText(x, y, 'Trim from ends', '#fca5a5', 0.85);
       }
-    } else {
-      uiState.wallBuildMode = false;
-      uiState.wallValidTiles = null;
-      selectTile(x, y);
+      return;
     }
+
+    if (uiState.wallValidTiles && uiState.wallValidTiles.has(`${x},${y}`)) {
+      uiState.wallBlueprintTiles = [...uiState.wallBlueprintTiles, { x, y }];
+      uiState.wallValidTiles = getValidNextWallBlueprintTiles(state, builder.id, uiState.wallBlueprintTiles);
+      uiState.selectedTile = { x, y };
+      refreshHud();
+      return;
+    }
+
+    // Tapping outside valid tiles does not accidentally lose the painted blueprint; inspect terrain silently
+    uiState.selectedTile = { x, y };
+    refreshHud();
     return;
   }
 
@@ -2312,13 +2438,30 @@ function refreshHud() {
     popChipEl.classList.toggle('over-cap', pop.overCap);
   }
 
-  // Wall Builder Mode Top Pill
+  // Wall Blueprint Mode Top Pill (DEC-040)
   const wallBannerEl = document.getElementById('wallPaintBanner');
   if (wallBannerEl) {
     const wc = getEffectiveBuildingCost(state, 1, 'wall');
     const wallTextEl = document.getElementById('wallPaintText');
+    const undoBtn = document.getElementById('undoWallBlueprintBtn');
+    const confirmBtn = document.getElementById('confirmWallBlueprintBtn');
+    const count = uiState.wallBlueprintTiles.length;
+    const days = getWallBlueprintBuildDays(count);
     if (wallTextEl) {
-      wallTextEl.textContent = `🧱 Wall Builder Mode (${wc.wood}🪵 ${wc.coin}🪙) — Tap green squares to build`;
+      if (count === 0) {
+        wallTextEl.textContent = `🧱 Wall Blueprint (${wc.wood}🪵 ${wc.coin}🪙/tile) — Tap green squares adjacent to Villager`;
+      } else {
+        wallTextEl.textContent = `🧱 Wall Blueprint: ${count} tile${count > 1 ? 's' : ''} · ${count * wc.wood}🪵 ${
+          count * wc.coin
+        }🪙 · ${days}d`;
+      }
+    }
+    if (undoBtn) {
+      undoBtn.style.display = count > 0 ? 'inline-flex' : 'none';
+    }
+    if (confirmBtn) {
+      confirmBtn.disabled = count === 0;
+      confirmBtn.textContent = count > 0 ? `✓ Build (${count} · ${days}d)` : '✓ Build';
     }
     wallBannerEl.classList.toggle('open', Boolean(uiState.wallBuildMode));
   }
@@ -2441,6 +2584,8 @@ function focusNextIdleRosterType(rowKey) {
   closeMenuDrawer();
   uiState.popRosterOpen = false;
   uiState.wallBuildMode = false;
+  uiState.wallBuilderUnitId = null;
+  uiState.wallBlueprintTiles = [];
   uiState.wallValidTiles = null;
 
   const list = row.idleTargets;
@@ -2944,65 +3089,10 @@ function renderTilePopover(myTurn) {
     }
   }
 
-  // Case A: Empty LoS square eligible for Stone Wall construction
+  // Case A: Empty tile — never open a wall popup (Wall Builder Mode now starts from an idle Villager's Action Card)
   if (!visUnit && !bldg) {
     popoverTabsEl.innerHTML = '';
     popoverTabsEl.classList.remove('has-tabs');
-
-    if (myTurn && !mustSac && canPlaceWallAt(state, 1, x, y)) {
-      const wc = getEffectiveBuildingCost(state, 1, 'wall');
-      const wStats = getEffectiveBuildingStats(state, 1, 'wall');
-      const ok = canAfford(state, 1, wc);
-      const isForest = state.grid[y][x] === 'forest';
-      popoverHeaderEl.innerHTML = `
-        <div class="popover-entity-row">
-          <img class="entity-thumb" src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Stone Wall" />
-          <div>
-            <div class="popover-entity-title">Stone Wall · ${wStats.hp} HP · 🛡️${wStats.armor}</div>
-            <div class="popover-entity-sub">
-              ${isForest ? 'Clears Forest into Plains · Blocks movement' : 'Instant barrier in Line of Sight'}
-            </div>
-          </div>
-        </div>
-      `;
-      popoverScrollBodyEl.innerHTML = `
-        <div class="action-list">
-          <button id="quickWallBtn" type="button" class="action-item-btn" ${!ok ? 'disabled' : ''}>
-            <span class="action-item-left">
-              <img src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Stone Wall" />
-              <span>
-                <strong style="display:block;font-size:0.8rem;">Build Stone Wall</strong>
-                <span style="font-size:0.7rem;color:var(--text-muted);">Instant · No Villager required</span>
-              </span>
-            </span>
-            <span class="cost-tag ${state.players[1].costDiscountActive ? 'discounted' : ''}">${wc.wood}🪵 ${wc.coin}🪙</span>
-          </button>
-          <button id="enterWallPaintBtn" type="button" class="btn btn-slate" style="width:100%;">
-            🧱 Wall Builder Mode
-          </button>
-        </div>
-      `;
-      document.getElementById('quickWallBtn')?.addEventListener('click', () => {
-        const res = placeWall(state, 1, x, y);
-        if (res.ok) {
-          vfx.spawnBurst(x, y, 'dust');
-          addLog(
-            res.clearedForest
-              ? `Cleared Forest to Plains & built Stone Wall at [${x}, ${y}].`
-              : `Built Stone Wall at [${x}, ${y}].`
-          );
-          selectTile(x, y, { activateEntity: false, openPopover: true });
-        }
-      });
-      document.getElementById('enterWallPaintBtn')?.addEventListener('click', () => {
-        uiState.popoverOpen = false;
-        uiState.wallBuildMode = true;
-        uiState.wallValidTiles = computeAllValidWallTiles();
-        refreshHud();
-      });
-      return;
-    }
-
     uiState.popoverOpen = false;
     tilePopoverEl.classList.remove('open');
     return;
@@ -3253,6 +3343,28 @@ function renderTilePopover(myTurn) {
             })
             .join('')
         );
+      }
+
+      // DEC-040: Civilian-anchored Wall Builder Mode (contiguous walls adjacent to Villager, 3 tiles/day)
+      if (visUnit.type === 'villager' && !visUnit.acted && !visUnit.buildingTargetId) {
+        const wallInfo = canVillagerStartWallBuilder(state, visUnit.id);
+        const discount = state.players[1].costDiscountActive || hasTech(state, 1, 'eco_5');
+        const wallSub = !wallInfo.hasAdjacentSlot
+          ? 'No open adjacent square'
+          : wallInfo.maxAffordable < 1
+          ? 'Insufficient Wood or Coin'
+          : `Contiguous adjacent wall · 3 tiles/day (up to ${wallInfo.maxAffordable})`;
+        actionBlocks.push(`
+          <button id="enterVillagerWallBtn" type="button" class="action-item-btn" ${!wallInfo.ok ? 'disabled' : ''}>
+            <span class="action-item-left">
+              <img src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Wall Builder Mode" />
+              <span>
+                <strong style="display:block;font-size:0.8rem;">🧱 Wall Builder Mode</strong>
+                <span style="font-size:0.7rem;color:var(--text-muted);">${wallSub}</span>
+              </span>
+            </span>
+            <span class="cost-tag ${discount ? 'discounted' : ''}">${wallInfo.unitCost.wood}🪵 ${wallInfo.unitCost.coin}🪙 /tile</span>
+          </button>`);
       }
 
       // Wagon passenger unload options
@@ -3690,6 +3802,11 @@ function renderTilePopover(myTurn) {
     });
   });
 
+  document.getElementById('enterVillagerWallBtn')?.addEventListener('click', () => {
+    if (!visUnit) return;
+    enterVillagerWallBuilderMode(visUnit.id);
+  });
+
   popoverScrollBodyEl.querySelectorAll('[data-unload]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (!visUnit) return;
@@ -4121,7 +4238,7 @@ function showTurnStartPopups(team) {
     } else if (ev.type === 'academy_complete' && team === 1) {
       vfx.spawnBurst(ev.x, ev.y, 'sparks');
       vfx.addFloatingText(ev.x, Math.max(0, ev.y - 0.3), '🏛️ +1 📜 Scroll!', '#fcd34d', 1.2);
-      addLog(`🏛️ Grand Academy completed! +1 Scroll awarded (next Scroll in ${ev.nextInDays || 5}d).`);
+      addLog(`🏛️ Grand Academy completed! +1 Scroll awarded (next Scroll in ${ev.nextInDays || 3}d).`);
     } else if (ev.type === 'scroll_awarded' && team === 1) {
       vfx.spawnBurst(ev.x, ev.y, 'sparks');
       vfx.addFloatingText(ev.x, Math.max(0, ev.y - 0.25), '+1 📜 Scroll!', '#fcd34d', 1.15);
@@ -4166,6 +4283,8 @@ function focusNextUnitByCategory(category) {
 
   closeMenuDrawer();
   uiState.wallBuildMode = false;
+  uiState.wallBuilderUnitId = null;
+  uiState.wallBlueprintTiles = [];
   uiState.wallValidTiles = null;
 
   let pickIdx = 0;
@@ -4348,6 +4467,8 @@ function loadFromSlot(slotNum) {
 
   state = hydrated;
   uiState.wallBuildMode = false;
+  uiState.wallBuilderUnitId = null;
+  uiState.wallBlueprintTiles = [];
   uiState.wallValidTiles = null;
   clearSelectionModes();
   closeMenuDrawer();
@@ -4491,6 +4612,8 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
 
   closeMenuDrawer();
   uiState.wallBuildMode = false;
+  uiState.wallBuilderUnitId = null;
+  uiState.wallBlueprintTiles = [];
   uiState.wallValidTiles = null;
   commitMovedUnitsToWait();
   clearSelectionModes();
@@ -5136,7 +5259,12 @@ function renderAcademyModal() {
     } else if (acSt.underConstruction) {
       scrollsEl.textContent = '1 Scroll upon completion next turn';
     } else if (acSt.standing) {
-      const pace = acSt.nextCadenceDays === 10 ? '10d late pace' : '5d pace';
+      const pace =
+        acSt.nextCadenceDays <= 3
+          ? '3d early pace'
+          : acSt.nextCadenceDays <= 5
+          ? '5d mid pace'
+          : '10d late pace';
       scrollsEl.textContent = `${acSt.scrolls} Scroll${acSt.scrolls === 1 ? '' : 's'} · Next in ${acSt.daysUntilScroll}d (${pace})`;
     } else {
       scrollsEl.textContent = 'Build Grand Academy to earn Scrolls';

@@ -21,12 +21,14 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   COMBAT_MATCHUPS,
+  WALL_TILES_PER_DAY,
   RESEARCH_SCROLL_CONFIG,
+  getNextScrollCadenceDays,
   RESEARCH_TREE,
   RESEARCH_BRANCH_NODES,
   getTerrainVariantIndex
-} from './constants.js?v=20261229b';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261229b';
+} from './constants.js?v=20261229c';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261229c';
 
 export function createInitialTileCharges(grid) {
   return grid.map(row =>
@@ -577,10 +579,7 @@ export function getGrandAcademyStatus(state, team) {
   const building = state?.buildings?.find(b => b.team === team && b.type === 'grand_academy') || null;
   const standing = Boolean(building && !building.underConstruction && !r.academyDestroyed);
   const underConstruction = Boolean(building && building.underConstruction);
-  const nextCadenceDays =
-    r.scrollsEarned >= RESEARCH_SCROLL_CONFIG.fastScrollLimit
-      ? RESEARCH_SCROLL_CONFIG.lateCadenceDays
-      : RESEARCH_SCROLL_CONFIG.fastCadenceDays;
+  const nextCadenceDays = getNextScrollCadenceDays(r.scrollsEarned);
 
   return {
     building,
@@ -2961,6 +2960,269 @@ export function startVillagerRepair(state, villagerId) {
   };
 }
 
+const MOBILE_WILDLIFE_TERRAINS = new Set([
+  'food_deer',
+  'food_bunnies',
+  'food_deer_baby',
+  'food_bunnies_baby'
+]);
+
+/**
+ * When a Wall is built over a terrain feature (DEC-040):
+ * - Mobile wildlife (Deer / Bunnies, adult or baby) attempts to flee to an open touching Plains tile
+ *   (checking 4 orthogonal neighbors first, then 4 diagonals, skipping any reserved blueprint tiles),
+ *   preserving remaining harvest charges / baby timers. If completely boxed in, the wildlife is eliminated.
+ * - Stationary nature (Forest / Orchard, adult or baby) is cleared cleanly to Plains.
+ */
+export function clearOrDisplaceTerrainForWall(state, x, y, reservedKeys = null) {
+  const prevTerrain = state.grid[y][x];
+  const tDef = TERRAIN_TYPES[prevTerrain];
+  const clearedForest = prevTerrain === 'forest';
+  const clearedBaby = Boolean(tDef?.isBaby);
+  const isWildlife = MOBILE_WILDLIFE_TERRAINS.has(prevTerrain);
+  const isNature = Boolean(tDef?.natureCategory);
+
+  if (!isNature) {
+    return { prevTerrain, clearedForest: false, clearedBaby: false, displaced: null, eliminatedWildlife: false };
+  }
+
+  let displaced = null;
+  let eliminatedWildlife = false;
+
+  if (isWildlife) {
+    const prevCharges = state.tileCharges?.[y]?.[x] || 0;
+    const prevBabyTurns = state.babyTurns?.[y]?.[x] || 0;
+    const prevVariant = state.tileVariants?.[y]?.[x] || 0;
+    const dirs = [
+      [0, -1], [1, 0], [0, 1], [-1, 0],
+      [-1, -1], [1, -1], [1, 1], [-1, 1]
+    ];
+    for (const [dx, dy] of dirs) {
+      const nx = x + dx;
+      const ny = y + dy;
+      if (nx < 0 || nx >= state.size || ny < 0 || ny >= state.size) continue;
+      if (reservedKeys && reservedKeys.has(`${nx},${ny}`)) continue;
+      if (state.grid[ny][nx] !== 'prairie') continue;
+      if (getBuildingAt(state, nx, ny) || getUnitAt(state, nx, ny)) continue;
+
+      state.grid[ny][nx] = prevTerrain;
+      if (state.tileCharges?.[ny]) state.tileCharges[ny][nx] = prevCharges;
+      if (state.babyTurns?.[ny]) state.babyTurns[ny][nx] = prevBabyTurns;
+      if (state.tileVariants?.[ny]) state.tileVariants[ny][nx] = prevVariant;
+      displaced = { terrain: prevTerrain, fromX: x, fromY: y, toX: nx, toY: ny };
+      break;
+    }
+    if (!displaced) {
+      eliminatedWildlife = true;
+    }
+  }
+
+  state.grid[y][x] = 'prairie';
+  if (state.tileCharges?.[y]) state.tileCharges[y][x] = 0;
+  if (state.babyTurns?.[y]) state.babyTurns[y][x] = 0;
+  assignPrairieVariantAt(state, x, y);
+
+  return {
+    prevTerrain,
+    clearedForest,
+    clearedBaby,
+    clearedNature: true,
+    displaced,
+    eliminatedWildlife
+  };
+}
+
+export function getWallBlueprintBuildDays(tileCount) {
+  const n = Math.max(0, Number(tileCount) || 0);
+  if (n === 0) return 0;
+  return Math.max(1, Math.ceil(n / WALL_TILES_PER_DAY));
+}
+
+export function isValidWallBlueprintTile(state, team, x, y) {
+  if (!state || isMandatorySacrificeActive(state, team)) return false;
+  if (x < 0 || x >= state.size || y < 0 || y >= state.size) return false;
+  if (getBuildingAt(state, x, y) || getUnitAt(state, x, y)) return false;
+
+  const { visibleTiles } = computeVisibility(state, team);
+  if (!visibleTiles.has(`${x},${y}`)) return false;
+
+  const terrain = state.grid[y][x];
+  const tDef = TERRAIN_TYPES[terrain];
+  // Walls cannot be built over Water, any Mountain (Gold Ore or Rocky), or Town Sites
+  if (!tDef || terrain === 'water' || tDef.isMountain || terrain === 'town_site') return false;
+  return true;
+}
+
+/**
+ * Checks whether all blueprint tiles form a contiguous orthogonal graph anchored adjacent to the Villager's tile
+ * (without including the Villager's own square). Supports lines, corners, T/U shapes, and boxing the Villager in.
+ */
+export function isWallBlueprintConnectedToVillager(villager, tiles) {
+  if (!villager || !Array.isArray(tiles) || tiles.length === 0) return false;
+  const tileSet = new Set();
+  for (const t of tiles) {
+    if (!t || (t.x === villager.x && t.y === villager.y)) return false;
+    const key = `${t.x},${t.y}`;
+    if (tileSet.has(key)) return false;
+    tileSet.add(key);
+  }
+
+  const visited = new Set();
+  const queue = [[villager.x, villager.y]];
+  while (queue.length > 0) {
+    const [cx, cy] = queue.shift();
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const key = `${cx + dx},${cy + dy}`;
+      if (tileSet.has(key) && !visited.has(key)) {
+        visited.add(key);
+        queue.push([cx + dx, cy + dy]);
+      }
+    }
+  }
+  return visited.size === tileSet.size;
+}
+
+export function getValidNextWallBlueprintTiles(state, villagerId, currentTiles = []) {
+  const valid = new Set();
+  const v = getUnitById(state, villagerId);
+  if (!v || v.type !== 'villager' || v.acted || v.buildingTargetId || v.team !== state.activeTeam) {
+    return valid;
+  }
+  if (isMandatorySacrificeActive(state, v.team)) return valid;
+
+  const unitCost = getEffectiveBuildingCost(state, v.team, 'wall');
+  const nextCount = currentTiles.length + 1;
+  const nextTotalCost = {
+    wood: (unitCost.wood || 0) * nextCount,
+    coin: (unitCost.coin || 0) * nextCount
+  };
+  if (!canAfford(state, v.team, nextTotalCost)) return valid;
+
+  const existingSet = new Set(currentTiles.map(t => `${t.x},${t.y}`));
+  const anchors = [{ x: v.x, y: v.y }, ...currentTiles];
+  for (const a of anchors) {
+    for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+      const nx = a.x + dx;
+      const ny = a.y + dy;
+      const key = `${nx},${ny}`;
+      if (existingSet.has(key) || (nx === v.x && ny === v.y)) continue;
+      if (isValidWallBlueprintTile(state, v.team, nx, ny)) {
+        valid.add(key);
+      }
+    }
+  }
+  return valid;
+}
+
+export function canVillagerStartWallBuilder(state, villagerId) {
+  const v = getUnitById(state, villagerId);
+  if (!v || v.type !== 'villager' || v.acted || v.buildingTargetId || v.team !== state.activeTeam) {
+    return { ok: false, unitCost: { wood: 1, coin: 2 }, maxAffordable: 0, hasAdjacentSlot: false };
+  }
+  if (isMandatorySacrificeActive(state, v.team)) {
+    return { ok: false, unitCost: { wood: 1, coin: 2 }, maxAffordable: 0, hasAdjacentSlot: false };
+  }
+  const unitCost = getEffectiveBuildingCost(state, v.team, 'wall');
+  const res = state.players[v.team].resources;
+  const maxByWood = unitCost.wood > 0 ? Math.floor(res.wood / unitCost.wood) : 99;
+  const maxByCoin = unitCost.coin > 0 ? Math.floor(res.coin / unitCost.coin) : 99;
+  const maxAffordable = Math.max(0, Math.min(maxByWood, maxByCoin));
+  let hasAdjacentSlot = false;
+  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    if (isValidWallBlueprintTile(state, v.team, v.x + dx, v.y + dy)) {
+      hasAdjacentSlot = true;
+      break;
+    }
+  }
+  return {
+    ok: maxAffordable >= 1 && hasAdjacentSlot,
+    unitCost,
+    maxAffordable,
+    hasAdjacentSlot
+  };
+}
+
+export function startVillagerWallBlueprint(state, villagerId, tiles) {
+  const v = getUnitById(state, villagerId);
+  if (!v || v.type !== 'villager' || v.acted || v.buildingTargetId || v.team !== state.activeTeam) {
+    return { ok: false, reason: 'Villager cannot start building walls right now.' };
+  }
+  if (isMandatorySacrificeActive(state, v.team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+  if (!Array.isArray(tiles) || tiles.length === 0) {
+    return { ok: false, reason: 'Select at least 1 wall tile adjacent to the Villager.' };
+  }
+  if (!isWallBlueprintConnectedToVillager(v, tiles)) {
+    return { ok: false, reason: 'Wall blueprint must form a contiguous line touching the Villager.' };
+  }
+  for (const t of tiles) {
+    if (!isValidWallBlueprintTile(state, v.team, t.x, t.y)) {
+      return { ok: false, reason: 'One or more wall tiles cannot be built on.' };
+    }
+  }
+
+  const unitCost = getEffectiveBuildingCost(state, v.team, 'wall');
+  const totalCost = {
+    wood: (unitCost.wood || 0) * tiles.length,
+    coin: (unitCost.coin || 0) * tiles.length
+  };
+  if (!canAfford(state, v.team, totalCost)) {
+    return { ok: false, reason: 'Insufficient Wood or Coin for this wall blueprint.' };
+  }
+
+  spendResources(state, v.team, totalCost);
+
+  const reservedKeys = new Set(tiles.map(t => `${t.x},${t.y}`));
+  const buildDays = getWallBlueprintBuildDays(tiles.length);
+  const wallMaxHp = getEffectiveBuildingStats(state, v.team, 'wall')?.hp || BUILDING_TYPES.wall.hp;
+  const created = [];
+  const displacedWildlife = [];
+  let eliminatedWildlifeCount = 0;
+  let clearedNatureCount = 0;
+
+  for (const t of tiles) {
+    const clearRes = clearOrDisplaceTerrainForWall(state, t.x, t.y, reservedKeys);
+    if (clearRes.displaced) displacedWildlife.push(clearRes.displaced);
+    if (clearRes.eliminatedWildlife) eliminatedWildlifeCount++;
+    if (clearRes.clearedNature) clearedNatureCount++;
+
+    const wall = {
+      id: state.nextId++,
+      x: t.x,
+      y: t.y,
+      team: v.team,
+      faction: v.faction,
+      type: 'wall',
+      hp: Math.min(10, wallMaxHp),
+      maxHp: wallMaxHp,
+      acted: true,
+      underConstruction: true,
+      turnsLeft: buildDays,
+      builderId: v.id,
+      shapeIndex: 0
+    };
+    state.buildings.push(wall);
+    created.push(wall);
+  }
+
+  v.harvesting = false;
+  v.moved = true;
+  v.acted = true;
+  v.buildingTargetId = created[0].id;
+  recordTimelineSnapshot(state);
+
+  return {
+    ok: true,
+    buildings: created,
+    totalCost,
+    buildDays,
+    displacedWildlife,
+    eliminatedWildlifeCount,
+    clearedNatureCount
+  };
+}
+
 export function canPlaceWallAt(state, team, x, y) {
   if (isMandatorySacrificeActive(state, team)) return false;
   if (x < 0 || x >= state.size || y < 0 || y >= state.size) return false;
@@ -2976,7 +3238,7 @@ export function canPlaceWallAt(state, team, x, y) {
   // Walls can be built directly on Prairie (Plains), Forest, or growing Baby tiles anywhere in Line of Sight
   if (terrain === 'prairie' || terrain === 'forest' || tDef.isBaby) return true;
 
-  // Remaining terrain (Food/Orchard): allowed when orthogonally adjacent to an existing Wall or Gate
+  // Remaining terrain (Food/Orchard/Deer/Bunnies): allowed when orthogonally adjacent to an existing Wall or Gate
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
     const nb = getBuildingAt(state, x + dx, y + dy);
     if (nb && (nb.type === 'wall' || nb.type === 'gate')) return true;
@@ -2999,16 +3261,8 @@ export function placeWall(state, team, x, y) {
 
   spendResources(state, team, cost);
 
-  // Building a Wall over a Forest or Baby tile permanently clears it into Prairie (Plains)
-  const prevTerrain = state.grid[y][x];
-  const clearedForest = prevTerrain === 'forest';
-  const clearedBaby = Boolean(TERRAIN_TYPES[prevTerrain]?.isBaby);
-  if (clearedForest || clearedBaby) {
-    state.grid[y][x] = 'prairie';
-    if (state.tileCharges?.[y]) state.tileCharges[y][x] = 0;
-    if (state.babyTurns?.[y]) state.babyTurns[y][x] = 0;
-    assignPrairieVariantAt(state, x, y);
-  }
+  // Building a Wall over wildlife flees/eliminates it; Forest/Orchards/Babies clear cleanly to Prairie
+  const clearRes = clearOrDisplaceTerrainForWall(state, x, y);
 
   const wallMaxHp = getEffectiveBuildingStats(state, team, 'wall')?.hp || BUILDING_TYPES.wall.hp;
   const wall = {
@@ -3031,7 +3285,15 @@ export function placeWall(state, team, x, y) {
     state.stats[team].buildingsBuilt += 1;
   }
   recordTimelineSnapshot(state);
-  return { ok: true, building: wall, cost, clearedForest, clearedBaby };
+  return {
+    ok: true,
+    building: wall,
+    cost,
+    clearedForest: clearRes.clearedForest,
+    clearedBaby: clearRes.clearedBaby,
+    displaced: clearRes.displaced,
+    eliminatedWildlife: clearRes.eliminatedWildlife
+  };
 }
 
 export function flipWallOrientation(state, team, x, y) {
@@ -3064,8 +3326,8 @@ export function getWallConnectionMask(state, x, y, team) {
  */
 export function getGateConversionInfo(state, x, y, team) {
   const b = getBuildingAt(state, x, y);
-  if (!b || b.type !== 'wall' || b.team !== team) {
-    return { canConvert: false, reason: 'No owned Stone Wall here.' };
+  if (!b || b.type !== 'wall' || b.team !== team || b.underConstruction) {
+    return { canConvert: false, reason: 'No completed owned Stone Wall here.' };
   }
 
   const connMask = getWallConnectionMask(state, x, y, team);
@@ -3173,6 +3435,17 @@ export function demolishBuilding(state, team, x, y) {
   }
 
   state.buildings = state.buildings.filter(item => item.id !== b.id);
+
+  // If this was an under-construction site linked to a Villager, free the Villager's lock if no other linked sites remain
+  if (b.underConstruction && b.builderId) {
+    const stillBuilding = state.buildings.find(
+      item => item.team === team && item.underConstruction && item.builderId === b.builderId
+    );
+    const builder = getUnitById(state, b.builderId);
+    if (builder) {
+      builder.buildingTargetId = stillBuilding ? stillBuilding.id : null;
+    }
+  }
 
   // If self-demolishing a House or Town pushes active player over cap, begin their 1-turn grace period
   const pop = getPopulationStatus(state, team);
@@ -4099,10 +4372,7 @@ export function endTurn(state) {
       if (nextRes.daysUntilScroll <= 0) {
         nextRes.scrolls += 1;
         nextRes.scrollsEarned += 1;
-        nextRes.daysUntilScroll =
-          nextRes.scrollsEarned >= RESEARCH_SCROLL_CONFIG.fastScrollLimit
-            ? RESEARCH_SCROLL_CONFIG.lateCadenceDays
-            : RESEARCH_SCROLL_CONFIG.fastCadenceDays;
+        nextRes.daysUntilScroll = getNextScrollCadenceDays(nextRes.scrollsEarned);
         state.turnEvents.push({
           type: 'scroll_awarded',
           team: nextTeam,
@@ -4116,12 +4386,14 @@ export function endTurn(state) {
     }
   }
 
-  // 3. Complete 1-turn Under-Construction & 1-turn Under-Repair buildings & free Villager (DEC-005)
+  // 3. Complete Under-Construction & Under-Repair buildings & free Villager (DEC-005, DEC-040)
   for (const b of state.buildings) {
     if (b.team === nextTeam && b.underConstruction) {
       b.turnsLeft -= 1;
       if (b.turnsLeft <= 0) {
         b.underConstruction = false;
+        b.turnsLeft = 0;
+        b.builderId = null;
         const bStats = getEffectiveBuildingStats(state, nextTeam, b.type);
         const fullHp = bStats ? bStats.hp : BUILDING_TYPES[b.type].hp;
         b.hp = fullHp;
@@ -4134,7 +4406,7 @@ export function endTurn(state) {
           nextRes.academyBuilt = true;
           nextRes.scrolls += RESEARCH_SCROLL_CONFIG.initialScrollsOnBuild;
           nextRes.scrollsEarned = Math.max(1, nextRes.scrollsEarned + RESEARCH_SCROLL_CONFIG.initialScrollsOnBuild);
-          nextRes.daysUntilScroll = RESEARCH_SCROLL_CONFIG.fastCadenceDays;
+          nextRes.daysUntilScroll = getNextScrollCadenceDays(nextRes.scrollsEarned);
           state.turnEvents.push({
             type: 'academy_complete',
             team: nextTeam,
@@ -4188,8 +4460,21 @@ export function endTurn(state) {
   for (const u of state.units) {
     if (u.team !== nextTeam) continue;
     const isAutomated = Boolean(UNIT_TYPES[u.type]?.automated);
-    u.moved = isAutomated;
-    u.acted = isAutomated;
+    const activeBuildSite =
+      u.type === 'villager'
+        ? state.buildings.find(b => b.team === nextTeam && b.underConstruction && b.builderId === u.id)
+        : null;
+    if (activeBuildSite) {
+      // Multi-day construction (e.g. 4-6+ tile Wall Blueprint): keep Villager busy until construction finishes
+      u.buildingTargetId = activeBuildSite.id;
+      u.moved = true;
+      u.acted = true;
+      u.harvesting = false;
+    } else {
+      if (u.buildingTargetId) u.buildingTargetId = null;
+      u.moved = isAutomated;
+      u.acted = isAutomated;
+    }
     u.facing = u.team === 1 ? 1 : -1;
 
     const bUnder = getBuildingAt(state, u.x, u.y);
@@ -4499,12 +4784,26 @@ export function describeUnitActivity(state, unit) {
   }
 
   if (unit.type === 'villager') {
+    const linkedWallSites = state.buildings.filter(
+      b => b.team === unit.team && b.type === 'wall' && b.underConstruction && b.builderId === unit.id
+    );
+    if (linkedWallSites.length > 0) {
+      const maxTurns = Math.max(...linkedWallSites.map(b => b.turnsLeft || 1));
+      return {
+        icon: '🔨',
+        title: `Building ${linkedWallSites.length} Wall${linkedWallSites.length > 1 ? 's' : ''}`,
+        detail: `Completes in ${maxTurns} day${maxTurns > 1 ? 's' : ''}`,
+        tone: 'sky',
+        mapBadge: '🔨'
+      };
+    }
     if (bHere && bHere.underConstruction) {
       const bName = BUILDING_TYPES[bHere.type].name;
+      const tLeft = bHere.turnsLeft || 1;
       return {
         icon: '🔨',
         title: `Constructing ${bName}`,
-        detail: 'Completes at the start of your next turn',
+        detail: tLeft > 1 ? `Completes in ${tLeft} days` : 'Completes at the start of your next turn',
         tone: 'sky',
         mapBadge: '🔨'
       };

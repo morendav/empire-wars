@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261229b" />
+  <link rel="stylesheet" href="./styles.css?v=20261229c" />
 </head>
 <body>
   <div class="app-shell">
@@ -40,10 +40,14 @@
     <main id="canvasStage" class="playable-map-stage" aria-label="Tactical Battlefield">
       <canvas id="battleCanvas" width="1280" height="720"></canvas>
 
-      <!-- Active Continuous Wall Builder Mode Strip -->
+      <!-- Active Villager Wall Blueprint Builder Strip (DEC-040) -->
       <div id="wallPaintBanner" class="wall-paint-banner" role="status">
-        <span id="wallPaintText">🧱 Wall Builder Mode — Tap green squares to build</span>
-        <button id="exitWallPaintBtn" type="button" class="btn btn-gold" style="padding:3px 10px;font-size:0.74rem;">Done</button>
+        <span id="wallPaintText">🧱 Wall Blueprint — Tap green adjacent squares</span>
+        <div style="display:flex;align-items:center;gap:5px;flex-shrink:0;">
+          <button id="undoWallBlueprintBtn" type="button" class="btn btn-slate" style="padding:3px 8px;font-size:0.74rem;display:none;" title="Remove last wall tile">↩️</button>
+          <button id="confirmWallBlueprintBtn" type="button" class="btn btn-emerald" style="padding:3px 10px;font-size:0.74rem;" disabled>✓ Build</button>
+          <button id="exitWallPaintBtn" type="button" class="btn btn-danger" style="padding:3px 9px;font-size:0.74rem;">✕ Cancel</button>
+        </div>
       </div>
 
       <!-- Draggable Minimap / Radar Overview (Drag header to move anywhere; untoggle to hide completely) -->
@@ -301,9 +305,9 @@
             <h3>IV. Base Building, Repairs, Stone Walls &amp; Gates</h3>
             <ul>
               <li><strong>Villager Structures &amp; Healing:</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, <strong>Guard Towers</strong>, and one <strong>Grand Academy</strong> on open Plains (all take 1 turn). Friendly units recover <code>+2 HP/day</code> directly on an owned <strong>HQ</strong> or <strong>Town</strong>, or <code>+1 HP/day</code> when standing orthogonally adjacent.</li>
-              <li><strong>Grand Academy &amp; Scrolls:</strong> Each empire may construct the <strong>Grand Academy</strong> (<code>5 Wood, 4 Coin</code>) <strong>only once per match</strong>. Upon completion it awards <code>1 Scroll</code>, then generates <code>+1 Scroll</code> every <code>5</code> days (for the first <code>6</code> Scrolls earned) and every <code>10</code> days thereafter. Spend Scrolls + resources in the <strong>Economy</strong>, <strong>Military</strong>, and <strong>Science</strong> branches to unlock advanced units (<strong>Archers</strong>, <strong>Knights</strong>, <strong>Cavalry Archers</strong>, <strong>Catapults</strong>, <strong>Trebuchets</strong>), <strong>Sheep Pastures</strong>, Bronze/Iron armor tiers, and Citadel defenses. <strong>Guard it carefully:</strong> if destroyed, it can never be rebuilt!</li>
+              <li><strong>Grand Academy &amp; Scrolls:</strong> Each empire may construct the <strong>Grand Academy</strong> (<code>5 Wood, 4 Coin</code>) <strong>only once per match</strong>. Upon completion it awards <code>1 Scroll</code>, then generates <code>+1 Scroll</code> every <code>3</code> days (Scrolls 2–4), every <code>5</code> days (Scrolls 5–7), and every <code>10</code> days thereafter (Scroll 8+). Spend Scrolls + resources in the <strong>Economy</strong>, <strong>Military</strong>, and <strong>Science</strong> branches to unlock advanced units (<strong>Archers</strong>, <strong>Knights</strong>, <strong>Cavalry Archers</strong>, <strong>Catapults</strong>, <strong>Trebuchets</strong>), <strong>Sheep Pastures</strong>, Bronze/Iron armor tiers, and Citadel defenses. <strong>Guard it carefully:</strong> if destroyed, it can never be rebuilt!</li>
               <li><strong>1-Turn Civilian Repairs:</strong> Stand a <strong>Villager</strong> on a damaged owned building (HQ, Town, House, Barracks, Stables, Workshop, Guard Tower, or Grand Academy) to repair it back to full HP in 1 turn for a damage-scaled cost never exceeding rebuild cost. <strong>Stone Walls &amp; Wall Gates cannot be repaired.</strong></li>
-              <li><strong>Instant Stone Walls &amp; Gates:</strong> Tap any empty Plains or Forest square within your Line of Sight to erect an impassable <strong>Stone Wall</strong> (<code>1 Wood, 2 Coin</code>) without a Villager (clearing Forest into Plains), or activate <strong>Wall Builder Mode</strong> to place multiple walls rapidly. Straight horizontal or vertical wall segments can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
+              <li><strong>Villager Wall Builder Mode &amp; Gates:</strong> Select an idle <strong>Villager</strong> and choose <strong>Wall Builder Mode</strong> to paint a contiguous wall blueprint starting adjacent to the Villager (<code>1 Wood, 2 Coin</code> per tile, building at <strong>3 tiles per day</strong> — e.g. <code>5</code> tiles take <code>2</code> days). Wildlife (Deer &amp; Bunnies) flees to an open touching Plains tile if possible; Forests &amp; Orchards clear cleanly to Plains. Straight completed horizontal or vertical walls can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
             </ul>
           </section>
 
@@ -500,7 +504,7 @@
             </div>
             <div id="academyScrollsPill" class="academy-scrolls-pill" aria-live="polite">
               <span class="academy-scroll-icon" aria-hidden="true">📜</span>
-              <span id="academyScrollsSummary">0 Scrolls · Next in 5d</span>
+              <span id="academyScrollsSummary">0 Scrolls · Next in 3d</span>
             </div>
           </div>
         </div>
@@ -557,6 +561,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261229b"></script>
+  <script type="module" src="./src/main.js?v=20261229c"></script>
 </body>
 </html>

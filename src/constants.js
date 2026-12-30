@@ -379,12 +379,29 @@ export function getBuildingSpriteFilename(factionIdOrPrefix, buildingType, varia
   return `building_${prefix}_${buildingType}.png`;
 }
 
+export const WALL_TILES_PER_DAY = 3;
+
 export const RESEARCH_SCROLL_CONFIG = {
   initialScrollsOnBuild: 1,
-  fastCadenceDays: 5,
-  fastScrollLimit: 6,
-  lateCadenceDays: 10
+  tier1CadenceDays: 3,   // Scrolls #2, #3, #4 (3 scrolls every 3 days)
+  tier1ScrollLimit: 4,
+  tier2CadenceDays: 5,   // Scrolls #5, #6, #7 (3 scrolls every 5 days)
+  tier2ScrollLimit: 7,
+  lateCadenceDays: 10,   // Scroll #8+ every 10 days
+  fastCadenceDays: 3,
+  fastScrollLimit: 7
 };
+
+export function getNextScrollCadenceDays(scrollsEarned) {
+  const earned = Math.max(0, Number(scrollsEarned) || 0);
+  if (earned < RESEARCH_SCROLL_CONFIG.tier1ScrollLimit) {
+    return RESEARCH_SCROLL_CONFIG.tier1CadenceDays;
+  }
+  if (earned < RESEARCH_SCROLL_CONFIG.tier2ScrollLimit) {
+    return RESEARCH_SCROLL_CONFIG.tier2CadenceDays;
+  }
+  return RESEARCH_SCROLL_CONFIG.lateCadenceDays;
+}
 
 export const RESEARCH_BRANCH_ORDER = ['economy', 'military', 'science'];
 
@@ -990,7 +1007,7 @@ export const BUILDING_TYPES = {
     spawns: [],
     uniqueOnce: true,
     demolishable: false,
-    desc: 'One-of-a-kind research landmark. Awards 1 Scroll on completion (+1 every 5d, then 10d late) to unlock Economy, Military & Science tech. Cannot be rebuilt if destroyed!'
+    desc: 'One-of-a-kind research landmark. Awards 1 Scroll on completion (+1 every 3d early, 5d mid, then 10d late) to unlock Economy, Military & Science tech. Cannot be rebuilt if destroyed!'
   },
   sheep_pasture: {
     id: 'sheep_pasture',

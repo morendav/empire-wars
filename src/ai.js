@@ -7,7 +7,7 @@ import {
   AI_PLAYSTYLES,
   RESEARCH_TREE,
   RESEARCH_BRANCH_NODES
-} from './constants.js?v=20261229b';
+} from './constants.js?v=20261229c';
 import {
   getUnitAt,
   getBuildingAt,
@@ -60,7 +60,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261229b';
+} from './engine.js?v=20261229c';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'skirmish'] || AI_DIFFICULTIES.skirmish;

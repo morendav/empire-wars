@@ -7,7 +7,7 @@ import {
   WALL_SHAPES,
   getTerrainVariantIndex,
   getUnitSpriteFilename
-} from './constants.js?v=20261229b';
+} from './constants.js?v=20261229c';
 import {
   computeVisibility,
   buildPath,
@@ -17,7 +17,7 @@ import {
   getTeamMilitaryArmorTier,
   getEffectiveBuildingStats,
   getGrandAcademyStatus
-} from './engine.js?v=20261229b';
+} from './engine.js?v=20261229c';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -795,15 +795,61 @@ export class BattlefieldRenderer {
     }
 
     // LAYER 2: Ground Tactical Overlays
-    if (uiState.wallBuildMode && uiState.wallValidTiles) {
-      for (const key of uiState.wallValidTiles) {
-        const [wx, wy] = key.split(',').map(Number);
-        if (wx < minTileX || wx > maxTileX || wy < minTileY || wy > maxTileY) continue;
-        ctx.fillStyle = 'rgba(34, 197, 94, 0.25)';
-        ctx.fillRect(wx * T + 2, wy * T + 2, T - 4, T - 4);
-        ctx.strokeStyle = 'rgba(187, 247, 208, 0.85)';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(wx * T + 3, wy * T + 3, T - 6, T - 6);
+    if (uiState.wallBuildMode) {
+      if (uiState.wallValidTiles) {
+        for (const key of uiState.wallValidTiles) {
+          const [wx, wy] = key.split(',').map(Number);
+          if (wx < minTileX || wx > maxTileX || wy < minTileY || wy > maxTileY) continue;
+          ctx.fillStyle = 'rgba(34, 197, 94, 0.25)';
+          ctx.fillRect(wx * T + 2, wy * T + 2, T - 4, T - 4);
+          ctx.strokeStyle = 'rgba(187, 247, 208, 0.88)';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(wx * T + 3, wy * T + 3, T - 6, T - 6);
+        }
+      }
+      if (Array.isArray(uiState.wallBlueprintTiles) && uiState.wallBlueprintTiles.length > 0) {
+        const wallPreviewImg = this.images.wall_straight;
+        uiState.wallBlueprintTiles.forEach((bp, idx) => {
+          if (bp.x < minTileX || bp.x > maxTileX || bp.y < minTileY || bp.y > maxTileY) return;
+          const bx = bp.x * T;
+          const by = bp.y * T;
+          ctx.save();
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+          ctx.fillRect(bx + 2, by + 2, T - 4, T - 4);
+          if (wallPreviewImg && wallPreviewImg.complete && wallPreviewImg.naturalWidth > 0) {
+            ctx.globalAlpha = 0.58;
+            ctx.drawImage(wallPreviewImg, bx + 4, by + 4, T - 8, T - 8);
+            ctx.globalAlpha = 1;
+          }
+          ctx.setLineDash([5, 3]);
+          ctx.strokeStyle = '#38bdf8';
+          ctx.lineWidth = 2.6;
+          ctx.strokeRect(bx + 3, by + 3, T - 6, T - 6);
+          ctx.setLineDash([]);
+          drawRoundedBox(ctx, bx + T - 19, by + 3, 16, 15, 4);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = '#7dd3fc';
+          ctx.lineWidth = 1.4;
+          ctx.stroke();
+          ctx.fillStyle = '#e0f2fe';
+          ctx.font = '900 9.5px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(String(idx + 1), bx + T - 11, by + 11);
+          ctx.restore();
+        });
+      }
+      if (uiState.wallBuilderUnitId) {
+        const bUnit = state.units.find(u => u.id === uiState.wallBuilderUnitId);
+        if (bUnit) {
+          ctx.save();
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 3;
+          drawRoundedBox(ctx, bUnit.x * T + 2.5, bUnit.y * T + 2.5, T - 5, T - 5, 7);
+          ctx.stroke();
+          ctx.restore();
+        }
       }
     } else if (uiState.wagonDropTiles && uiState.wagonDropTiles.length > 0) {
       for (const t of uiState.wagonDropTiles) {
@@ -919,18 +965,50 @@ export class BattlefieldRenderer {
       if (tf) ctx.globalAlpha = tf.alpha;
 
       if (b.type === 'wall') {
-        const { key: wKey, flipX } = this.getWallSpriteTransform(state, b);
-        const wImg = this.images[wKey];
-        if (wImg && wImg.complete && wImg.naturalWidth > 0) {
+        if (b.underConstruction) {
+          const scaffImg = this.images.under_construction;
           ctx.save();
-          ctx.translate(bx + T / 2, by + T / 2);
-          if (flipX) ctx.scale(-1, 1);
-          if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
-          ctx.drawImage(wImg, -T / 2, -T / 2, T, T);
+          ctx.fillStyle = 'rgba(245, 158, 11, 0.20)';
+          ctx.fillRect(bx + 3, by + 3, T - 6, T - 6);
+          ctx.setLineDash([4, 3]);
+          ctx.strokeStyle = '#f59e0b';
+          ctx.lineWidth = 2;
+          ctx.strokeRect(bx + 3.5, by + 3.5, T - 7, T - 7);
+          ctx.setLineDash([]);
+          if (scaffImg && scaffImg.complete && scaffImg.naturalWidth > 0) {
+            ctx.translate(bx + T / 2, by + T / 2 - 2);
+            if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
+            ctx.drawImage(scaffImg, -T * 0.46, -T * 0.46, T * 0.92, T * 0.92);
+          }
           ctx.restore();
+
+          // Days remaining badge for multi-day wall blueprints
+          const tLeft = Math.max(1, b.turnsLeft || 1);
+          drawRoundedBox(ctx, bx + T - 22, by + 3, 19, 14, 3);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+          ctx.fill();
+          ctx.strokeStyle = '#fbbf24';
+          ctx.lineWidth = 1.2;
+          ctx.stroke();
+          ctx.fillStyle = '#fef08a';
+          ctx.font = '800 9px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`${tLeft}d`, bx + T - 12.5, by + 10.5);
         } else {
-          ctx.fillStyle = '#94a3b8';
-          ctx.fillRect(bx + 8, by + 8, T - 16, T - 16);
+          const { key: wKey, flipX } = this.getWallSpriteTransform(state, b);
+          const wImg = this.images[wKey];
+          if (wImg && wImg.complete && wImg.naturalWidth > 0) {
+            ctx.save();
+            ctx.translate(bx + T / 2, by + T / 2);
+            if (flipX) ctx.scale(-1, 1);
+            if (tf && tf.scale !== 1) ctx.scale(tf.scale, tf.scale);
+            ctx.drawImage(wImg, -T / 2, -T / 2, T, T);
+            ctx.restore();
+          } else {
+            ctx.fillStyle = '#94a3b8';
+            ctx.fillRect(bx + 8, by + 8, T - 16, T - 16);
+          }
         }
 
         ctx.fillStyle = b.team === 1 ? fac.color : '#ef4444';
