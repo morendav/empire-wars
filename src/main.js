@@ -3357,9 +3357,9 @@ function renderTilePopover(myTurn) {
         actionBlocks.push(`
           <button id="enterVillagerWallBtn" type="button" class="action-item-btn" ${!wallInfo.ok ? 'disabled' : ''}>
             <span class="action-item-left">
-              <img src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Wall Builder Mode" />
+              <img src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Build Wall" />
               <span>
-                <strong style="display:block;font-size:0.8rem;">🧱 Wall Builder Mode</strong>
+                <strong style="display:block;font-size:0.8rem;">Build Wall</strong>
                 <span style="font-size:0.7rem;color:var(--text-muted);">${wallSub}</span>
               </span>
             </span>
