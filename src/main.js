@@ -111,9 +111,9 @@ import {
 import { runAiTurn } from './ai.js?v=20261230c';
 import { VfxManager } from './vfx.js?v=20261229e';
 import { BattlefieldRenderer } from './renderer.js?v=20261230c';
-import { unitAudio } from './audio.js?v=20261229e';
+import { unitAudio } from './audio.js?v=20261230e';
 
-const BUILD_ASSET_VERSION = '20261230d';
+const BUILD_ASSET_VERSION = '20261230e';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)

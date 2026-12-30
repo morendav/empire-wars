@@ -1,9 +1,10 @@
 // Unit Vocal Bark Audio Manager for Empire Wars
-// Uses Web Audio API (with HTML5 Audio fallback) for zero-latency, mobile-safe playback.
+// Uses Web Audio API (with HTML5 Audio fallback), shuffle-bag variety,
+// subtle pitch jitter, and rapid-click cooldown for natural, non-repetitive playback.
 import { FACTIONS, UNIT_TYPES } from './constants.js?v=20261229b';
 
 const STORAGE_KEY = 'empire_wars_sfx_enabled';
-const VARIANTS = [1, 2, 3];
+export const VOCAL_VARIANTS = [1, 2, 3, 4, 5, 6];
 const ARCHETYPES = ['civilian', 'infantry', 'cavalry', 'siege'];
 const TRIGGERS = ['select', 'move'];
 
@@ -27,29 +28,65 @@ export function getUnitVocalFilename(factionId, unitType, trigger, variant = 1) 
   const archetype = getUnitVocalArchetype(unitType);
   if (!faction || !archetype) return null;
   if (trigger !== 'select' && trigger !== 'move') return null;
-  const v = VARIANTS.includes(variant) ? variant : 1;
+  const v = VOCAL_VARIANTS.includes(variant) ? variant : 1;
   return `sfx_${faction.spritePrefix}_${archetype}_${trigger}_${v}.mp3`;
 }
 
-export function pickNextVocalVariant(key, lastPlayedMap, rng = Math.random) {
-  const prev = lastPlayedMap.get(key);
-  const candidates = prev ? VARIANTS.filter(v => v !== prev) : VARIANTS;
-  const chosen = candidates[Math.floor(rng() * candidates.length)] || VARIANTS[0];
+/**
+ * Draws the next clip variant from a Fisher-Yates shuffle bag for `key`.
+ * Plays every variant once before reshuffling, and guarantees the first clip
+ * of a freshly shuffled bag never matches the last clip of the previous bag.
+ */
+export function drawFromShuffleBag(key, bagMap, lastPlayedMap, rng = Math.random) {
+  let bag = bagMap.get(key);
+  if (!bag || bag.length === 0) {
+    bag = [...VOCAL_VARIANTS];
+    for (let i = bag.length - 1; i > 0; i--) {
+      const j = Math.floor(rng() * (i + 1));
+      [bag[i], bag[j]] = [bag[j], bag[i]];
+    }
+    const prev = lastPlayedMap.get(key);
+    // Avoid back-to-back repeat across bag boundary (next drawn item is bag[bag.length - 1])
+    if (prev !== undefined && bag.length > 1 && bag[bag.length - 1] === prev) {
+      const swapIdx = Math.floor(rng() * (bag.length - 1));
+      [bag[bag.length - 1], bag[swapIdx]] = [bag[swapIdx], bag[bag.length - 1]];
+    }
+    bagMap.set(key, bag);
+  }
+  const chosen = bag.pop();
   lastPlayedMap.set(key, chosen);
   return chosen;
 }
 
+/**
+ * Computes a subtle ±4% playback rate jitter (0.96–1.04) so repeated clips feel organic.
+ */
+export function computePitchJitter(jitter = 0.04, rng = Math.random) {
+  return 1 + (rng() * 2 - 1) * jitter;
+}
+
 export class UnitAudioManager {
-  constructor({ basePath = './assets/audio/', volume = 0.85 } = {}) {
+  constructor({
+    basePath = './assets/audio/',
+    volume = 0.85,
+    pitchJitter = 0.04,
+    rapidSelectWindowMs = 1100,
+    rapidSelectPlayChance = 0.75
+  } = {}) {
     this.basePath = basePath;
     this.volume = volume;
+    this.pitchJitter = pitchJitter;
+    this.rapidSelectWindowMs = rapidSelectWindowMs;
+    this.rapidSelectPlayChance = rapidSelectPlayChance;
     this.enabled = this._loadEnabled();
     this._ctx = null;
     this._gainNode = null;
     this._bufferCache = new Map();
     this._inFlight = new Map();
     this._htmlCache = new Map();
+    this._shuffleBags = new Map();
     this._lastVariant = new Map();
+    this._lastSelectPlayTs = 0;
     this._activeSource = null;
     this._activeHtmlAudio = null;
     this._playSeq = 0;
@@ -176,7 +213,7 @@ export class UnitAudioManager {
     if (!faction) return;
     for (const arch of ARCHETYPES) {
       for (const trig of TRIGGERS) {
-        for (const v of VARIANTS) {
+        for (const v of VOCAL_VARIANTS) {
           const src = `${this.basePath}sfx_${faction.spritePrefix}_${arch}_${trig}_${v}.mp3`;
           this._loadBuffer(src);
         }
@@ -184,7 +221,7 @@ export class UnitAudioManager {
     }
   }
 
-  _playHtmlFallback(src) {
+  _playHtmlFallback(src, playbackRate) {
     if (typeof Audio === 'undefined') return;
     let clip = this._htmlCache.get(src);
     if (!clip) {
@@ -195,6 +232,7 @@ export class UnitAudioManager {
     this.stop();
     clip.volume = this.volume;
     try {
+      clip.playbackRate = playbackRate;
       clip.currentTime = 0;
     } catch {
       // Ignore if metadata not loaded yet
@@ -210,16 +248,29 @@ export class UnitAudioManager {
     if (!this.enabled || !state || !unit) return null;
     if (typeof window === 'undefined') return null;
 
+    // Gentle cooldown on rapid consecutive unit selections so rapid clicking feels organic
+    if (trigger === 'select') {
+      const now = Date.now();
+      if (
+        now - this._lastSelectPlayTs < this.rapidSelectWindowMs &&
+        Math.random() > this.rapidSelectPlayChance
+      ) {
+        return null;
+      }
+      this._lastSelectPlayTs = now;
+    }
+
     const factionId = state.players?.[unit.team]?.faction;
     const archetype = getUnitVocalArchetype(unit.type);
     if (!factionId || !archetype) return null;
 
     const key = `${factionId}:${archetype}:${trigger}`;
-    const variant = pickNextVocalVariant(key, this._lastVariant);
+    const variant = drawFromShuffleBag(key, this._shuffleBags, this._lastVariant);
     const filename = getUnitVocalFilename(factionId, unit.type, trigger, variant);
     if (!filename) return null;
 
     const src = `${this.basePath}${filename}`;
+    const playbackRate = computePitchJitter(this.pitchJitter);
     const seq = ++this._playSeq;
     const ctx = this._ensureContext();
 
@@ -229,28 +280,29 @@ export class UnitAudioManager {
       }
       const cached = this._bufferCache.get(src);
       if (cached) {
-        this._playDecodedBuffer(ctx, cached);
+        this._playDecodedBuffer(ctx, cached, playbackRate);
       } else {
         this._loadBuffer(src).then(buf => {
           if (!this.enabled || seq !== this._playSeq) return;
           if (buf) {
-            this._playDecodedBuffer(ctx, buf);
+            this._playDecodedBuffer(ctx, buf, playbackRate);
           } else {
-            this._playHtmlFallback(src);
+            this._playHtmlFallback(src, playbackRate);
           }
         });
       }
     } else {
-      this._playHtmlFallback(src);
+      this._playHtmlFallback(src, playbackRate);
     }
     return filename;
   }
 
-  _playDecodedBuffer(ctx, buffer) {
+  _playDecodedBuffer(ctx, buffer, playbackRate = 1) {
     this.stop();
     try {
       const source = ctx.createBufferSource();
       source.buffer = buffer;
+      source.playbackRate.value = playbackRate;
       source.connect(this._gainNode || ctx.destination);
       source.onended = () => {
         if (this._activeSource === source) {
