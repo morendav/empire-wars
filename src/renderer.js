@@ -17,7 +17,7 @@ import {
   getTeamMilitaryArmorTier,
   getEffectiveBuildingStats,
   getGrandAcademyStatus
-} from './engine.js?v=20261229e';
+} from './engine.js?v=20261230b';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -813,26 +813,27 @@ export class BattlefieldRenderer {
           if (bp.x < minTileX || bp.x > maxTileX || bp.y < minTileY || bp.y > maxTileY) return;
           const bx = bp.x * T;
           const by = bp.y * T;
+          const isRoot = idx === 0;
           ctx.save();
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.32)';
+          ctx.fillStyle = isRoot ? 'rgba(56, 189, 248, 0.38)' : 'rgba(56, 189, 248, 0.3)';
           ctx.fillRect(bx + 2, by + 2, T - 4, T - 4);
           if (wallPreviewImg && wallPreviewImg.complete && wallPreviewImg.naturalWidth > 0) {
-            ctx.globalAlpha = 0.58;
+            ctx.globalAlpha = 0.62;
             ctx.drawImage(wallPreviewImg, bx + 4, by + 4, T - 8, T - 8);
             ctx.globalAlpha = 1;
           }
-          ctx.setLineDash([5, 3]);
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2.6;
+          ctx.setLineDash(isRoot ? [] : [5, 3]);
+          ctx.strokeStyle = isRoot ? '#fde047' : '#38bdf8';
+          ctx.lineWidth = isRoot ? 2.8 : 2.5;
           ctx.strokeRect(bx + 3, by + 3, T - 6, T - 6);
           ctx.setLineDash([]);
           drawRoundedBox(ctx, bx + T - 19, by + 3, 16, 15, 4);
           ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
           ctx.fill();
-          ctx.strokeStyle = '#7dd3fc';
+          ctx.strokeStyle = isRoot ? '#fde047' : '#7dd3fc';
           ctx.lineWidth = 1.4;
           ctx.stroke();
-          ctx.fillStyle = '#e0f2fe';
+          ctx.fillStyle = isRoot ? '#fef08a' : '#e0f2fe';
           ctx.font = '900 9.5px system-ui, -apple-system, sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
@@ -840,14 +841,39 @@ export class BattlefieldRenderer {
           ctx.restore();
         });
       }
-      if (uiState.wallBuilderUnitId) {
+      // Live translucent Villager step-back preview (DEC-043)
+      if (uiState.wallBuilderUnitId && uiState.wallStepBackPreview) {
         const bUnit = state.units.find(u => u.id === uiState.wallBuilderUnitId);
-        if (bUnit) {
+        const sb = uiState.wallStepBackPreview;
+        if (bUnit && sb.x >= minTileX && sb.x <= maxTileX && sb.y >= minTileY && sb.y <= maxTileY) {
+          const sx = sb.x * T;
+          const sy = sb.y * T;
+          const { key: uKey } = this.resolveUnitSpriteKey(state, bUnit);
+          const vImg = this.images[uKey];
           ctx.save();
+          ctx.fillStyle = 'rgba(250, 204, 21, 0.22)';
+          ctx.fillRect(sx + 2, sy + 2, T - 4, T - 4);
+          ctx.setLineDash([4, 3]);
           ctx.strokeStyle = '#fde047';
-          ctx.lineWidth = 3;
-          drawRoundedBox(ctx, bUnit.x * T + 2.5, bUnit.y * T + 2.5, T - 5, T - 5, 7);
+          ctx.lineWidth = 2.4;
+          drawRoundedBox(ctx, sx + 3, sy + 3, T - 6, T - 6, 7);
           ctx.stroke();
+          ctx.setLineDash([]);
+          if (vImg && vImg.complete && vImg.naturalWidth > 0) {
+            ctx.globalAlpha = 0.62;
+            ctx.drawImage(vImg, sx + T * 0.04, sy + T * 0.02, T * 0.92, T * 0.92);
+            ctx.globalAlpha = 1;
+          }
+          drawRoundedBox(ctx, sx + T - 19, sy + 3, 16, 15, 4);
+          ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+          ctx.fill();
+          ctx.strokeStyle = '#fde047';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+          ctx.font = '10px system-ui, -apple-system, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText('👷', sx + T - 11, sy + 11);
           ctx.restore();
         }
       }
@@ -1223,6 +1249,7 @@ export class BattlefieldRenderer {
     const seenUnitIds = new Set();
     for (const u of state.units) {
       if (this.vfx.isHiddenDuringPlayback(u.id)) continue;
+      if (uiState.wallBuildMode && uiState.wallBuilderUnitId === u.id) continue;
       const held = this.vfx.getPlaybackPosition(u.id);
       const showUnit =
         u.team === 1 ||

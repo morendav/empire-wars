@@ -30,6 +30,7 @@ import {
   getWallBlueprintBuildDays,
   isValidWallBlueprintTile,
   isWallBlueprintConnectedToVillager,
+  resolveWallBuilderStepBackTile,
   getValidNextWallBlueprintTiles,
   canVillagerStartWallBuilder,
   startVillagerWallBlueprint,
@@ -3405,28 +3406,34 @@ test('DEC-040 & DEC-041: Villager Wall Blueprint Builder (3 tiles/day, contiguou
   s.buildings = s.buildings.filter(b => b.type === 'hq');
   s.units = s.units.filter(u => u.type === 'villager');
   const v = s.units.find(u => u.team === 1);
-  v.x = 6;
+  // Start Villager at (5, 8) and move right to (6, 8) -> lastMovePrevTile MUST be { x: 5, y: 8 }
+  v.x = 5;
   v.y = 8;
   v.moved = false;
   v.acted = false;
   s.players[1].resources = { meat: 10, wood: 20, coin: 30 };
 
+  const mv = moveUnit(s, v.id, 6, 8);
+  assert.equal(mv.ok, true);
+  assert.deepEqual(v.lastMovePrevTile, { x: 5, y: 8 });
+
   const startInfo = canVillagerStartWallBuilder(s, v.id);
   assert.equal(startInfo.ok, true);
-  assert.equal(startInfo.hasAdjacentSlot, true);
+  assert.equal(startInfo.canBuildHere, true);
+  assert.equal(startInfo.hasStepBack, true);
   assert.equal(startInfo.maxAffordable, 15); // min(20/1, 30/2) = 15
 
-  // Villager cannot build on its own square
-  assert.equal(isValidWallBlueprintTile(s, 1, v.x, v.y), false);
-  assert.equal(isWallBlueprintConnectedToVillager(v, [{ x: v.x, y: v.y }]), false);
+  // Root tile #1 MUST be the Villager's own standing square (6, 8); ignoring v.id makes (6, 8) valid!
+  assert.equal(isValidWallBlueprintTile(s, 1, v.x, v.y, v.id), true);
+  assert.equal(isWallBlueprintConnectedToVillager(v, [{ x: v.x, y: v.y }]), true);
 
-  // Disconnected tile (distance 2 without intermediate link) is rejected
-  assert.equal(isWallBlueprintConnectedToVillager(v, [{ x: 8, y: 8 }]), false);
-  const badRes = startVillagerWallBlueprint(s, v.id, [{ x: 8, y: 8 }]);
-  assert.equal(badRes.ok, false);
+  // Blueprint NOT starting on the Villager's square or disconnected is rejected
+  assert.equal(isWallBlueprintConnectedToVillager(v, [{ x: 7, y: 8 }]), false);
+  assert.equal(isWallBlueprintConnectedToVillager(v, [{ x: 6, y: 8 }, { x: 8, y: 8 }]), false);
+  assert.equal(startVillagerWallBlueprint(s, v.id, [{ x: 8, y: 8 }]).ok, false);
 
-  // Valid next tiles start as the 4 orthogonal neighbors of the Villager
-  const initialValid = getValidNextWallBlueprintTiles(s, v.id, []);
+  // Valid next tiles from root (6, 8) are its 4 orthogonal neighbors
+  const initialValid = getValidNextWallBlueprintTiles(s, v.id, [{ x: 6, y: 8 }]);
   assert.equal(initialValid.size, 4);
   assert.equal(initialValid.has('6,7'), true);
   assert.equal(initialValid.has('6,9'), true);
@@ -3434,32 +3441,37 @@ test('DEC-040 & DEC-041: Villager Wall Blueprint Builder (3 tiles/day, contiguou
   assert.equal(initialValid.has('7,8'), true);
   assert.equal(initialValid.has('6,8'), false);
 
-  // Place wildlife & stationary nature along the planned 5-tile contiguous L-wall:
-  // (7,8) Deer with 7 charges -> should flee to an adjacent Plains NOT in the blueprint!
-  // (8,8) Orchard -> should clear cleanly to Plains
-  // (9,8) Forest -> should clear cleanly to Plains
-  // (9,7) & (9,6) Plains
-  s.grid[8][7] = 'food_deer';
-  s.tileCharges[8][7] = 7;
-  s.grid[8][8] = 'food';
-  s.tileCharges[8][8] = 10;
-  s.grid[8][9] = 'forest';
-  s.tileCharges[8][9] = 9;
+  // Place wildlife & stationary nature along the planned 5-tile vertical/L wall starting at root (6, 8):
+  // (6, 8) Deer with 7 charges -> can even flee onto (5, 8) Plains where Villager steps back!
+  // (6, 7) Orchard -> clears cleanly to Plains
+  // (6, 6) Forest -> clears cleanly to Plains
+  // (6, 9) & (6, 10) Plains
+  s.grid[8][6] = 'food_deer';
+  s.tileCharges[8][6] = 7;
+  s.grid[7][6] = 'food';
+  s.tileCharges[7][6] = 10;
+  s.grid[6][6] = 'forest';
+  s.tileCharges[6][6] = 9;
 
   const fiveTiles = [
-    { x: 7, y: 8 },
-    { x: 8, y: 8 },
-    { x: 9, y: 8 },
-    { x: 9, y: 7 },
-    { x: 9, y: 6 }
+    { x: 6, y: 8 },
+    { x: 6, y: 7 },
+    { x: 6, y: 6 },
+    { x: 6, y: 9 },
+    { x: 6, y: 10 }
   ];
   assert.equal(isWallBlueprintConnectedToVillager(v, fiveTiles), true);
+  // Preview step-back MUST choose exact previous move tile (5, 8)!
+  assert.deepEqual(resolveWallBuilderStepBackTile(s, v.id, fiveTiles), { x: 5, y: 8 });
 
   const res5 = startVillagerWallBlueprint(s, v.id, fiveTiles);
   assert.equal(res5.ok, true);
   assert.equal(res5.buildDays, 2);
   assert.equal(res5.buildings.length, 5);
-  // Cost deducted upfront: 5 Wood, 10 Coin
+  assert.deepEqual(res5.stepBackTile, { x: 5, y: 8 });
+  // Villager automatically moved to (5, 8) and locked for 2 days!
+  assert.equal(v.x, 5);
+  assert.equal(v.y, 8);
   assert.equal(s.players[1].resources.wood, 15);
   assert.equal(s.players[1].resources.coin, 20);
   assert.equal(v.acted, true);
@@ -3474,11 +3486,10 @@ test('DEC-040 & DEC-041: Villager Wall Blueprint Builder (3 tiles/day, contiguou
     assert.equal(s.grid[pt.y][pt.x], 'prairie');
     const wb = getBuildingAt(s, pt.x, pt.y);
     assert.ok(wb && wb.type === 'wall' && wb.underConstruction === true && wb.turnsLeft === 2);
-    // Cannot convert under-construction wall into a Gate
     assert.equal(getGateConversionInfo(s, pt.x, pt.y, 1).canConvert, false);
   }
 
-  // Verify Deer from (7,8) fled to an open adjacent Plains square NOT in fiveTiles and preserved its 7 charges!
+  // Verify Deer from (6, 8) fled to an open adjacent Plains square NOT in fiveTiles and preserved its 7 charges!
   assert.equal(res5.displacedWildlife.length, 1);
   const fled = res5.displacedWildlife[0];
   assert.equal(fled.terrain, 'food_deer');
@@ -3494,8 +3505,8 @@ test('DEC-040 & DEC-041: Villager Wall Blueprint Builder (3 tiles/day, contiguou
   const actDay1 = describeUnitActivity(s, v);
   assert.equal(actDay1.title, 'Building 5 Walls');
   assert.match(actDay1.detail, /next turn|1 day/i);
-  assert.equal(getBuildingAt(s, 7, 8).underConstruction, true);
-  assert.equal(getBuildingAt(s, 7, 8).turnsLeft, 1);
+  assert.equal(getBuildingAt(s, 6, 8).underConstruction, true);
+  assert.equal(getBuildingAt(s, 6, 8).turnsLeft, 1);
 
   // Advance 1 more full day: all 5 walls complete, Villager is freed, and straight wall can now convert to Gate!
   endTurn(s);
@@ -3507,49 +3518,96 @@ test('DEC-040 & DEC-041: Villager Wall Blueprint Builder (3 tiles/day, contiguou
     const wb = getBuildingAt(s, pt.x, pt.y);
     assert.ok(wb && wb.type === 'wall' && wb.underConstruction === false && wb.turnsLeft === 0);
   }
-  assert.equal(getGateConversionInfo(s, 8, 8, 1).canConvert, true);
+  assert.equal(getGateConversionInfo(s, 6, 8, 1).canConvert, true);
 
-  // 4. Boxing-in Villager on all 4 orthogonal sides (N, E, S, W) is explicitly allowed!
+  // 4. Villager standing on a Mountain CANNOT start Build Wall,
+  //    but a Villager standing on Plains CAN step back onto Water or Mountain (closest to HQ)!
   const v2 = s.units.find(u => u.team === 1 && u.id !== v.id);
+  s.grid[4][3] = 'mountain';
   v2.x = 3;
   v2.y = 4;
   v2.moved = false;
   v2.acted = false;
-  const boxTiles = [
-    { x: 3, y: 3 },
-    { x: 4, y: 4 },
-    { x: 3, y: 5 },
-    { x: 2, y: 4 }
-  ];
-  assert.equal(isWallBlueprintConnectedToVillager(v2, boxTiles), true);
-  const boxRes = startVillagerWallBlueprint(s, v2.id, boxTiles);
-  assert.equal(boxRes.ok, true);
-  assert.equal(boxRes.buildDays, 2); // 4 tiles -> ceil(4/3) = 2d
+  v2.lastMovePrevTile = null;
+  assert.equal(canVillagerStartWallBuilder(s, v2.id).canBuildHere, false);
+  assert.equal(canVillagerStartWallBuilder(s, v2.id).ok, false);
 
-  // 5. Boxed-in wildlife (7 Water + 1 Villager occupying all 8 neighbors) is eliminated cleanly
+  // Place v2 on Plains (3, 4) surrounded by Water/Mountains -> stepping back onto Water or Mountain is legal!
+  s.grid[4][3] = 'prairie';
+  s.grid[5][3] = 'water'; // South (closest to P1 HQ at [2, 13]!)
+  s.grid[3][3] = 'mountain';
+  s.grid[4][2] = 'mountain';
+  s.grid[4][4] = 'water';
+  assert.equal(canVillagerStartWallBuilder(s, v2.id).ok, true);
+  // HQ is at (2, 13); (3, 5) has Manhattan dist 1+8=9, (2, 4) has 0+9=9 -> tie broken by higher stars (mountain=4 > water=0 -> (2, 4))!
+  const stepToMtn = resolveWallBuilderStepBackTile(s, v2.id, [{ x: 3, y: 4 }]);
+  assert.deepEqual(stepToMtn, { x: 2, y: 4 });
+  const mtnStepRes = startVillagerWallBlueprint(s, v2.id, [{ x: 3, y: 4 }]);
+  assert.equal(mtnStepRes.ok, true);
+  assert.deepEqual({ x: v2.x, y: v2.y }, { x: 2, y: 4 });
+
+  // 5. Zero legal step-back tiles (surrounded on all 4 sides by existing walls) is cleanly rejected
   const bx = 12;
   const by = 4;
-  for (let dy = -1; dy <= 1; dy++) {
-    for (let dx = -1; dx <= 1; dx++) {
-      if (dx === 0 && dy === 0) continue;
-      s.grid[by + dy][bx + dx] = 'water';
-    }
+  s.grid[by][bx] = 'prairie';
+  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+    s.buildings.push({
+      id: s.nextId++,
+      x: bx + dx,
+      y: by + dy,
+      team: 1,
+      faction: 'egyptians',
+      type: 'wall',
+      hp: 10,
+      maxHp: 10,
+      acted: true,
+      underConstruction: false,
+      turnsLeft: 0
+    });
   }
-  // Put Villager on prairie at (bx - 1, by) so all 8 neighbors of (bx, by) are blocked (7 water + 1 unit)
-  s.grid[by][bx - 1] = 'prairie';
-  v.x = bx - 1;
+  v.x = bx;
   v.y = by;
   v.moved = false;
   v.acted = false;
+  v.lastMovePrevTile = null;
   v.buildingTargetId = null;
-  s.grid[by][bx] = 'food_bunnies';
-  s.tileCharges[by][bx] = 6;
-  const elimRes = startVillagerWallBlueprint(s, v.id, [{ x: bx, y: by }]);
-  assert.equal(elimRes.ok, true);
-  assert.equal(elimRes.displacedWildlife.length, 0);
-  assert.equal(elimRes.eliminatedWildlifeCount, 1);
-  assert.equal(s.grid[by][bx], 'prairie');
-  assert.equal(s.tileCharges[by][bx], 0);
+  assert.equal(resolveWallBuilderStepBackTile(s, v.id, [{ x: bx, y: by }]), null);
+  assert.equal(canVillagerStartWallBuilder(s, v.id).hasStepBack, false);
+  assert.equal(startVillagerWallBlueprint(s, v.id, [{ x: bx, y: by }]).ok, false);
+
+  // 6. Wildlife fleeing from root tile CAN land on the exact open Plains step-back tile!
+  const wx = 12;
+  const wy = 10;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (dx === 0 && dy === 0) continue;
+      s.grid[wy + dy][wx + dx] = 'water';
+    }
+  }
+  // Leave ONLY (wx - 1, wy) as open Plains -> both step-back AND fleeing Bunnies land there!
+  s.grid[wy][wx - 1] = 'prairie';
+  s.grid[wy][wx] = 'food_bunnies';
+  s.tileCharges[wy][wx] = 6;
+  v.x = wx;
+  v.y = wy;
+  v.lastMovePrevTile = { x: wx - 1, y: wy };
+  const coLandRes = startVillagerWallBlueprint(s, v.id, [{ x: wx, y: wy }]);
+  assert.equal(coLandRes.ok, true);
+  assert.deepEqual(coLandRes.stepBackTile, { x: wx - 1, y: wy });
+  assert.equal(coLandRes.displacedWildlife.length, 1);
+  assert.equal(coLandRes.displacedWildlife[0].toX, wx - 1);
+  assert.equal(coLandRes.displacedWildlife[0].toY, wy);
+  assert.equal(s.grid[wy][wx - 1], 'food_bunnies');
+  assert.equal(v.x, wx - 1);
+  assert.equal(v.y, wy);
+  assert.equal(s.grid[wy][wx], 'prairie');
+
+  // 7. Fog of War: Wall blueprint painting NEVER extends Line of Sight beyond current visibility
+  const fogS = createGameState({ fogOfWar: true, mapSize: 'small', seed: 4300 });
+  const fv = fogS.units.find(u => u.team === 1 && u.type === 'villager');
+  fogS.players[1].resources = { meat: 10, wood: 30, coin: 60 };
+  // Far opposite corner is strictly in Fog of War -> must be invalid!
+  assert.equal(isValidWallBlueprintTile(fogS, 1, fogS.size - 1, 0, fv.id), false);
 });
 
 test('DEC-042: Natural Proliferation Rate Slider tiers (Low 30%/1.10x, Medium 45%/1.30x, High 65%/1.55x), Cap Enforcement & Persistence', () => {

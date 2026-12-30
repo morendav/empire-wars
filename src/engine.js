@@ -1570,6 +1570,12 @@ export function moveUnit(state, unitId, toX, toY) {
   unit.x = toX;
   unit.y = toY;
   unit.moved = true;
+  if (Array.isArray(path) && path.length >= 2) {
+    const prevStep = path[path.length - 2];
+    unit.lastMovePrevTile = { x: prevStep[0], y: prevStep[1] };
+  } else {
+    unit.lastMovePrevTile = null;
+  }
 
   // Ranged units (Archers, Catapults) choose Move OR Fire (DEC-009)
   if (movedTile && UNIT_TYPES[unit.type].ranged) {
@@ -1615,6 +1621,7 @@ export function undoUnitMove(state, unitId, fromX, fromY, wasHarvesting = false)
 
   unit.x = fromX;
   unit.y = fromY;
+  unit.lastMovePrevTile = null;
   unit.moved = false;
   unit.acted = false;
   if (unit.type === 'villager') {
@@ -2058,6 +2065,12 @@ export function executeRegimentMarch(state, plan) {
     u.x = m.toX;
     u.y = m.toY;
     u.moved = true;
+    if (Array.isArray(m.path) && m.path.length >= 2) {
+      const prevStep = m.path[m.path.length - 2];
+      u.lastMovePrevTile = { x: prevStep[0], y: prevStep[1] };
+    } else {
+      u.lastMovePrevTile = null;
+    }
 
     executedMoves.push({
       unitId: u.id,
@@ -2078,7 +2091,7 @@ export function executeRegimentMarch(state, plan) {
 
   // Determine post-march status (Option 3A + Edge Cases #1 & #2):
   // - Ranged units (Move-or-Fire) -> acted = true (never queued)
-  // - Villagers -> queued if they can build, harvest, repair, or attack (so you can build on the go!)
+  // - Villagers -> queued if they can build, harvest, repair, build walls, or attack (so you can build on the go!)
   // - Wagons -> queued if carrying cargo with open drop tiles
   // - Melee combat units -> queued ONLY if an enemy target is in attack range; otherwise Wait (acted = true)
   const actionQueue = [];
@@ -2100,7 +2113,8 @@ export function executeRegimentMarch(state, plan) {
       const canBuild = getBuildableByVillager(state, u.id).length > 0;
       const canHarvest = Boolean(getVillagerHarvestOption(state, u.id));
       const canRepair = Boolean(getRepairableBuildingForVillager(state, u.id));
-      needsAction = canAtk || canBuild || canHarvest || canRepair;
+      const canWall = canVillagerStartWallBuilder(state, u.id).ok;
+      needsAction = canAtk || canBuild || canHarvest || canRepair || canWall;
     } else if (u.type === 'wagon') {
       needsAction = u.cargo.length > 0 && getWagonDropTiles(state, u.id).length > 0;
     } else if (uDef.power > 0 && !uDef.ranged) {
@@ -2161,6 +2175,7 @@ export function undoRegimentMarch(state, undoRecords) {
     const u = getUnitById(state, r.unitId);
     u.x = r.fromX;
     u.y = r.fromY;
+    u.lastMovePrevTile = null;
     u.moved = false;
     u.acted = false;
     if (u.type === 'villager') {
@@ -3055,10 +3070,12 @@ export function getWallBlueprintBuildDays(tileCount) {
   return Math.max(1, Math.ceil(n / WALL_TILES_PER_DAY));
 }
 
-export function isValidWallBlueprintTile(state, team, x, y) {
+export function isValidWallBlueprintTile(state, team, x, y, ignoreUnitId = null) {
   if (!state || isMandatorySacrificeActive(state, team)) return false;
   if (x < 0 || x >= state.size || y < 0 || y >= state.size) return false;
-  if (getBuildingAt(state, x, y) || getUnitAt(state, x, y)) return false;
+  if (getBuildingAt(state, x, y)) return false;
+  const occ = getUnitAt(state, x, y);
+  if (occ && occ.id !== ignoreUnitId) return false;
 
   const { visibleTiles } = computeVisibility(state, team);
   if (!visibleTiles.has(`${x},${y}`)) return false;
@@ -3071,20 +3088,123 @@ export function isValidWallBlueprintTile(state, team, x, y) {
 }
 
 /**
- * Checks whether all blueprint tiles form a contiguous orthogonal graph anchored adjacent to the Villager's tile
- * (without including the Villager's own square). Supports lines, corners, T/U shapes, and boxing the Villager in.
+ * Checks whether (x, y) is a legal tile for a Villager to step back onto after laying a wall blueprint:
+ * any visible, unoccupied tile outside the blueprint that a Civilian can normally travel to (including Water,
+ * Mountains, Forests, Food, Plains, Town Sites, and owned traversable buildings/completed Gates).
+ */
+export function isValidVillagerStepBackTile(state, villager, x, y, blueprintKeySet = null) {
+  if (!state || !villager) return false;
+  if (x < 0 || x >= state.size || y < 0 || y >= state.size) return false;
+  const key = `${x},${y}`;
+  if (blueprintKeySet && blueprintKeySet.has(key)) return false;
+
+  const { visibleTiles } = computeVisibility(state, villager.team);
+  if (!visibleTiles.has(key)) return false;
+
+  const occ = getUnitAt(state, x, y);
+  if (occ && occ.id !== villager.id) return false;
+
+  const terrain = state.grid[y][x];
+  const tDef = TERRAIN_TYPES[terrain];
+  if (!tDef || !Number.isFinite(tDef.moveCost?.civilian)) return false;
+
+  const bldg = getBuildingAt(state, x, y);
+  if (bldg) {
+    if (bldg.type === 'wall') return false;
+    if (bldg.team !== villager.team) return false;
+    if (bldg.type === 'gate' && bldg.underConstruction) return false;
+  }
+
+  return true;
+}
+
+/**
+ * Resolves the exact tile a Villager will step back onto after confirming a root-anchored wall blueprint:
+ * 1) The exact previous tile the Villager walked from this turn (if provided/recorded and still legal & outside blueprint).
+ * 2) Otherwise, the legal tile orthogonally adjacent to the root square (falling back to adjacent to any blueprint tile)
+ *    that is closest to the player's HQ (tie-breaking by proximity to root, then terrain defense cover).
+ * Returns null if zero legal step-back tiles exist.
+ */
+export function resolveWallBuilderStepBackTile(state, villagerId, tiles = [], preferredPrevTile = null) {
+  const v = getUnitById(state, villagerId);
+  if (!state || !v || v.type !== 'villager') return null;
+
+  const bpList =
+    Array.isArray(tiles) && tiles.length > 0 ? tiles : [{ x: v.x, y: v.y }];
+  const bpSet = new Set(bpList.map(t => `${t.x},${t.y}`));
+  bpSet.add(`${v.x},${v.y}`);
+
+  const prev = preferredPrevTile || v.lastMovePrevTile || null;
+  if (
+    prev &&
+    typeof prev.x === 'number' &&
+    typeof prev.y === 'number' &&
+    isValidVillagerStepBackTile(state, v, prev.x, prev.y, bpSet)
+  ) {
+    return { x: prev.x, y: prev.y };
+  }
+
+  const hq = state.buildings.find(b => b.team === v.team && b.type === 'hq');
+  const hqX = hq ? hq.x : v.team === 1 ? 2 : state.size - 3;
+  const hqY = hq ? hq.y : v.team === 1 ? state.size - 3 : 2;
+
+  const collectCandidates = anchors => {
+    const seen = new Set();
+    const out = [];
+    for (const a of anchors) {
+      for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
+        const nx = a.x + dx;
+        const ny = a.y + dy;
+        const key = `${nx},${ny}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        if (isValidVillagerStepBackTile(state, v, nx, ny, bpSet)) {
+          out.push({ x: nx, y: ny });
+        }
+      }
+    }
+    return out;
+  };
+
+  let candidates = collectCandidates([{ x: v.x, y: v.y }]);
+  if (candidates.length === 0 && bpList.length > 1) {
+    candidates = collectCandidates(bpList);
+  }
+  if (candidates.length === 0) return null;
+
+  candidates.sort((a, b) => {
+    const dHqA = Math.abs(a.x - hqX) + Math.abs(a.y - hqY);
+    const dHqB = Math.abs(b.x - hqX) + Math.abs(b.y - hqY);
+    if (dHqA !== dHqB) return dHqA - dHqB;
+    const dRootA = Math.abs(a.x - v.x) + Math.abs(a.y - v.y);
+    const dRootB = Math.abs(b.x - v.x) + Math.abs(b.y - v.y);
+    if (dRootA !== dRootB) return dRootA - dRootB;
+    const starsA = TERRAIN_TYPES[state.grid[a.y][a.x]]?.stars || 0;
+    const starsB = TERRAIN_TYPES[state.grid[b.y][b.x]]?.stars || 0;
+    return starsB - starsA;
+  });
+
+  return candidates[0];
+}
+
+/**
+ * Checks whether all blueprint tiles form a contiguous orthogonal graph anchored at the Villager's standing square
+ * (`tiles[0]` must be `(villager.x, villager.y)`).
  */
 export function isWallBlueprintConnectedToVillager(villager, tiles) {
   if (!villager || !Array.isArray(tiles) || tiles.length === 0) return false;
+  if (!tiles[0] || tiles[0].x !== villager.x || tiles[0].y !== villager.y) return false;
+
   const tileSet = new Set();
   for (const t of tiles) {
-    if (!t || (t.x === villager.x && t.y === villager.y)) return false;
+    if (!t || typeof t.x !== 'number' || typeof t.y !== 'number') return false;
     const key = `${t.x},${t.y}`;
     if (tileSet.has(key)) return false;
     tileSet.add(key);
   }
 
-  const visited = new Set();
+  const rootKey = `${villager.x},${villager.y}`;
+  const visited = new Set([rootKey]);
   const queue = [[villager.x, villager.y]];
   while (queue.length > 0) {
     const [cx, cy] = queue.shift();
@@ -3107,23 +3227,27 @@ export function getValidNextWallBlueprintTiles(state, villagerId, currentTiles =
   }
   if (isMandatorySacrificeActive(state, v.team)) return valid;
 
+  const baseTiles =
+    Array.isArray(currentTiles) && currentTiles.length > 0
+      ? currentTiles
+      : [{ x: v.x, y: v.y }];
+
   const unitCost = getEffectiveBuildingCost(state, v.team, 'wall');
-  const nextCount = currentTiles.length + 1;
+  const nextCount = baseTiles.length + 1;
   const nextTotalCost = {
     wood: (unitCost.wood || 0) * nextCount,
     coin: (unitCost.coin || 0) * nextCount
   };
   if (!canAfford(state, v.team, nextTotalCost)) return valid;
 
-  const existingSet = new Set(currentTiles.map(t => `${t.x},${t.y}`));
-  const anchors = [{ x: v.x, y: v.y }, ...currentTiles];
-  for (const a of anchors) {
+  const existingSet = new Set(baseTiles.map(t => `${t.x},${t.y}`));
+  for (const a of baseTiles) {
     for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
       const nx = a.x + dx;
       const ny = a.y + dy;
       const key = `${nx},${ny}`;
-      if (existingSet.has(key) || (nx === v.x && ny === v.y)) continue;
-      if (isValidWallBlueprintTile(state, v.team, nx, ny)) {
+      if (existingSet.has(key)) continue;
+      if (isValidWallBlueprintTile(state, v.team, nx, ny, v.id)) {
         valid.add(key);
       }
     }
@@ -3131,35 +3255,46 @@ export function getValidNextWallBlueprintTiles(state, villagerId, currentTiles =
   return valid;
 }
 
-export function canVillagerStartWallBuilder(state, villagerId) {
+export function canVillagerStartWallBuilder(state, villagerId, preferredPrevTile = null) {
   const v = getUnitById(state, villagerId);
   if (!v || v.type !== 'villager' || v.acted || v.buildingTargetId || v.team !== state.activeTeam) {
-    return { ok: false, unitCost: { wood: 1, coin: 2 }, maxAffordable: 0, hasAdjacentSlot: false };
+    return {
+      ok: false,
+      unitCost: { wood: 1, coin: 2 },
+      maxAffordable: 0,
+      canBuildHere: false,
+      hasStepBack: false
+    };
   }
   if (isMandatorySacrificeActive(state, v.team)) {
-    return { ok: false, unitCost: { wood: 1, coin: 2 }, maxAffordable: 0, hasAdjacentSlot: false };
+    return {
+      ok: false,
+      unitCost: { wood: 1, coin: 2 },
+      maxAffordable: 0,
+      canBuildHere: false,
+      hasStepBack: false
+    };
   }
   const unitCost = getEffectiveBuildingCost(state, v.team, 'wall');
   const res = state.players[v.team].resources;
   const maxByWood = unitCost.wood > 0 ? Math.floor(res.wood / unitCost.wood) : 99;
   const maxByCoin = unitCost.coin > 0 ? Math.floor(res.coin / unitCost.coin) : 99;
   const maxAffordable = Math.max(0, Math.min(maxByWood, maxByCoin));
-  let hasAdjacentSlot = false;
-  for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
-    if (isValidWallBlueprintTile(state, v.team, v.x + dx, v.y + dy)) {
-      hasAdjacentSlot = true;
-      break;
-    }
-  }
+  const canBuildHere = isValidWallBlueprintTile(state, v.team, v.x, v.y, v.id);
+  const stepBack = canBuildHere
+    ? resolveWallBuilderStepBackTile(state, v.id, [{ x: v.x, y: v.y }], preferredPrevTile)
+    : null;
+  const hasStepBack = Boolean(stepBack);
   return {
-    ok: maxAffordable >= 1 && hasAdjacentSlot,
+    ok: maxAffordable >= 1 && canBuildHere && hasStepBack,
     unitCost,
     maxAffordable,
-    hasAdjacentSlot
+    canBuildHere,
+    hasStepBack
   };
 }
 
-export function startVillagerWallBlueprint(state, villagerId, tiles) {
+export function startVillagerWallBlueprint(state, villagerId, tiles, preferredPrevTile = null) {
   const v = getUnitById(state, villagerId);
   if (!v || v.type !== 'villager' || v.acted || v.buildingTargetId || v.team !== state.activeTeam) {
     return { ok: false, reason: 'Villager cannot start building walls right now.' };
@@ -3168,15 +3303,20 @@ export function startVillagerWallBlueprint(state, villagerId, tiles) {
     return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
   }
   if (!Array.isArray(tiles) || tiles.length === 0) {
-    return { ok: false, reason: 'Select at least 1 wall tile adjacent to the Villager.' };
+    return { ok: false, reason: 'Wall blueprint must start on the Villager square.' };
   }
   if (!isWallBlueprintConnectedToVillager(v, tiles)) {
-    return { ok: false, reason: 'Wall blueprint must form a contiguous line touching the Villager.' };
+    return { ok: false, reason: 'Wall blueprint must form a contiguous line starting on the Villager square.' };
   }
   for (const t of tiles) {
-    if (!isValidWallBlueprintTile(state, v.team, t.x, t.y)) {
+    if (!isValidWallBlueprintTile(state, v.team, t.x, t.y, v.id)) {
       return { ok: false, reason: 'One or more wall tiles cannot be built on.' };
     }
+  }
+
+  const stepBackTile = resolveWallBuilderStepBackTile(state, v.id, tiles, preferredPrevTile);
+  if (!stepBackTile) {
+    return { ok: false, reason: 'No open adjacent square for the Villager to step back onto.' };
   }
 
   const unitCost = getEffectiveBuildingCost(state, v.team, 'wall');
@@ -3190,6 +3330,8 @@ export function startVillagerWallBlueprint(state, villagerId, tiles) {
 
   spendResources(state, v.team, totalCost);
 
+  // Reserve ONLY the blueprint tiles (NOT stepBackTile) so wildlife fleeing to an open Plains tile
+  // is allowed to land on the exact tile the Villager steps back onto.
   const reservedKeys = new Set(tiles.map(t => `${t.x},${t.y}`));
   const buildDays = getWallBlueprintBuildDays(tiles.length);
   const wallMaxHp = getEffectiveBuildingStats(state, v.team, 'wall')?.hp || BUILDING_TYPES.wall.hp;
@@ -3223,6 +3365,9 @@ export function startVillagerWallBlueprint(state, villagerId, tiles) {
     created.push(wall);
   }
 
+  v.x = stepBackTile.x;
+  v.y = stepBackTile.y;
+  v.lastMovePrevTile = null;
   v.harvesting = false;
   v.moved = true;
   v.acted = true;
@@ -3232,6 +3377,7 @@ export function startVillagerWallBlueprint(state, villagerId, tiles) {
   return {
     ok: true,
     buildings: created,
+    stepBackTile,
     totalCost,
     buildDays,
     displacedWildlife,
@@ -4493,6 +4639,7 @@ export function endTurn(state) {
       u.moved = isAutomated;
       u.acted = isAutomated;
     }
+    u.lastMovePrevTile = null;
     u.facing = u.team === 1 ? 1 : -1;
 
     const bUnder = getBuildingAt(state, u.x, u.y);

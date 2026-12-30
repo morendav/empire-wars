@@ -76,6 +76,7 @@ import {
   startVillagerRepair,
   getWallBlueprintBuildDays,
   isWallBlueprintConnectedToVillager,
+  resolveWallBuilderStepBackTile,
   getValidNextWallBlueprintTiles,
   canVillagerStartWallBuilder,
   startVillagerWallBlueprint,
@@ -106,13 +107,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261229e';
-import { runAiTurn } from './ai.js?v=20261229e';
+} from './engine.js?v=20261230b';
+import { runAiTurn } from './ai.js?v=20261230b';
 import { VfxManager } from './vfx.js?v=20261229e';
-import { BattlefieldRenderer } from './renderer.js?v=20261229e';
+import { BattlefieldRenderer } from './renderer.js?v=20261230b';
 import { unitAudio } from './audio.js?v=20261229e';
 
-const BUILD_ASSET_VERSION = '20261230a';
+const BUILD_ASSET_VERSION = '20261230b';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -372,7 +373,7 @@ const BUILD_ASSET_VERSION = '20261230a';
     undoBtn.id = 'quickPillUndoBtn';
     undoBtn.type = 'button';
     undoBtn.className = 'quick-pill-btn';
-    undoBtn.style.cssText = 'display:none;border-color:rgba(125,211,252,0.55);color:#bae6fd;';
+    undoBtn.style.display = 'none';
     undoBtn.textContent = '↩️ Undo';
     waitPillBtn.parentNode?.insertBefore(undoBtn, waitPillBtn);
   }
@@ -383,9 +384,18 @@ const BUILD_ASSET_VERSION = '20261230a';
     grpBtn.id = 'quickPillGroupBtn';
     grpBtn.type = 'button';
     grpBtn.className = 'quick-pill-btn';
-    grpBtn.style.cssText = 'display:none;border-color:rgba(250,204,21,0.55);color:#fef08a;';
+    grpBtn.style.display = 'none';
     grpBtn.textContent = '⚔️ Group';
     bldgPillBtn.parentNode?.insertBefore(grpBtn, bldgPillBtn);
+  }
+  // Ensure Group & Undo buttons match the readable dark slate Wait button style even on cached HTML
+  for (const btnId of ['quickPillGroupBtn', 'quickPillUndoBtn']) {
+    const bEl = document.getElementById(btnId);
+    if (bEl) {
+      bEl.style.color = '';
+      bEl.style.borderColor = '';
+      bEl.style.background = '';
+    }
   }
   // DEC-040: Self-heal Villager Wall Blueprint controls inside #wallPaintBanner if cached HTML lacks them
   const wallBannerEl = document.getElementById('wallPaintBanner');
@@ -540,6 +550,7 @@ const uiState = {
   wallBuildMode: false,
   wallBuilderUnitId: null,
   wallBlueprintTiles: [],
+  wallStepBackPreview: null,
   wallValidTiles: null,
   pendingUnloadIdx: null,
   wagonDropTiles: [],
@@ -1858,6 +1869,7 @@ function exitWallBlueprintMode({ reopenBuilderCard = false } = {}) {
   uiState.wallBuildMode = false;
   uiState.wallBuilderUnitId = null;
   uiState.wallBlueprintTiles = [];
+  uiState.wallStepBackPreview = null;
   uiState.wallValidTiles = null;
   if (reopenBuilderCard && prevBuilderId && state) {
     const bUnit = getUnitById(state, prevBuilderId);
@@ -1875,7 +1887,12 @@ function enterVillagerWallBuilderMode(villagerId) {
   if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return false;
   const info = canVillagerStartWallBuilder(state, villagerId);
   if (!info.ok) {
-    addLog(info.hasAdjacentSlot ? 'Insufficient Wood or Coin to build a Wall.' : 'No open adjacent squares for a Wall.');
+    const msg = !info.canBuildHere
+      ? 'Cannot build a Wall on this terrain.'
+      : !info.hasStepBack
+      ? 'No open adjacent square for the Villager to step back onto.'
+      : 'Insufficient Wood or Coin to build a Wall.';
+    addLog(msg);
     return false;
   }
   const v = getUnitById(state, villagerId);
@@ -1885,8 +1902,9 @@ function enterVillagerWallBuilderMode(villagerId) {
   uiState.pendingAttack = null;
   uiState.wallBuildMode = true;
   uiState.wallBuilderUnitId = v.id;
-  uiState.wallBlueprintTiles = [];
-  uiState.wallValidTiles = getValidNextWallBlueprintTiles(state, v.id, []);
+  uiState.wallBlueprintTiles = [{ x: v.x, y: v.y }];
+  uiState.wallValidTiles = getValidNextWallBlueprintTiles(state, v.id, uiState.wallBlueprintTiles);
+  uiState.wallStepBackPreview = resolveWallBuilderStepBackTile(state, v.id, uiState.wallBlueprintTiles);
   uiState.selectedTile = { x: v.x, y: v.y };
   refreshHud();
   return true;
@@ -1894,9 +1912,14 @@ function enterVillagerWallBuilderMode(villagerId) {
 
 document.getElementById('undoWallBlueprintBtn')?.addEventListener('click', e => {
   e.stopPropagation();
-  if (!uiState.wallBuildMode || !uiState.wallBuilderUnitId || uiState.wallBlueprintTiles.length === 0) return;
+  if (!uiState.wallBuildMode || !uiState.wallBuilderUnitId || uiState.wallBlueprintTiles.length <= 1) return;
   uiState.wallBlueprintTiles = uiState.wallBlueprintTiles.slice(0, -1);
   uiState.wallValidTiles = getValidNextWallBlueprintTiles(
+    state,
+    uiState.wallBuilderUnitId,
+    uiState.wallBlueprintTiles
+  );
+  uiState.wallStepBackPreview = resolveWallBuilderStepBackTile(
     state,
     uiState.wallBuilderUnitId,
     uiState.wallBlueprintTiles
@@ -1916,6 +1939,7 @@ document.getElementById('confirmWallBlueprintBtn')?.addEventListener('click', e 
     if (res.reason) addLog(res.reason);
     return;
   }
+  uiState.undoableMove = null;
   if (builder) unitAudio.playUnitVocal(state, builder, 'move');
   for (const b of res.buildings) {
     vfx.spawnBurst(b.x, b.y, 'dust');
@@ -2014,7 +2038,7 @@ async function handleBoardTap(clientX, clientY) {
 
   const { x, y } = renderer.clientToGrid(clientX, clientY, state.size);
 
-  // 1. Villager Wall Blueprint Builder Mode (DEC-040): contiguous graph anchored adjacent to builder (not on builder tile)
+  // 1. Root-Anchored Villager Wall Blueprint Builder Mode (DEC-043): tile #1 locked on Villager square + live step-back preview
   if (uiState.wallBuildMode) {
     const builder = uiState.wallBuilderUnitId ? getUnitById(state, uiState.wallBuilderUnitId) : null;
     if (!builder || builder.team !== 1 || builder.acted || builder.buildingTargetId) {
@@ -2023,11 +2047,18 @@ async function handleBoardTap(clientX, clientY) {
     }
 
     const existingIdx = uiState.wallBlueprintTiles.findIndex(t => t.x === x && t.y === y);
-    if (existingIdx >= 0) {
+    if (existingIdx === 0) {
+      vfx.addFloatingText(x, y, 'Root tile (Cancel to exit)', '#fde047', 0.82);
+      uiState.selectedTile = { x, y };
+      refreshHud();
+      return;
+    }
+    if (existingIdx > 0) {
       const nextList = uiState.wallBlueprintTiles.filter((_, i) => i !== existingIdx);
-      if (nextList.length === 0 || isWallBlueprintConnectedToVillager(builder, nextList)) {
+      if (isWallBlueprintConnectedToVillager(builder, nextList)) {
         uiState.wallBlueprintTiles = nextList;
         uiState.wallValidTiles = getValidNextWallBlueprintTiles(state, builder.id, uiState.wallBlueprintTiles);
+        uiState.wallStepBackPreview = resolveWallBuilderStepBackTile(state, builder.id, uiState.wallBlueprintTiles);
         uiState.selectedTile = { x, y };
         refreshHud();
       } else {
@@ -2039,6 +2070,7 @@ async function handleBoardTap(clientX, clientY) {
     if (uiState.wallValidTiles && uiState.wallValidTiles.has(`${x},${y}`)) {
       uiState.wallBlueprintTiles = [...uiState.wallBlueprintTiles, { x, y }];
       uiState.wallValidTiles = getValidNextWallBlueprintTiles(state, builder.id, uiState.wallBlueprintTiles);
+      uiState.wallStepBackPreview = resolveWallBuilderStepBackTile(state, builder.id, uiState.wallBlueprintTiles);
       uiState.selectedTile = { x, y };
       refreshHud();
       return;
@@ -2635,7 +2667,7 @@ function refreshHud() {
     popChipEl.classList.toggle('over-cap', pop.overCap);
   }
 
-  // Wall Blueprint Mode Top Pill (DEC-040)
+  // Wall Blueprint Mode Top Pill (DEC-043: root-tile anchored + live step-back preview)
   const wallBannerEl = document.getElementById('wallPaintBanner');
   if (wallBannerEl) {
     const wc = getEffectiveBuildingCost(state, 1, 'wall');
@@ -2644,9 +2676,21 @@ function refreshHud() {
     const confirmBtn = document.getElementById('confirmWallBlueprintBtn');
     const count = uiState.wallBlueprintTiles.length;
     const days = getWallBlueprintBuildDays(count);
+    if (uiState.wallBuildMode && uiState.wallBuilderUnitId && count > 0) {
+      uiState.wallStepBackPreview = resolveWallBuilderStepBackTile(
+        state,
+        uiState.wallBuilderUnitId,
+        uiState.wallBlueprintTiles
+      );
+    } else {
+      uiState.wallStepBackPreview = null;
+    }
+    const hasExit = Boolean(uiState.wallStepBackPreview);
     if (wallTextEl) {
-      if (count === 0) {
-        wallTextEl.textContent = `🧱 Wall Blueprint (${wc.wood}🪵 ${wc.coin}🪙/tile) — Tap green squares adjacent to Villager`;
+      if (count > 0 && !hasExit) {
+        wallTextEl.textContent = '⚠️ No open square for Villager to step back — undo or trim a tile';
+      } else if (count === 0) {
+        wallTextEl.textContent = `🧱 Wall Blueprint (${wc.wood}🪵 ${wc.coin}🪙/tile)`;
       } else {
         wallTextEl.textContent = `🧱 Wall Blueprint: ${count} tile${count > 1 ? 's' : ''} · ${count * wc.wood}🪵 ${
           count * wc.coin
@@ -2654,10 +2698,10 @@ function refreshHud() {
       }
     }
     if (undoBtn) {
-      undoBtn.style.display = count > 0 ? 'inline-flex' : 'none';
+      undoBtn.style.display = count > 1 ? 'inline-flex' : 'none';
     }
     if (confirmBtn) {
-      confirmBtn.disabled = count === 0;
+      confirmBtn.disabled = count === 0 || !hasExit;
       confirmBtn.textContent = count > 0 ? `✓ Build (${count} · ${days}d)` : '✓ Build';
     }
     wallBannerEl.classList.toggle('open', Boolean(uiState.wallBuildMode));
@@ -3551,15 +3595,17 @@ function renderTilePopover(myTurn) {
         );
       }
 
-      // DEC-040: Civilian-anchored Wall Builder Mode (contiguous walls adjacent to Villager, 3 tiles/day)
+      // DEC-043: Root-anchored Villager Wall Builder Mode (starts on Villager square, 3 tiles/day, auto step-back)
       if (visUnit.type === 'villager' && !visUnit.acted && !visUnit.buildingTargetId) {
         const wallInfo = canVillagerStartWallBuilder(state, visUnit.id);
         const discount = state.players[1].costDiscountActive || hasTech(state, 1, 'eco_5');
-        const wallSub = !wallInfo.hasAdjacentSlot
-          ? 'No open adjacent square'
+        const wallSub = !wallInfo.canBuildHere
+          ? 'Cannot build wall on this terrain'
+          : !wallInfo.hasStepBack
+          ? 'No open adjacent square to step back'
           : wallInfo.maxAffordable < 1
           ? 'Insufficient Wood or Coin'
-          : `Contiguous adjacent wall · 3 tiles/day (up to ${wallInfo.maxAffordable})`;
+          : `Starts here · 3 tiles/day (up to ${wallInfo.maxAffordable})`;
         actionBlocks.push(`
           <button id="enterVillagerWallBtn" type="button" class="action-item-btn" ${!wallInfo.ok ? 'disabled' : ''}>
             <span class="action-item-left">

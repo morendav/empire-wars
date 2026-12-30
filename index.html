@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261230a" />
+  <link rel="stylesheet" href="./styles.css?v=20261230b" />
 </head>
 <body>
   <div class="app-shell">
@@ -93,9 +93,9 @@
           <div id="quickPillSub" class="quick-pill-sub">Move 3</div>
         </div>
         <div class="quick-pill-btns">
-          <button id="quickPillGroupBtn" type="button" class="quick-pill-btn" style="display:none;border-color:rgba(250,204,21,0.55);color:#fef08a;">⚔️ Group</button>
+          <button id="quickPillGroupBtn" type="button" class="quick-pill-btn" style="display:none;">⚔️ Group</button>
           <button id="quickPillBldgBtn" type="button" class="quick-pill-btn quick-pill-bldg" style="display:none;">🏛️ HQ</button>
-          <button id="quickPillUndoBtn" type="button" class="quick-pill-btn" style="display:none;border-color:rgba(125,211,252,0.55);color:#bae6fd;">↩️ Undo</button>
+          <button id="quickPillUndoBtn" type="button" class="quick-pill-btn" style="display:none;">↩️ Undo</button>
           <button id="quickPillWaitBtn" type="button" class="quick-pill-btn quick-pill-wait">Wait</button>
           <button id="quickPillActionsBtn" type="button" class="quick-pill-btn quick-pill-actions">Actions ▴</button>
           <button id="quickPillCloseBtn" type="button" class="quick-pill-close" aria-label="Unselect Unit">✕</button>
@@ -284,7 +284,7 @@
               <li><strong>Villager Structures &amp; Healing:</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, <strong>Guard Towers</strong>, and one <strong>Grand Academy</strong> on open Plains (all take 1 turn). Friendly units recover <code>+2 HP/day</code> directly on an owned <strong>HQ</strong> or <strong>Town</strong>, or <code>+1 HP/day</code> when standing orthogonally adjacent.</li>
               <li><strong>Grand Academy &amp; Scrolls:</strong> Each empire may construct the <strong>Grand Academy</strong> (<code>5 Wood, 4 Coin</code>) <strong>only once per match</strong>. Upon completion it awards <code>1 Scroll</code>, then generates <code>+1 Scroll</code> every <code>3</code> days (Scrolls 2–4), every <code>5</code> days (Scrolls 5–7), and every <code>10</code> days thereafter (Scroll 8+). Spend Scrolls + resources in the <strong>Economy</strong>, <strong>Military</strong>, and <strong>Science</strong> branches to unlock advanced units (<strong>Archers</strong>, <strong>Knights</strong>, <strong>Cavalry Archers</strong>, <strong>Catapults</strong>, <strong>Trebuchets</strong>), <strong>Sheep Pastures</strong>, Bronze/Iron armor tiers, and Citadel defenses. <strong>Guard it carefully:</strong> if destroyed, it can never be rebuilt!</li>
               <li><strong>1-Turn Civilian Repairs:</strong> Stand a <strong>Villager</strong> on a damaged owned building (HQ, Town, House, Barracks, Stables, Workshop, Guard Tower, or Grand Academy) to repair it back to full HP in 1 turn for a damage-scaled cost never exceeding rebuild cost. <strong>Stone Walls &amp; Wall Gates cannot be repaired.</strong></li>
-              <li><strong>Build Wall &amp; Gates:</strong> Select any ready or just-moved <strong>Villager</strong> and choose <strong>Build Wall</strong> to paint a contiguous wall blueprint starting adjacent to the Villager (<code>1 Wood, 2 Coin</code> per tile, building at <strong>3 tiles per day</strong> — e.g. <code>5</code> tiles take <code>2</code> days). Wildlife (Deer &amp; Bunnies) flees to an open touching Plains tile if possible; Forests &amp; Orchards clear cleanly to Plains. Straight completed horizontal or vertical walls can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
+              <li><strong>Build Wall &amp; Gates:</strong> Select any ready or just-moved <strong>Villager</strong> standing on valid terrain (Plains, Forest, Orchards, Deer, Bunnies, or Baby tiles) and choose <strong>Build Wall</strong> to anchor tile <code>#1</code> right where they stand and paint a contiguous wall blueprint within your Line of Sight (<code>1 Wood, 2 Coin</code> per tile, building at <strong>3 tiles per day</strong> — e.g. <code>5</code> tiles take <code>2</code> days). Upon confirming, the Villager automatically steps back onto their previous tile (or the nearest legal tile toward HQ, previewed live with <code>👷</code>). Wildlife (Deer &amp; Bunnies) flees to an open touching Plains tile if possible; Forests &amp; Orchards clear cleanly to Plains. Straight completed horizontal or vertical walls can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
             </ul>
           </section>
 
@@ -613,6 +613,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261230a"></script>
+  <script type="module" src="./src/main.js?v=20261230b"></script>
 </body>
 </html>
