@@ -349,13 +349,302 @@ export function getTerrainSpriteFilename(terrainId, seed = 1, x = 0, y = 0, tile
   return list[getTerrainVariantIndex(seed, x, y, list.length, tileVariants)];
 }
 
-export function getUnitSpriteFilename(factionIdOrPrefix, unitType) {
+export function getUnitSpriteFilename(factionIdOrPrefix, unitType, armorTier = 'base') {
   const uDef = UNIT_TYPES[unitType];
   if (uDef && uDef.sharedSprite) return uDef.sharedSprite;
   const fObj = FACTIONS[factionIdOrPrefix];
   const prefix = fObj ? fObj.spritePrefix : factionIdOrPrefix;
+  const tiers = uDef && Array.isArray(uDef.visualTiers) ? uDef.visualTiers : null;
+  if (tiers) {
+    if (armorTier === 'iron' && tiers.includes('iron')) {
+      return `unit_${prefix}_${unitType}_iron.png`;
+    }
+    if (armorTier === 'bronze' && tiers.includes('bronze') && tiers.includes('base')) {
+      return `unit_${prefix}_${unitType}_bronze.png`;
+    }
+  }
   return `unit_${prefix}_${unitType}.png`;
 }
+
+export function getBuildingSpriteFilename(factionIdOrPrefix, buildingType, variant = 1) {
+  const bDef = BUILDING_TYPES[buildingType];
+  if (bDef && bDef.sharedSprite) return bDef.sharedSprite;
+  if (buildingType === 'wall') return 'building_wall_straight.png';
+  if (buildingType === 'gate') return 'building_wall_gate_closed.png';
+  const fObj = FACTIONS[factionIdOrPrefix];
+  const prefix = fObj ? fObj.spritePrefix : factionIdOrPrefix;
+  if (buildingType === 'house') {
+    return `building_${prefix}_house_${variant === 2 ? 2 : 1}.png`;
+  }
+  return `building_${prefix}_${buildingType}.png`;
+}
+
+export const RESEARCH_SCROLL_CONFIG = {
+  initialScrollsOnBuild: 1,
+  fastCadenceDays: 5,
+  fastScrollLimit: 6,
+  lateCadenceDays: 10
+};
+
+export const RESEARCH_BRANCH_ORDER = ['economy', 'military', 'science'];
+
+export const RESEARCH_BRANCHES = {
+  economy: { id: 'economy', name: 'Economy', accent: '#f59e0b', desc: 'Market, Villagers, Trade Caravans, Pastures & Deep Mining' },
+  military: { id: 'military', name: 'Military', accent: '#ef4444', desc: 'Barracks & Stables Armor Tiers, Unlocks, Speed & Doctrine' },
+  science: { id: 'science', name: 'Science', accent: '#38bdf8', desc: 'Vision, Fortifications, Guard Towers & Workshop Siegecraft' }
+};
+
+export const RESEARCH_TREE = {
+  // ===== ECONOMY BRANCH =====
+  eco_1: {
+    id: 'eco_1',
+    branch: 'economy',
+    tier: 1,
+    days: 1,
+    requires: null,
+    name: 'Market Guilds',
+    icon: 'market',
+    cost: { wood: 2, coin: 2 },
+    desc: 'Caps Market scarcity rates at 3:1 (instead of 4:1) and makes trade pressure decay twice as fast each turn.'
+  },
+  eco_2: {
+    id: 'eco_2',
+    branch: 'economy',
+    tier: 2,
+    days: 1,
+    requires: 'eco_1',
+    name: 'Improved Tools',
+    icon: 'tools',
+    cost: { wood: 2, coin: 3 },
+    desc: 'Villagers gain +1 Movement (3 → 4) and +2 Armor retroactively.'
+  },
+  eco_3: {
+    id: 'eco_3',
+    branch: 'economy',
+    tier: 3,
+    days: 1,
+    requires: 'eco_2',
+    name: 'Sustainable Forestry',
+    icon: 'forestry',
+    cost: { wood: 3, coin: 3 },
+    desc: 'Harvesting Forests only consumes a Wood charge every 2nd harvest (doubling forest lifespan), and young Forest saplings mature twice as fast (5 → 2 turns).'
+  },
+  eco_4: {
+    id: 'eco_4',
+    branch: 'economy',
+    tier: 4,
+    days: 2,
+    requires: 'eco_3',
+    name: 'Armored Caravans',
+    icon: 'caravan',
+    cost: { wood: 3, coin: 4 },
+    desc: 'Trade Donkeys spawn in 1 day (instead of 2), move +1 tile faster (4 → 5), gain +3 HP & +2 Armor, and earn +1 bonus Coin per delivery.'
+  },
+  eco_5: {
+    id: 'eco_5',
+    branch: 'economy',
+    tier: 5,
+    days: 2,
+    requires: 'eco_4',
+    name: 'Free Trade',
+    icon: 'trade',
+    cost: { wood: 4, coin: 4 },
+    desc: 'Your first Market trade each turn is 1:1 (normal scarcity applies to additional trades), and building construction costs drop by 1 Coin (min 1).'
+  },
+  eco_6: {
+    id: 'eco_6',
+    branch: 'economy',
+    tier: 6,
+    days: 2,
+    requires: 'eco_5',
+    name: 'Animal Husbandry',
+    icon: 'husbandry',
+    cost: { wood: 4, coin: 5 },
+    visualTag: 'Unlocks Sheep Pasture',
+    desc: 'Villagers can build destructible Sheep Pastures on Prairie tiles. Unharvested Pastures generate +2 Meat/day (max 10); harvesting yields 1 Meat/day and depletes 1/day.'
+  },
+  eco_7: {
+    id: 'eco_7',
+    branch: 'economy',
+    tier: 7,
+    days: 2,
+    requires: 'eco_6',
+    name: 'Deep-Vein Mining',
+    icon: 'mining',
+    cost: { wood: 5, coin: 6 },
+    desc: 'All Mountains across the map—including already-depleted Rocky Mountains—become mineable for an additional 10 Coin charges each.'
+  },
+
+  // ===== MILITARY BRANCH (Barracks & Stables Only) =====
+  mil_1: {
+    id: 'mil_1',
+    branch: 'military',
+    tier: 1,
+    days: 1,
+    requires: null,
+    name: 'Bronze Metallurgy',
+    icon: 'bronze',
+    cost: { meat: 2, coin: 2 },
+    visualTag: 'Bronze Unit Visuals',
+    desc: 'All Barracks & Stables units gain +1 Armor retroactively. Barracks & Stables combat units visually upgrade to Bronze gear.'
+  },
+  mil_2: {
+    id: 'mil_2',
+    branch: 'military',
+    tier: 2,
+    days: 1,
+    requires: 'mil_1',
+    name: 'Archery Craft',
+    icon: 'archery',
+    cost: { meat: 2, coin: 3 },
+    visualTag: 'Unlocks Archer',
+    desc: 'Unlocks the Archer at Barracks (higher damage, 2–3 range, and armor-piercing over the starter Slinger).'
+  },
+  mil_3: {
+    id: 'mil_3',
+    branch: 'military',
+    tier: 3,
+    days: 1,
+    requires: 'mil_2',
+    name: 'Conscription',
+    icon: 'conscription',
+    cost: { meat: 3, coin: 3 },
+    desc: 'Reduces the Meat cost of training Barracks and Stables units by 1 (minimum 1 Meat).'
+  },
+  mil_4: {
+    id: 'mil_4',
+    branch: 'military',
+    tier: 4,
+    days: 2,
+    requires: 'mil_3',
+    name: 'Forced March',
+    icon: 'march',
+    cost: { meat: 3, coin: 4 },
+    desc: 'All Barracks and Stables units gain +1 Movement retroactively (Infantry 3 → 4, Cavalry/Wagons 5 → 6, Scouts 6 → 7).'
+  },
+  mil_5: {
+    id: 'mil_5',
+    branch: 'military',
+    tier: 5,
+    days: 2,
+    requires: 'mil_4',
+    name: 'Fortified Units',
+    icon: 'fortified_units',
+    cost: { meat: 4, coin: 5 },
+    visualTag: 'Unlocks Knight & Cav Archer',
+    desc: 'Unlocks both Knights at Barracks (heavy armored upgrade over Axeman) and Cavalry Archers at Stables.'
+  },
+  mil_6: {
+    id: 'mil_6',
+    branch: 'military',
+    tier: 6,
+    days: 2,
+    requires: 'mil_5',
+    name: 'Iron Forging',
+    icon: 'iron',
+    cost: { meat: 4, coin: 5 },
+    visualTag: 'Iron Age Unit Visuals',
+    desc: 'All Barracks & Stables units gain +1 Armor (+2 total) and +1 Power (combat units) retroactively, upgrading combat units to forged Iron gear.'
+  },
+  mil_7: {
+    id: 'mil_7',
+    branch: 'military',
+    tier: 7,
+    days: 2,
+    requires: 'mil_6',
+    name: 'War Doctrine',
+    icon: 'doctrine',
+    cost: { meat: 5, coin: 6 },
+    desc: 'Reduces Barracks & Stables Coin cost by 1 (min 1), boosts counter-wheel bonuses by +25%, and friendly units on or adjacent to Barracks/Stables heal (+2 on tile, +1 adjacent).'
+  },
+
+  // ===== SCIENCE BRANCH (Workshop, Fortifications & Vision) =====
+  sci_1: {
+    id: 'sci_1',
+    branch: 'science',
+    tier: 1,
+    days: 1,
+    requires: null,
+    name: 'Cartography',
+    icon: 'cartography',
+    cost: { wood: 2, coin: 2 },
+    desc: 'Guard Towers gain +2 Vision and detect Forest stealth within 2 tiles; Scouts gain +1 Vision (5 → 6) and detect Forest stealth from 4 tiles away; Towns & HQ gain +1 Vision.'
+  },
+  sci_2: {
+    id: 'sci_2',
+    branch: 'science',
+    tier: 2,
+    days: 1,
+    requires: 'sci_1',
+    name: 'Masonry',
+    icon: 'masonry',
+    cost: { wood: 3, coin: 2 },
+    desc: 'Guard Towers, Walls, Gates, Towns, and HQ gain +3 Armor, and repairing damaged repairable buildings costs 50% less (Walls remain unrepairable).'
+  },
+  sci_3: {
+    id: 'sci_3',
+    branch: 'science',
+    tier: 3,
+    days: 1,
+    requires: 'sci_2',
+    name: 'Field Engineering',
+    icon: 'engineering',
+    cost: { wood: 3, coin: 3 },
+    desc: 'Siege units can traverse Forests and Rivers (instead of being blocked), and HQ & Towns heal friendly units +1 extra HP/turn (+3 on tile, +2 adjacent).'
+  },
+  sci_4: {
+    id: 'sci_4',
+    branch: 'science',
+    tier: 4,
+    days: 2,
+    requires: 'sci_3',
+    name: 'Ballistics',
+    icon: 'ballistics',
+    cost: { wood: 4, coin: 4 },
+    visualTag: 'Unlocks Catapult',
+    desc: 'Unlocks the Catapult at the Workshop; Guard Towers gain +1 Attack Range (1–3 → 1–4) and deal 0.5× damage vs. Siege (up from 0.25×).'
+  },
+  sci_5: {
+    id: 'sci_5',
+    branch: 'science',
+    tier: 5,
+    days: 2,
+    requires: 'sci_4',
+    name: 'Citadel Fortifications',
+    icon: 'citadel',
+    cost: { wood: 4, coin: 5 },
+    desc: 'Guard Towers, Walls, Gates, Towns, and HQ gain +5 Max HP (immediately added), units on Towns/HQ/Gates gain +1 Cover Star, and enemy Siege multipliers drop (3× → 2×, 2× → 1.5×).'
+  },
+  sci_6: {
+    id: 'sci_6',
+    branch: 'science',
+    tier: 6,
+    days: 2,
+    requires: 'sci_5',
+    name: 'Alchemy & Incendiary',
+    icon: 'alchemy',
+    cost: { wood: 5, coin: 5 },
+    desc: 'Guard Towers and all Workshop Siege units gain +2 Power and ignore 50% of target Armor.'
+  },
+  sci_7: {
+    id: 'sci_7',
+    branch: 'science',
+    tier: 7,
+    days: 2,
+    requires: 'sci_6',
+    name: 'Grand Siegecraft',
+    icon: 'siegecraft',
+    cost: { wood: 6, coin: 6 },
+    visualTag: 'Unlocks Trebuchet',
+    desc: 'Unlocks the Trebuchet at the Workshop (Range 3–5, outranges even upgraded Guard Towers), and all Siege units gain +1 Movement (2 → 3).'
+  }
+};
+
+export const RESEARCH_BRANCH_NODES = {
+  economy: ['eco_1', 'eco_2', 'eco_3', 'eco_4', 'eco_5', 'eco_6', 'eco_7'],
+  military: ['mil_1', 'mil_2', 'mil_3', 'mil_4', 'mil_5', 'mil_6', 'mil_7'],
+  science: ['sci_1', 'sci_2', 'sci_3', 'sci_4', 'sci_5', 'sci_6', 'sci_7']
+};
 
 export const UNIT_TYPES = {
   villager: {
@@ -377,6 +666,7 @@ export const UNIT_TYPES = {
     id: 'spearman',
     name: 'Spearman',
     unitClass: 'soldier',
+    visualTiers: ['base', 'bronze', 'iron'],
     cost: { meat: 2, coin: 1 },
     hp: 10,
     power: 6,
@@ -386,12 +676,46 @@ export const UNIT_TYPES = {
     maxRange: 1,
     ranged: false,
     vision: 3,
-    desc: 'Anti-cavalry pike infantry; 1.5x bonus damage vs. Cavalry & Scouts.'
+    desc: 'Anti-cavalry pike infantry; 1.5x bonus damage vs. Cavalry, Cavalry Archers & Scouts.'
+  },
+  slinger: {
+    id: 'slinger',
+    name: 'Slinger',
+    unitClass: 'soldier',
+    visualTiers: ['base', 'bronze', 'iron'],
+    cost: { meat: 2, coin: 1 },
+    hp: 10,
+    power: 5,
+    armor: 1,
+    move: 3,
+    minRange: 2,
+    maxRange: 2,
+    ranged: true,
+    vision: 3,
+    desc: 'Starter ranged skirmisher (Range 2; Move OR Fire; 1.3x vs. Spearmen, 1.2x vs. Axemen).'
+  },
+  axeman: {
+    id: 'axeman',
+    name: 'Axeman',
+    unitClass: 'soldier',
+    visualTiers: ['base', 'bronze', 'iron'],
+    cost: { meat: 3, coin: 2 },
+    hp: 10,
+    power: 8,
+    armor: 3,
+    move: 3,
+    minRange: 1,
+    maxRange: 1,
+    ranged: false,
+    vision: 3,
+    desc: 'Starter heavy axe infantry; strong frontline bruiser (1.2x vs. Spearmen).'
   },
   archer: {
     id: 'archer',
     name: 'Archer',
     unitClass: 'soldier',
+    requiresTech: 'mil_2',
+    visualTiers: ['bronze', 'iron'],
     cost: { meat: 2, coin: 2 },
     hp: 10,
     power: 7,
@@ -401,12 +725,14 @@ export const UNIT_TYPES = {
     maxRange: 3,
     ranged: true,
     vision: 3,
-    desc: 'Indirect ranged (Move OR Fire; 1.4x vs. Spearmen, 1.25x armor-piercing vs. Knights).'
+    desc: 'Unlocked by Archery Craft. Indirect ranged (Range 2–3; 1.4x vs. Spearmen, 1.35x vs. Axemen, 1.25x armor-piercing vs. Knights).'
   },
   knight: {
     id: 'knight',
     name: 'Knight',
     unitClass: 'soldier',
+    requiresTech: 'mil_5',
+    visualTiers: ['bronze', 'iron'],
     cost: { meat: 4, coin: 4 },
     hp: 10,
     power: 9,
@@ -416,12 +742,13 @@ export const UNIT_TYPES = {
     maxRange: 1,
     ranged: false,
     vision: 3,
-    desc: 'Heavy frontline breaker; dominates Spearmen & Cavalry in melee.'
+    desc: 'Unlocked by Fortified Units. Heavy frontline breaker; dominates Spearmen, Axemen & Cavalry in melee.'
   },
   scout: {
     id: 'scout',
     name: 'Scout',
     unitClass: 'stable',
+    visualTiers: ['base', 'bronze', 'iron'],
     cost: { meat: 2, coin: 1 },
     hp: 10,
     power: 4,
@@ -431,12 +758,13 @@ export const UNIT_TYPES = {
     maxRange: 1,
     ranged: false,
     vision: 5,
-    desc: 'Fast recon rider; 5-tile sight & spots Forest stealth within 2 tiles.'
+    desc: 'Fast recon rider; 5-tile sight & spots Forest stealth within 2 tiles (4 tiles with Cartography).'
   },
   cavalry: {
     id: 'cavalry',
     name: 'Mounted Cavalry',
     unitClass: 'stable',
+    visualTiers: ['base', 'bronze', 'iron'],
     cost: { meat: 3, coin: 3 },
     hp: 10,
     power: 8,
@@ -446,7 +774,24 @@ export const UNIT_TYPES = {
     maxRange: 1,
     ranged: false,
     vision: 3,
-    desc: 'Fast mounted flanker; 1.4x bonus damage vs. Archers & Siege.'
+    desc: 'Fast mounted flanker; 1.4x bonus damage vs. Slingers, Archers, Cavalry Archers & Siege.'
+  },
+  cavalry_archer: {
+    id: 'cavalry_archer',
+    name: 'Cavalry Archer',
+    unitClass: 'stable',
+    requiresTech: 'mil_5',
+    visualTiers: ['bronze', 'iron'],
+    cost: { meat: 3, coin: 3 },
+    hp: 10,
+    power: 6,
+    armor: 2,
+    move: 5,
+    minRange: 2,
+    maxRange: 2,
+    ranged: true,
+    vision: 4,
+    desc: 'Unlocked by Fortified Units. Fast mounted skirmisher (Move 5, Range 2; Move OR Fire; 1.3x vs. Spearmen & Axemen).'
   },
   wagon: {
     id: 'wagon',
@@ -464,21 +809,6 @@ export const UNIT_TYPES = {
     capacity: 2,
     desc: 'Fast transport; carries up to 2 Soldier-class units.'
   },
-  catapult: {
-    id: 'catapult',
-    name: 'Catapult',
-    unitClass: 'siege',
-    cost: { meat: 4, coin: 4 },
-    hp: 10,
-    power: 8,
-    armor: 1,
-    move: 2,
-    minRange: 2,
-    maxRange: 4,
-    ranged: true,
-    vision: 3,
-    desc: 'Long-range siege (Move OR Fire; 2x vs. Buildings, 3x vs. Walls/Towers).'
-  },
   ram: {
     id: 'ram',
     name: 'Battering Ram',
@@ -494,6 +824,56 @@ export const UNIT_TYPES = {
     ranged: false,
     vision: 2,
     desc: 'High-armor breacher (2x vs. Buildings, 3x vs. Walls/Towers).'
+  },
+  ballista: {
+    id: 'ballista',
+    name: 'Ballista',
+    unitClass: 'siege',
+    cost: { meat: 3, coin: 3 },
+    hp: 10,
+    power: 7,
+    buildingPower: 5,
+    armor: 1,
+    move: 2,
+    minRange: 2,
+    maxRange: 3,
+    ranged: true,
+    vision: 3,
+    buildingMult: 1.5,
+    wallTowerMult: 1.5,
+    desc: 'Mobile giant bolt-thrower (Range 2–3; Move OR Fire; armor-piercing vs. Knights & Axemen, 1.5x vs. Buildings).'
+  },
+  catapult: {
+    id: 'catapult',
+    name: 'Catapult',
+    unitClass: 'siege',
+    requiresTech: 'sci_4',
+    cost: { meat: 4, coin: 4 },
+    hp: 10,
+    power: 8,
+    armor: 1,
+    move: 2,
+    minRange: 2,
+    maxRange: 4,
+    ranged: true,
+    vision: 3,
+    desc: 'Unlocked by Ballistics. Long-range siege (Range 2–4; Move OR Fire; 2x vs. Buildings, 3x vs. Walls/Towers).'
+  },
+  trebuchet: {
+    id: 'trebuchet',
+    name: 'Trebuchet',
+    unitClass: 'siege',
+    requiresTech: 'sci_7',
+    cost: { meat: 5, coin: 5 },
+    hp: 10,
+    power: 10,
+    armor: 1,
+    move: 2,
+    minRange: 3,
+    maxRange: 5,
+    ranged: true,
+    vision: 4,
+    desc: 'Unlocked by Grand Siegecraft. Apex siege engine (Range 3–5; outranges Guard Towers; 2x vs. Buildings, 3x vs. Walls/Towers).'
   },
   donkey: {
     id: 'donkey',
@@ -511,7 +891,7 @@ export const UNIT_TYPES = {
     maxRange: 0,
     ranged: false,
     vision: 3,
-    desc: 'Automated kingdom caravan (2-day HQ spawn). Runs shortest paths between HQ & Towns for distance-scaled Coin; enemies loot its route Coin if destroyed.'
+    desc: 'Automated kingdom caravan (2-day HQ spawn; 1-day with Armored Caravans). Runs shortest paths between HQ & Towns for distance-scaled Coin; enemies loot its route Coin if destroyed.'
   }
 };
 
@@ -529,6 +909,7 @@ export const BUILDING_TYPES = {
     heals: 2,
     adjacentHeals: 1,
     popBonus: 5,
+    fortifiable: true,
     demolishable: false,
     desc: 'Provides +5 Pop Cap, spawns Villagers & Trade Donkey, and heals +2 HP/turn (+1 HP/turn adjacent). Losing HQ loses the battle.'
   },
@@ -544,6 +925,7 @@ export const BUILDING_TYPES = {
     heals: 2,
     adjacentHeals: 1,
     popBonus: 3,
+    fortifiable: true,
     requiresTownSite: true,
     demolishable: true,
     desc: 'Built on unoccupied Town sites. Provides +3 Pop Cap, spawns Villagers & heals +2 HP/turn (+1 HP/turn adjacent).'
@@ -569,9 +951,9 @@ export const BUILDING_TYPES = {
     armor: 3,
     stars: 3,
     vision: 3,
-    spawns: ['spearman', 'archer', 'knight'],
+    spawns: ['spearman', 'slinger', 'axeman', 'archer', 'knight'],
     demolishable: true,
-    desc: 'Spawns Soldier-class infantry units.'
+    desc: 'Spawns Soldier-class infantry units (unlocks Archer & Knight via Grand Academy).'
   },
   stables: {
     id: 'stables',
@@ -581,9 +963,9 @@ export const BUILDING_TYPES = {
     armor: 3,
     stars: 3,
     vision: 3,
-    spawns: ['scout', 'cavalry', 'wagon'],
+    spawns: ['scout', 'cavalry', 'wagon', 'cavalry_archer'],
     demolishable: true,
-    desc: 'Spawns fast mounted Stable-class units & Wagons.'
+    desc: 'Spawns fast mounted Stable-class units & Wagons (unlocks Cavalry Archer via Grand Academy).'
   },
   workshop: {
     id: 'workshop',
@@ -593,16 +975,45 @@ export const BUILDING_TYPES = {
     armor: 3,
     stars: 3,
     vision: 3,
-    spawns: ['catapult', 'ram'],
+    spawns: ['ram', 'ballista', 'catapult', 'trebuchet'],
     demolishable: true,
-    desc: 'Spawns heavy building-crushing Siege units.'
+    desc: 'Spawns Siege engines (starts with Battering Ram & Ballista; unlocks Catapult & Trebuchet via Science).'
+  },
+  grand_academy: {
+    id: 'grand_academy',
+    name: 'Grand Academy',
+    cost: { wood: 5, coin: 4 },
+    hp: 15,
+    armor: 3,
+    stars: 3,
+    vision: 3,
+    spawns: [],
+    uniqueOnce: true,
+    demolishable: false,
+    desc: 'One-of-a-kind research landmark. Awards 1 Scroll on completion (+1 every 5d, then 10d late) to unlock Economy, Military & Science tech. Cannot be rebuilt if destroyed!'
+  },
+  sheep_pasture: {
+    id: 'sheep_pasture',
+    name: 'Sheep Pasture',
+    sharedSprite: 'building_sheep_pasture.png',
+    requiresTech: 'eco_6',
+    cost: { wood: 2, coin: 2 },
+    hp: 10,
+    armor: 1,
+    stars: 1,
+    vision: 2,
+    spawns: [],
+    maxMeat: 10,
+    regenPerDay: 2,
+    demolishable: true,
+    desc: 'Unlocked by Animal Husbandry. Destructible livestock pen: generates +2 Meat/day (max 10) while unharvested; Villagers harvest +1 Meat/day.'
   },
   tower: {
     id: 'tower',
     name: 'Guard Tower',
     cost: { wood: 4, coin: 3 },
-    hp: 15,
-    armor: 4,
+    hp: 12,
+    armor: 1,
     stars: 3,
     vision: 5,
     spawns: [],
@@ -610,38 +1021,41 @@ export const BUILDING_TYPES = {
     minRange: 1,
     maxRange: 3,
     popCost: 1,
+    fortifiable: true,
     demolishable: true,
-    desc: 'Fires ranged bolts (Range 1-3); heavy damage to non-Siege units. Uses 1 Population.'
+    desc: 'Fires ranged bolts (Range 1–3; 1–4 with Ballistics); heavy damage to non-Siege units. Uses 1 Population. Fortified by Masonry & Citadel Fortifications.'
   },
   wall: {
     id: 'wall',
     name: 'Stone Wall',
     cost: { wood: 1, coin: 2 },
-    hp: 10,
-    armor: 4,
+    hp: 8,
+    armor: 1,
     stars: 4,
     vision: 1,
     spawns: [],
     instant: true,
     impassable: true,
     unrepairable: true,
+    fortifiable: true,
     demolishable: true,
-    desc: 'Instant barrier built in Line of Sight without a Villager (cannot be repaired). Blocks movement; straight segments can convert to Gates.'
+    desc: 'Instant barrier built in Line of Sight without a Villager (cannot be repaired). Blocks movement; straight segments convert to Gates. Fortified by Masonry & Citadel.'
   },
   gate: {
     id: 'gate',
     name: 'Wall Gate',
     cost: { wood: 0, coin: 0 },
-    hp: 10,
-    armor: 4,
+    hp: 8,
+    armor: 1,
     stars: 3,
     vision: 2,
     spawns: [],
     instant: true,
     impassable: false,
     unrepairable: true,
+    fortifiable: true,
     demolishable: true,
-    desc: 'Converted straight wall segment (cannot be repaired). Friendly units can traverse & hold; doors swing open when occupied or walked through.'
+    desc: 'Converted straight wall segment (cannot be repaired). Friendly units traverse & hold; fortified by Masonry & Citadel.'
   }
 };
 
@@ -674,36 +1088,73 @@ export const SAVE_SLOT_COUNT = 3;
  */
 export const COMBAT_MATCHUPS = {
   spearman: {
-    strongAgainst: 'Cavalry & Scouts (1.5×)',
+    strongAgainst: 'Cavalry, Cavalry Archers & Scouts (1.5×)',
     vsUnit: {
-      cavalry: { mult: 1.5 },
-      scout:   { mult: 1.5 }
+      cavalry:        { mult: 1.5 },
+      cavalry_archer: { mult: 1.5 },
+      scout:          { mult: 1.5 }
+    }
+  },
+  slinger: {
+    strongAgainst: 'Spearmen (1.3×), Axemen (1.2×)',
+    vsUnit: {
+      spearman: { mult: 1.3 },
+      axeman:   { mult: 1.2 }
+    }
+  },
+  axeman: {
+    strongAgainst: 'Spearmen (1.2×)',
+    vsUnit: {
+      spearman: { mult: 1.2 }
     }
   },
   cavalry: {
-    strongAgainst: 'Archers & Siege (1.4×)',
+    strongAgainst: 'Slingers, Archers, Cavalry Archers & Siege (1.4×)',
     vsUnit: {
-      archer: { mult: 1.4 }
+      slinger:        { mult: 1.4 },
+      archer:         { mult: 1.4 },
+      cavalry_archer: { mult: 1.4 }
     },
     vsClass: {
       siege: { mult: 1.4 }
     }
   },
+  cavalry_archer: {
+    strongAgainst: 'Spearmen & Axemen (1.3×), Slingers (1.25×)',
+    vsUnit: {
+      spearman: { mult: 1.3 },
+      axeman:   { mult: 1.3 },
+      slinger:  { mult: 1.25 }
+    }
+  },
   archer: {
-    strongAgainst: 'Spearmen (1.4×), Knights (1.25× + Armor Pierce)',
+    strongAgainst: 'Spearmen (1.4×), Axemen (1.35×), Knights (1.25× + Armor Pierce)',
     vsUnit: {
       spearman: { mult: 1.4 },
+      axeman:   { mult: 1.35 },
       knight:   { mult: 1.25, ignoreArmorRatio: 0.5 }
     }
   },
   knight: {
-    strongAgainst: 'Spearmen & Cavalry in Melee (Heavy Armor)'
+    strongAgainst: 'Spearmen, Axemen & Cavalry in Melee (Heavy Armor)'
+  },
+  ballista: {
+    strongAgainst: 'Knights (1.3× + Armor Pierce), Axemen & Cavalry (1.25×), Buildings (1.5×)',
+    vsUnit: {
+      knight:  { mult: 1.3, ignoreArmorRatio: 0.5 },
+      axeman:  { mult: 1.25 },
+      cavalry: { mult: 1.25 }
+    }
   },
   catapult: {
+    strongAgainst: 'Walls & Towers (3×), Buildings (2×)'
+  },
+  trebuchet: {
     strongAgainst: 'Walls & Towers (3×), Buildings (2×)'
   },
   ram: {
     strongAgainst: 'Walls & Towers (3×), Buildings (2×)'
   }
 };
+
 

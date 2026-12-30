@@ -16,9 +16,14 @@ import {
   WALL_SHAPES,
   SAVE_SLOT_COUNT,
   COMBAT_MATCHUPS,
+  RESEARCH_BRANCH_ORDER,
+  RESEARCH_BRANCHES,
+  RESEARCH_TREE,
+  RESEARCH_BRANCH_NODES,
   getTerrainSpriteFilename,
-  getUnitSpriteFilename
-} from './constants.js?v=20261228a';
+  getUnitSpriteFilename,
+  getBuildingSpriteFilename
+} from './constants.js?v=20261229b';
 import {
   createGameState,
   restartGameState,
@@ -29,6 +34,16 @@ import {
   getTileCharges,
   getBabyTurnsLeft,
   getEffectiveCost,
+  getEffectiveUnitCost,
+  getEffectiveBuildingCost,
+  getEffectiveUnitStats,
+  getEffectiveBuildingStats,
+  hasTech,
+  getTeamMilitaryArmorTier,
+  isUnitUnlockedForTeam,
+  getGrandAcademyStatus,
+  canResearchTech,
+  startResearch,
   canAfford,
   computeVisibility,
   canCombineUnits,
@@ -84,13 +99,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261228a';
-import { runAiTurn } from './ai.js?v=20261228a';
-import { VfxManager } from './vfx.js?v=20261228a';
-import { BattlefieldRenderer } from './renderer.js?v=20261228a';
-import { unitAudio } from './audio.js?v=20261228a';
+} from './engine.js?v=20261229b';
+import { runAiTurn } from './ai.js?v=20261229b';
+import { VfxManager } from './vfx.js?v=20261229b';
+import { BattlefieldRenderer } from './renderer.js?v=20261229b';
+import { unitAudio } from './audio.js?v=20261229b';
 
-const BUILD_ASSET_VERSION = '20261228a';
+const BUILD_ASSET_VERSION = '20261229b';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -1454,6 +1469,11 @@ async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
   if (cr.lootedCoins > 0) {
     vfx.addFloatingText(targetX, Math.max(0, targetY - 0.35), `+${cr.lootedCoins} 🪙 Looted!`, '#fde047', 1.15);
     addLog(`Plundered +${cr.lootedCoins} Coin from enemy Trade Donkey!`);
+  } else if (cr.academyDestroyed) {
+    vfx.spawnBurst(targetX, targetY, 'explosion');
+    vfx.addFloatingText(targetX, Math.max(0, targetY - 0.45), '🔥 Grand Academy Burned!', '#f87171', 1.25);
+    addLog('🔥 BURNING OF THE GRAND ACADEMY! The enemy Grand Academy was razed and can never be rebuilt!');
+    showEventBanner('🔥 Grand Academy Burned!', 'Enemy future research is permanently lost');
   } else {
     addLog(
       `${isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
@@ -2295,7 +2315,7 @@ function refreshHud() {
   // Wall Builder Mode Top Pill
   const wallBannerEl = document.getElementById('wallPaintBanner');
   if (wallBannerEl) {
-    const wc = getEffectiveCost(state, 1, BUILDING_TYPES.wall.cost);
+    const wc = getEffectiveBuildingCost(state, 1, 'wall');
     const wallTextEl = document.getElementById('wallPaintText');
     if (wallTextEl) {
       wallTextEl.textContent = `🧱 Wall Builder Mode (${wc.wood}🪵 ${wc.coin}🪙) — Tap green squares to build`;
@@ -2365,11 +2385,44 @@ function refreshHud() {
     endTurnBtn.disabled = !myTurn || !canEndTurn(state, 1).ok;
   }
 
+  // Grand Academy Quick-Access HUD Chip (visible once built, under construction, or destroyed)
+  const acChipEl = document.getElementById('academyHudChip');
+  const acChipIconEl = document.getElementById('academyHudChipIcon');
+  const acChipLabelEl = document.getElementById('academyHudChipLabel');
+  if (acChipEl && acChipIconEl && acChipLabelEl) {
+    const acSt = getGrandAcademyStatus(state, 1);
+    const showChip = acSt.standing || acSt.underConstruction || acSt.destroyed;
+    acChipEl.style.display = showChip ? '' : 'none';
+    acChipEl.classList.toggle('is-researching', Boolean(acSt.standing && acSt.active));
+    acChipEl.classList.toggle('is-burned', Boolean(acSt.destroyed));
+    if (acSt.destroyed) {
+      acChipIconEl.textContent = '🔥';
+      acChipLabelEl.textContent = 'Ruins';
+      acChipEl.title = 'Grand Academy Destroyed — Click to view kept research';
+    } else if (acSt.underConstruction) {
+      acChipIconEl.textContent = '🏛️';
+      acChipLabelEl.textContent = '1d';
+      acChipEl.title = 'Grand Academy under construction (completes next turn)';
+    } else if (acSt.active) {
+      const aNode = RESEARCH_TREE[acSt.active.id];
+      acChipIconEl.textContent = '🏛️';
+      acChipLabelEl.textContent = `${acSt.active.daysLeft}d`;
+      acChipEl.title = `Researching ${aNode ? aNode.name : ''} (${acSt.active.daysLeft}d left) · ${acSt.scrolls} Scrolls`;
+    } else if (acSt.standing) {
+      acChipIconEl.textContent = '🏛️';
+      acChipLabelEl.textContent = `📜${acSt.scrolls}`;
+      acChipEl.title = `Grand Academy · ${acSt.scrolls} Scroll${acSt.scrolls === 1 ? '' : 's'} (Next in ${acSt.daysUntilScroll}d)`;
+    }
+  }
+
   renderTopTerrainBar();
   renderUnitQuickPill(myTurn);
   renderTilePopover(myTurn);
   renderPopRosterPopover(myTurn);
   syncMovePopupPosition();
+  if (academyModalEl && academyModalEl.classList.contains('open')) {
+    renderAcademyModal();
+  }
 }
 
 const popRosterCursors = {};
@@ -2447,7 +2500,7 @@ function renderPopRosterPopover(myTurn) {
           ? `./assets/sprites/building_${fac.spritePrefix}_${row.key}.png`
           : row.key === 'donkey'
           ? `./assets/sprites/npc_trading_donkey.png?v=${BUILD_ASSET_VERSION}`
-          : `./assets/sprites/${getUnitSpriteFilename(p1.faction, row.key)}`;
+          : getResolvedUnitSpriteSrc(p1.faction, row.key, 1);
       const innerHtml = `
         <span class="pop-roster-left">
           <img class="pop-roster-thumb" src="${spriteSrc}" alt="${escapeHtml(row.label)}" />
@@ -2618,7 +2671,7 @@ function renderUnitQuickPill(myTurn) {
     const targetsCount = uiState.attackTargets ? uiState.attackTargets.length : 0;
 
     if (quickPillThumbEl) {
-      quickPillThumbEl.src = `./assets/sprites/${getUnitSpriteFilename(fObj.id, activeUnit.type)}`;
+      quickPillThumbEl.src = getResolvedUnitSpriteSrc(fObj.id, activeUnit.type, activeUnit.team);
       quickPillThumbEl.alt = uDef.name;
     }
     if (quickPillTitleEl) {
@@ -2783,7 +2836,7 @@ function renderUnitQuickPill(myTurn) {
       const uDef = UNIT_TYPES[enemyUnit.type];
       const fObj = FACTIONS[enemyUnit.faction];
       if (quickPillThumbEl) {
-        quickPillThumbEl.src = `./assets/sprites/${getUnitSpriteFilename(fObj.id, enemyUnit.type)}`;
+        quickPillThumbEl.src = getResolvedUnitSpriteSrc(fObj.id, enemyUnit.type, enemyUnit.team);
         quickPillThumbEl.alt = uDef.name;
       }
       if (quickPillTitleEl) {
@@ -2810,9 +2863,20 @@ function renderUnitQuickPill(myTurn) {
   }
 }
 
+function getResolvedUnitSpriteSrc(factionId, unitType, team = 1) {
+  const tier = state ? getTeamMilitaryArmorTier(state, team) : 'base';
+  const file = getUnitSpriteFilename(factionId, unitType, tier);
+  return `./assets/sprites/${file}?v=${BUILD_ASSET_VERSION}`;
+}
+
+function getResolvedBuildingSpriteSrc(factionId, buildingType, variant = 1) {
+  return `./assets/sprites/${getBuildingSpriteFilename(factionId, buildingType, variant)}?v=${BUILD_ASSET_VERSION}`;
+}
+
 function buildMarketSectionHtml(myTurn) {
   const rates = getMarketRates(state, 1);
   const r = state.players[1].resources;
+  const isFree = Boolean(rates.sell_meat.isFreeTrade);
   const items = [
     { key: 'sell_meat', label: `${rates.sell_meat.giveAmt} 🥩`, out: '+1 🪙', ok: r.meat >= rates.sell_meat.giveAmt },
     { key: 'sell_wood', label: `${rates.sell_wood.giveAmt} 🪵`, out: '+1 🪙', ok: r.wood >= rates.sell_wood.giveAmt },
@@ -2822,7 +2886,10 @@ function buildMarketSectionHtml(myTurn) {
 
   return `
     <div class="popover-market-section">
-      <div class="popover-section-label">Market</div>
+      <div class="popover-section-label" style="display:flex;align-items:center;justify-content:space-between;gap:6px;">
+        <span>Market</span>
+        ${isFree ? '<span style="color:#4ade80;font-size:0.66rem;font-weight:800;">✨ Free Trade 1:1 Ready</span>' : ''}
+      </div>
       <div class="market-grid">
         ${items
           .map(
@@ -2883,14 +2950,15 @@ function renderTilePopover(myTurn) {
     popoverTabsEl.classList.remove('has-tabs');
 
     if (myTurn && !mustSac && canPlaceWallAt(state, 1, x, y)) {
-      const wc = getEffectiveCost(state, 1, BUILDING_TYPES.wall.cost);
+      const wc = getEffectiveBuildingCost(state, 1, 'wall');
+      const wStats = getEffectiveBuildingStats(state, 1, 'wall');
       const ok = canAfford(state, 1, wc);
       const isForest = state.grid[y][x] === 'forest';
       popoverHeaderEl.innerHTML = `
         <div class="popover-entity-row">
           <img class="entity-thumb" src="./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}" alt="Stone Wall" />
           <div>
-            <div class="popover-entity-title">Stone Wall · 10 HP</div>
+            <div class="popover-entity-title">Stone Wall · ${wStats.hp} HP · 🛡️${wStats.armor}</div>
             <div class="popover-entity-sub">
               ${isForest ? 'Clears Forest into Plains · Blocks movement' : 'Instant barrier in Line of Sight'}
             </div>
@@ -3018,22 +3086,24 @@ function renderTilePopover(myTurn) {
         ? `<div><span class="counter-pill">⚔️ Strong vs: ${escapeHtml(matchupInfo.strongAgainst)}</span></div>`
         : '';
 
+    const uEff = getEffectiveUnitStats(state, visUnit.team, visUnit.type) || uDef;
+    const uMaxHp = visUnit.maxHp || uEff.hp || uDef.hp;
     const dimThumb = visUnit.team === 1 && visUnit.acted && !uDef.automated;
     popoverHeaderEl.innerHTML = `
       <div class="popover-entity-row">
-        <img class="entity-thumb" src="./assets/sprites/${getUnitSpriteFilename(fObj.id, visUnit.type)}" alt="${escapeHtml(uDef.name)}" style="${dimThumb ? 'filter:grayscale(1) brightness(0.65);' : ''}" />
+        <img class="entity-thumb" src="${getResolvedUnitSpriteSrc(fObj.id, visUnit.type, visUnit.team)}" alt="${escapeHtml(uDef.name)}" style="${dimThumb ? 'filter:grayscale(1) brightness(0.65);' : ''}" />
         <div>
-          <div class="popover-entity-title">${escapeHtml(uDef.name)} · ${visUnit.hp}/${uDef.hp} HP</div>
+          <div class="popover-entity-title">${escapeHtml(uDef.name)} · ${visUnit.hp}/${uMaxHp} HP</div>
           <div class="popover-entity-sub">${actSummary}${statusTextHtml}</div>
           ${actDetailHtml}
         </div>
       </div>
       <div class="stat-pills">
-        <span class="stat-pill">Power: ${uDef.power}</span>
-        <span class="stat-pill">Armor: ${uDef.armor}</span>
-        <span class="stat-pill">Move: ${uDef.move}</span>
-        <span class="stat-pill">Range: ${uDef.maxRange > 0 ? (uDef.minRange === uDef.maxRange ? uDef.maxRange : `${uDef.minRange}–${uDef.maxRange}`) : '—'}</span>
-        <span class="stat-pill">Sight: ${uDef.vision}</span>
+        <span class="stat-pill">Power: ${uEff.power}</span>
+        <span class="stat-pill">Armor: ${uEff.armor}</span>
+        <span class="stat-pill">Move: ${uEff.move}</span>
+        <span class="stat-pill">Range: ${uEff.maxRange > 0 ? (uEff.minRange === uEff.maxRange ? uEff.maxRange : `${uEff.minRange}–${uEff.maxRange}`) : '—'}</span>
+        <span class="stat-pill">Sight: ${uEff.vision}</span>
       </div>
       ${strongAgainstHtml}
     `;
@@ -3060,19 +3130,17 @@ function renderTilePopover(myTurn) {
             ? BUILDING_TYPES[fc.defenderType]?.name || 'Structure'
             : UNIT_TYPES[fc.defenderType]?.name || 'Unit';
           const defHp = defUnit
-            ? `${defUnit.hp}/${UNIT_TYPES[defUnit.type]?.hp || 10}`
+            ? `${defUnit.hp}/${defUnit.maxHp || UNIT_TYPES[defUnit.type]?.hp || 10}`
             : defBldg
-            ? `${defBldg.hp}/${BUILDING_TYPES[defBldg.type]?.hp || 10}`
+            ? `${defBldg.hp}/${defBldg.maxHp || BUILDING_TYPES[defBldg.type]?.hp || 10}`
             : `${fc.defenderStartHp}`;
-          const defSprite = fc.isBuilding
+          const defSpriteSrc = fc.isBuilding
             ? fc.defenderType === 'wall'
-              ? `building_wall_straight.png?v=${BUILD_ASSET_VERSION}`
+              ? `./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}`
               : fc.defenderType === 'gate'
-              ? `building_wall_gate_closed.png?v=${BUILD_ASSET_VERSION}`
-              : fc.defenderType === 'house'
-              ? `building_${defFac.spritePrefix}_house_${defBldg?.variant === 2 ? 2 : 1}.png`
-              : `building_${defFac.spritePrefix}_${fc.defenderType}.png`
-            : getUnitSpriteFilename(defFac.id, fc.defenderType);
+              ? `./assets/sprites/building_wall_gate_closed.png?v=${BUILD_ASSET_VERSION}`
+              : getResolvedBuildingSpriteSrc(defFac.id, fc.defenderType, defBldg?.variant === 2 ? 2 : 1)
+            : getResolvedUnitSpriteSrc(defFac.id, fc.defenderType, fc.defenderTeam);
           const dmgTag = fc.defenderDestroyed
             ? `-${fc.damage} HP · KO!`
             : fc.counterDamage > 0
@@ -3081,7 +3149,7 @@ function renderTilePopover(myTurn) {
           atkBtns.push(`
             <button type="button" class="action-item-btn" data-card-attack="${tgt.x},${tgt.y}" style="border-color:rgba(248,113,113,0.55);background:rgba(127,29,29,0.34);">
               <span class="action-item-left">
-                <img src="./assets/sprites/${defSprite}" alt="${escapeHtml(defName)}" />
+                <img src="${defSpriteSrc}" alt="${escapeHtml(defName)}" />
                 <span>
                   <strong style="display:block;font-size:0.8rem;color:#fecaca;">⚔️ Attack ${escapeHtml(defName)}</strong>
                   <span style="font-size:0.7rem;color:#fca5a5;">Enemy (${defHp} HP)</span>
@@ -3146,25 +3214,26 @@ function renderTilePopover(myTurn) {
       // Villager construction options
       const buildOptions = getBuildableByVillager(state, visUnit.id);
       if (buildOptions.length > 0) {
-        const discount = state.players[1].costDiscountActive;
+        const discount = state.players[1].costDiscountActive || hasTech(state, 1, 'eco_5');
         const nextHouseVar = ((state.players[1].houseVariantSeq || 0) % 2) + 1;
         actionBlocks.push(
           buildOptions
             .map(bKey => {
               const bDef = BUILDING_TYPES[bKey];
-              const cost = getEffectiveCost(state, 1, bDef.cost);
+              const cost = getEffectiveBuildingCost(state, 1, bKey);
               const popCost = bDef.popCost || 0;
               const popOk = !(popCost > 0 && pop.current + popCost > pop.cap);
               const ok = canAfford(state, 1, cost) && popOk;
-              const bSprite =
-                bKey === 'house'
-                  ? `building_${fObj.spritePrefix}_house_${nextHouseVar}.png`
-                  : `building_${fObj.spritePrefix}_${bKey}.png`;
+              const bSpriteSrc = getResolvedBuildingSpriteSrc(fObj.id, bKey, nextHouseVar);
               const subText =
                 bKey === 'house'
                   ? '+5 Pop Cap · 1-turn build · Plains only'
                   : bKey === 'town'
                   ? '+3 Pop Cap · 1-turn build · Frees Villager'
+                  : bKey === 'grand_academy'
+                  ? 'Unique landmark · Awards Scrolls · Cannot rebuild if lost!'
+                  : bKey === 'sheep_pasture'
+                  ? 'Destructible · +2 Meat/d unharvested (max 10)'
                   : popCost > 0
                   ? !popOk
                     ? `Uses ${popCost} Pop · Pop Full (${pop.current}/${pop.cap})`
@@ -3173,7 +3242,7 @@ function renderTilePopover(myTurn) {
               return `
                 <button type="button" class="action-item-btn" data-vbuild="${bKey}" ${!ok ? 'disabled' : ''}>
                   <span class="action-item-left">
-                    <img src="./assets/sprites/${bSprite}" alt="${escapeHtml(bDef.name)}" />
+                    <img src="${bSpriteSrc}" alt="${escapeHtml(bDef.name)}" />
                     <span>
                       <strong style="display:block;font-size:0.8rem;">Build ${escapeHtml(bDef.name)}</strong>
                       <span style="font-size:0.7rem;color:var(--text-muted);">${subText}</span>
@@ -3195,7 +3264,7 @@ function renderTilePopover(myTurn) {
               (p, idx) => `
               <button type="button" class="action-item-btn" data-unload="${idx}" ${drops.length === 0 ? 'disabled' : ''}>
                 <span class="action-item-left">
-                  <img src="./assets/sprites/${getUnitSpriteFilename(fObj.id, p.type)}" alt="${p.type}" />
+                  <img src="${getResolvedUnitSpriteSrc(fObj.id, p.type, 1)}" alt="${p.type}" />
                   <span><strong>Unload ${escapeHtml(UNIT_TYPES[p.type].name)}</strong> (${p.hp}/10 HP)</span>
                 </span>
                 <span class="cost-tag">Select Tile</span>
@@ -3289,21 +3358,21 @@ function renderTilePopover(myTurn) {
     };
 
     const bDef = BUILDING_TYPES[bldg.type];
+    const bEff = getEffectiveBuildingStats(state, bldg.team, bldg.type) || bDef;
+    const bMaxHp = bldg.maxHp || bEff.hp || bDef.hp;
     const fObj = FACTIONS[bldg.faction];
     const isOccupiedGate = bldg.type === 'gate' && Boolean(unit);
     const houseVar = bldg.variant === 2 ? 2 : 1;
-    const bSprite =
+    const bSpriteSrc =
       bldg.type === 'wall'
-        ? `building_wall_straight.png?v=${BUILD_ASSET_VERSION}`
+        ? `./assets/sprites/building_wall_straight.png?v=${BUILD_ASSET_VERSION}`
         : bldg.type === 'gate'
         ? isOccupiedGate
-          ? `building_wall_gate_open.png?v=${BUILD_ASSET_VERSION}`
-          : `building_wall_gate_closed.png?v=${BUILD_ASSET_VERSION}`
+          ? `./assets/sprites/building_wall_gate_open.png?v=${BUILD_ASSET_VERSION}`
+          : `./assets/sprites/building_wall_gate_closed.png?v=${BUILD_ASSET_VERSION}`
         : bldg.underConstruction
-        ? 'building_under_construction.png'
-        : bldg.type === 'house'
-        ? `building_${fObj.spritePrefix}_house_${houseVar}.png`
-        : `building_${fObj.spritePrefix}_${bldg.type}.png`;
+        ? './assets/sprites/building_under_construction.png'
+        : getResolvedBuildingSpriteSrc(fObj.id, bldg.type, houseVar);
 
     const ownerNote = bldg.team === 1 ? 'Your Structure' : `Enemy (${fObj.name})`;
     const donkeySpawnNote =
@@ -3329,39 +3398,64 @@ function renderTilePopover(myTurn) {
             getGateOrientation(state, bldg) === 'vertical' ? 'Vertical' : 'Horizontal'
           })</span>`
         : '';
+    const pasturePill =
+      bldg.type === 'sheep_pasture' && !bldg.underConstruction
+        ? `<span class="stat-pill" style="color:#86efac;border-color:rgba(74,222,128,0.45);">🐑 ${bldg.meatCharges || 0}/${bDef.maxMeat || 10} Meat (+2/d unworked)</span>`
+        : '';
+    const towerRangePill =
+      bldg.type === 'tower' && !bldg.underConstruction
+        ? `<span class="stat-pill" style="color:#bae6fd;border-color:rgba(56,189,248,0.45);">Range ${bEff.minRange}–${bEff.maxRange} · Pwr ${bEff.power}</span>`
+        : '';
 
     popoverHeaderEl.innerHTML = `
       <div class="popover-entity-row">
-        <img class="entity-thumb" src="./assets/sprites/${bSprite}" alt="${escapeHtml(bDef.name)}" />
+        <img class="entity-thumb" src="${bSpriteSrc}" alt="${escapeHtml(bDef.name)}" />
         <div>
-          <div class="popover-entity-title">${escapeHtml(bDef.name)} · ${bldg.hp}/${bDef.hp} HP</div>
+          <div class="popover-entity-title">${escapeHtml(bDef.name)} · ${bldg.hp}/${bMaxHp} HP</div>
           <div class="popover-entity-sub">${escapeHtml(ownerNote)}${buildStateNote}</div>
         </div>
       </div>
       <div class="stat-pills">
-        <span class="stat-pill">Armor: ${bDef.armor}</span>
-        <span class="stat-pill">Cover: ${'★'.repeat(bDef.stars) || '0★'}</span>
+        <span class="stat-pill">Armor: ${bEff.armor}</span>
+        <span class="stat-pill">Cover: ${'★'.repeat(bEff.stars) || '0★'}</span>
         ${popPill}
         ${popCostPill}
         ${gatePill}
+        ${pasturePill}
+        ${towerRangePill}
       </div>
     `;
 
     const bBlocks = [];
+    if (bldg.team === 1 && bldg.type === 'grand_academy') {
+      const acSt = getGrandAcademyStatus(state, 1);
+      const acSub = bldg.underConstruction
+        ? 'Completes next turn (+1 Scroll on completion)'
+        : acSt.active
+        ? `Researching ${RESEARCH_TREE[acSt.active.id]?.name || ''} (${acSt.active.daysLeft}d left) · ${acSt.scrolls} Scrolls`
+        : `${acSt.scrolls} Scroll${acSt.scrolls === 1 ? '' : 's'} ready · Next Scroll in ${acSt.daysUntilScroll}d`;
+      bBlocks.push(`
+        <button id="openAcademyFromPopoverBtn" type="button" class="btn btn-gold" style="width:100%;padding:9px 12px;">
+          🏛️ Open Research Skill Tree (${acSt.scrolls} 📜)
+        </button>
+        <div class="pop-cap-notice-card" style="border-color:rgba(229,179,75,0.42);color:#fde68a;">
+          ${escapeHtml(acSub)} · Defend carefully — cannot be rebuilt if destroyed!
+        </div>`);
+    }
+
     if (myTurn && !mustSac && bldg.team === 1) {
       // 0. Damaged Building Repair Option / Cost Preview (excludes impassable & unrepairable Walls/Gates)
-      const bMaxHp = bldg.maxHp || bDef.hp;
       if (!bldg.underConstruction && !bldg.underRepair && !bDef.impassable && !bDef.unrepairable && bldg.hp < bMaxHp) {
         const villagerRepair =
           unit && unit.team === 1 && unit.type === 'villager' && !unit.acted
             ? getRepairableBuildingForVillager(state, unit.id)
             : null;
         if (villagerRepair) {
-          const discount = state.players[1].costDiscountActive;
+          const discount = state.players[1].costDiscountActive || hasTech(state, 1, 'sci_2');
           bBlocks.push(`
             <button id="repairBldgBtn" type="button" class="action-item-btn" ${!villagerRepair.affordable ? 'disabled' : ''}>
               <span class="action-item-left">
-                <img src="./assets/sprites/${bSprite}" alt="${escapeHtml(bDef.name)}" />
+                <img src="${bSpriteSrc}" alt="${escapeHtml(bDef.name)}" />
                 <span>
                   <strong style="display:block;font-size:0.8rem;">🔧 Repair ${escapeHtml(bDef.name)} (${bldg.hp} → ${bMaxHp} HP)</strong>
                   <span style="font-size:0.7rem;color:var(--text-muted);">1-turn repair · Uses Villager on tile</span>
@@ -3380,9 +3474,9 @@ function renderTilePopover(myTurn) {
         }
       }
 
-      // 1. Unit Training Options
+      // 1. Unit Training Options (includes research-locked previews)
       if (!bldg.underConstruction && !bldg.acted && bDef.spawns.length > 0 && !unit) {
-        const discount = state.players[1].costDiscountActive;
+        const discount = state.players[1].costDiscountActive || hasTech(state, 1, 'mil_3') || hasTech(state, 1, 'mil_7');
         if (pop.atCap) {
           bBlocks.push(`
             <div class="pop-cap-notice-card">
@@ -3393,32 +3487,39 @@ function renderTilePopover(myTurn) {
           bDef.spawns
             .map(uKey => {
               const uDef = UNIT_TYPES[uKey];
-              const cost = getEffectiveCost(state, 1, uDef.cost);
-              const ok = canAfford(state, 1, cost) && !pop.atCap;
+              const uEff = getEffectiveUnitStats(state, 1, uKey) || uDef;
+              const unlocked = isUnitUnlockedForTeam(state, 1, uKey);
+              const cost = getEffectiveUnitCost(state, 1, uKey);
+              const ok = unlocked && canAfford(state, 1, cost) && !pop.atCap;
+              const reqNode = uDef.requiresTech ? RESEARCH_TREE[uDef.requiresTech] : null;
+              const subLine = unlocked
+                ? `Pwr ${uEff.power} · Arm ${uEff.armor} · Mv ${uEff.move}${uDef.ranged ? ` · Rng ${uEff.minRange}–${uEff.maxRange}` : ''}`
+                : `🔒 Requires ${reqNode ? reqNode.name : 'Grand Academy'} research`;
               return `
                 <button type="button" class="action-item-btn" data-spawn="${uKey}" ${!ok ? 'disabled' : ''}>
                   <span class="action-item-left">
-                    <img src="./assets/sprites/${getUnitSpriteFilename(fObj.id, uKey)}" alt="${escapeHtml(uDef.name)}" />
+                    <img src="${getResolvedUnitSpriteSrc(fObj.id, uKey, 1)}" alt="${escapeHtml(uDef.name)}" style="${unlocked ? '' : 'filter:grayscale(1) opacity(0.6);'}" />
                     <span>
-                      <strong style="display:block;font-size:0.8rem;">Train ${escapeHtml(uDef.name)}</strong>
-                      <span style="font-size:0.7rem;color:var(--text-muted);">Pwr ${uDef.power} · Arm ${uDef.armor} · Mv ${uDef.move}</span>
+                      <strong style="display:block;font-size:0.8rem;">${unlocked ? `Train ${escapeHtml(uDef.name)}` : `🔒 ${escapeHtml(uDef.name)}`}</strong>
+                      <span style="font-size:0.7rem;color:var(--text-muted);">${escapeHtml(subLine)}</span>
                     </span>
                   </span>
-                  <span class="cost-tag ${discount ? 'discounted' : ''}">${cost.meat}🥩 ${cost.coin}🪙</span>
+                  <span class="cost-tag ${discount && unlocked ? 'discounted' : ''}">${cost.meat}🥩 ${cost.coin}🪙</span>
                 </button>`;
             })
             .join('')
         );
       }
 
-      // 1b. Kingdom Trade Donkey Caravan at Headquarters (max 1 per player, 2-day spawn, requires N Towns)
+      // 1b. Kingdom Trade Donkey Caravan at Headquarters (max 1 per player, 2-day spawn or 1-day with Armored Caravans)
       if (!bldg.underConstruction && bldg.type === 'hq') {
         const dk = getDonkeySpawnStatus(state, 1);
         const discount = state.players[1].costDiscountActive;
+        const dkMaxHp = getEffectiveUnitStats(state, 1, 'donkey')?.hp || UNIT_TYPES.donkey.hp;
         if (dk.activeDonkey) {
           bBlocks.push(`
             <div class="pop-cap-notice-card" style="border-color:rgba(250,204,21,0.45);color:#fef08a;">
-              🫏 Trade Donkey Active (${dk.activeDonkey.hp}/${UNIT_TYPES.donkey.hp} HP) — Carrying +${dk.activeDonkey.routeReward || 2}🪙 on route (Max 1 · Uses 1 Pop).
+              🫏 Trade Donkey Active (${dk.activeDonkey.hp}/${dkMaxHp} HP) — Carrying +${dk.activeDonkey.routeReward || 2}🪙 on route (Max 1 · Uses 1 Pop).
             </div>`);
         } else if (dk.spawning) {
           bBlocks.push(`
@@ -3429,10 +3530,10 @@ function renderTilePopover(myTurn) {
           const dkSub = !dk.meetsTownReq
             ? `Hold ${dk.requiredTowns} Towns to unlock (${dk.ownedTowns}/${dk.requiredTowns} held)`
             : dk.hqBusy
-            ? 'HQ already acted this turn · 2-day spawn · 1 Pop'
+            ? `HQ already acted this turn · ${dk.spawnTurns}-day spawn · 1 Pop`
             : dk.atPopCap
-            ? `Pop Full (${pop.current}/${pop.cap}) · 2-day spawn · 1 Pop`
-            : `2-day spawn · 1 Pop · Auto-trades (${dk.ownedTowns}/${dk.requiredTowns} Towns)`;
+            ? `Pop Full (${pop.current}/${pop.cap}) · ${dk.spawnTurns}-day spawn · 1 Pop`
+            : `${dk.spawnTurns}-day spawn · 1 Pop · Auto-trades (${dk.ownedTowns}/${dk.requiredTowns} Towns)`;
           bBlocks.push(`
             <button id="spawnDonkeyBtn" type="button" class="action-item-btn" ${!dk.canSpawn ? 'disabled' : ''}>
               <span class="action-item-left">
@@ -3526,6 +3627,11 @@ function renderTilePopover(myTurn) {
       const [tx, ty] = btn.dataset.cardAttack.split(',').map(Number);
       await executeConfirmedAttack(visUnit.id, tx, ty, false);
     });
+  });
+
+  document.getElementById('openAcademyFromPopoverBtn')?.addEventListener('click', () => {
+    uiState.popoverOpen = false;
+    openAcademyModal();
   });
 
   document.getElementById('repairBldgBtn')?.addEventListener('click', () => {
@@ -4012,6 +4118,23 @@ function showTurnStartPopups(team) {
       vfx.addFloatingText(ev.x, Math.max(0, ev.y - 0.25), `🫏 +${ev.amount} 🪙`, '#fde047', 1.15);
       const hubLabel = ev.hubType === 'hq' ? 'Headquarters' : 'Town';
       addLog(`🫏 Trade Donkey completed route to ${hubLabel} for +${ev.amount} Coin!`);
+    } else if (ev.type === 'academy_complete' && team === 1) {
+      vfx.spawnBurst(ev.x, ev.y, 'sparks');
+      vfx.addFloatingText(ev.x, Math.max(0, ev.y - 0.3), '🏛️ +1 📜 Scroll!', '#fcd34d', 1.2);
+      addLog(`🏛️ Grand Academy completed! +1 Scroll awarded (next Scroll in ${ev.nextInDays || 5}d).`);
+    } else if (ev.type === 'scroll_awarded' && team === 1) {
+      vfx.spawnBurst(ev.x, ev.y, 'sparks');
+      vfx.addFloatingText(ev.x, Math.max(0, ev.y - 0.25), '+1 📜 Scroll!', '#fcd34d', 1.15);
+      addLog(`📜 Grand Academy awarded +1 Scroll! (${ev.scrolls} available · next in ${ev.nextInDays}d).`);
+    } else if (ev.type === 'research_complete' && team === 1) {
+      const acB = state.buildings.find(b => b.team === 1 && b.type === 'grand_academy');
+      if (acB) {
+        vfx.spawnBurst(acB.x, acB.y, 'sparks');
+        vfx.addFloatingText(acB.x, Math.max(0, acB.y - 0.35), `✨ ${ev.techName}!`, '#38bdf8', 1.2);
+      }
+      addLog(`✨ Research Complete: ${ev.techName}! Benefits applied retroactively.`);
+    } else if (ev.type === 'pasture_regen' && team === 1) {
+      vfx.addFloatingText(ev.x, ev.y, `+${ev.amount} 🐑`, '#86efac', 0.85);
     } else if (ev.type === 'over_cap_grace' && team === 1) {
       addLog(`⚠️ Over Population Cap (${ev.current}/${ev.cap}) — 1 Turn Grace to build Houses or Towns!`);
     } else if (ev.type === 'must_sacrifice' && team === 1) {
@@ -4500,6 +4623,11 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
         if (cr.lootedCoins > 0) {
           vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.35), `AI +${cr.lootedCoins} 🪙 Plundered!`, '#f87171', 1.1);
           addLog(`AI destroyed your Trade Donkey and plundered +${cr.lootedCoins} Coin!`);
+        } else if (cr.academyDestroyed) {
+          vfx.spawnBurst(cr.targetX, cr.targetY, 'explosion');
+          vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.45), '🔥 Grand Academy Burned!', '#f87171', 1.25);
+          addLog('🔥 TRAGEDY! AI burned your Grand Academy — it cannot be rebuilt! Unlocked tech remains active.');
+          showEventBanner('🔥 Your Grand Academy Burned!', 'Future research is permanently lost');
         } else {
           addLog(
             `AI ${cr.isTower ? 'Guard Tower' : UNIT_TYPES[cr.attackerType].name} hit ${
@@ -4895,6 +5023,328 @@ document.getElementById('startMatchBtn').addEventListener('click', () => {
     aiDifficulty: chosenAiDifficulty,
     aiPlaystyle: chosenAiPlaystyle
   });
+});
+
+// ==================== GRAND ACADEMY SKILL TREE MODAL ====================
+const academyModalEl = document.getElementById('academyModal');
+const academyModalBoxEl = document.getElementById('academyModalBox');
+const academyTreeGridEl = document.getElementById('academyTreeGrid');
+let academySelectedTechId = 'eco_1';
+let academyMobileBranch = 'economy';
+
+function showEventBanner(title, subtitle) {
+  const banner = document.getElementById('turnBanner');
+  const tEl = document.getElementById('turnBannerTitle');
+  const sEl = document.getElementById('turnBannerSub');
+  if (!banner || !tEl || !sEl) return;
+  tEl.textContent = title;
+  sEl.textContent = subtitle || '';
+  banner.classList.add('open');
+  setTimeout(() => banner.classList.remove('open'), 2600);
+}
+
+const ACADEMY_SVG_ICONS = {
+  // Economy
+  market: '<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 9l2-5h14l2 5"/><path d="M3 9a3 3 0 0 0 6 0 3 3 0 0 0 6 0 3 3 0 0 0 6 0"/><path d="M5 12v8h14v-8"/><path d="M10 20v-5h4v5"/></svg>',
+  tools: '<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 4l6 6-3 3-6-6 3-3z"/><path d="M11 7L4 14l2 2 7-7"/><path d="M4 20l4-4"/></svg>',
+  forestry: '<svg viewBox="0 0 24 24" fill="none" stroke="#4ade80" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l-5 7h3l-4 6h12l-4-6h3l-5-7z"/><path d="M12 16v5"/></svg>',
+  caravan: '<svg viewBox="0 0 24 24" fill="none" stroke="#fbbf24" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 15V9a5 5 0 0 1 5-5h6a5 5 0 0 1 5 5v6H4z"/><circle cx="8" cy="18" r="2.2"/><circle cx="16" cy="18" r="2.2"/></svg>',
+  trade: '<svg viewBox="0 0 24 24" fill="none" stroke="#fde047" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v18"/><path d="M5 7h14"/><path d="M5 7l-2.5 6a3 3 0 0 0 5 0L5 7z"/><path d="M19 7l-2.5 6a3 3 0 0 0 5 0L19 7z"/><path d="M8 21h8"/></svg>',
+  husbandry: '<svg viewBox="0 0 24 24" fill="none" stroke="#86efac" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 14a3.5 3.5 0 0 1 0-6.5A4 4 0 0 1 14.5 6 3.5 3.5 0 0 1 19 10.5 3.5 3.5 0 0 1 17 16H8a3 3 0 0 1-1-2z"/><path d="M9 16v4M15 16v4"/><circle cx="17.5" cy="10.5" r="0.8" fill="#86efac"/></svg>',
+  mining: '<svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 19l6-12 4 6 3-4 5 10H3z"/><circle cx="12" cy="15.5" r="1.4" fill="#fcd34d" stroke="none"/><circle cx="16" cy="16.5" r="1.2" fill="#fcd34d" stroke="none"/></svg>',
+  // Military
+  bronze: '<svg viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polygon points="6,15 10,8 18,8 14,15"/><polygon points="6,15 14,15 16,18 4,18"/><line x1="18" y1="8" x2="16" y2="18"/></svg>',
+  archery: '<svg viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 4c7 2 10 10 8 16"/><line x1="6" y1="4" x2="14" y2="20"/><line x1="4" y1="15" x2="19" y2="6"/><polyline points="15,6 19,6 18,10"/></svg>',
+  conscription: '<svg viewBox="0 0 24 24" fill="none" stroke="#fca5a5" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="8" cy="7" r="2.2"/><circle cx="16" cy="7" r="2.2"/><path d="M4 20v-4a4 4 0 0 1 8 0v4"/><path d="M12 20v-4a4 4 0 0 1 8 0v4"/><line x1="12" y1="3" x2="12" y2="14"/></svg>',
+  march: '<svg viewBox="0 0 24 24" fill="none" stroke="#fb923c" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 4v9l-2 4h12l2-3-5-2V4H7z"/><path d="M3 10h2M3 14h2"/></svg>',
+  fortified_units: '<svg viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6l7-3z"/><path d="M12 7v10M8.5 11h7"/></svg>',
+  iron: '<svg viewBox="0 0 24 24" fill="none" stroke="#cbd5e1" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13h16l-2 4H6l-2-4z"/><path d="M8 17l-1 3h10l-1-3"/><path d="M11 4l6 4-2 2-6-4 2-2z"/><path d="M12 8l-3 5"/></svg>',
+  doctrine: '<svg viewBox="0 0 24 24" fill="none" stroke="#ef4444" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3v18"/><path d="M6 4h12l-2.5 4.5L18 13H6"/><circle cx="11" cy="8.5" r="1.4" fill="#fcd34d" stroke="none"/></svg>',
+  // Science
+  cartography: '<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="8"/><polygon points="12,6 14,12 12,18 10,12" fill="#38bdf8" fill-opacity="0.3"/></svg>',
+  masonry: '<svg viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="6" width="18" height="4"/><rect x="3" y="10" width="9" height="4"/><rect x="12" y="10" width="9" height="4"/><rect x="3" y="14" width="18" height="4"/></svg>',
+  engineering: '<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.5"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg>',
+  ballistics: '<svg viewBox="0 0 24 24" fill="none" stroke="#7dd3fc" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 17h16"/><circle cx="8" cy="18" r="2"/><circle cx="16" cy="18" r="2"/><path d="M7 16l8-9"/><circle cx="16" cy="6" r="2.2"/></svg>',
+  citadel: '<svg viewBox="0 0 24 24" fill="none" stroke="#93c5fd" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V8h3V5h3v3h4V5h3v3h3v12H4z"/><path d="M10 20v-5h4v5"/></svg>',
+  alchemy: '<svg viewBox="0 0 24 24" fill="none" stroke="#c084fc" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 3h6"/><path d="M10 3v5l-5 9a2 2 0 0 0 1.7 3h10.6A2 2 0 0 0 19 17l-5-9V3"/><path d="M7.5 15h9" stroke="#38bdf8"/></svg>',
+  siegecraft: '<svg viewBox="0 0 24 24" fill="none" stroke="#38bdf8" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 20l6-14 6 14"/><path d="M4 20h16"/><path d="M7 11l11-5"/><rect x="5" y="11" width="3.5" height="4.5" fill="#38bdf8" fill-opacity="0.3"/></svg>'
+};
+
+function getAcademyNodeState(acSt, techId) {
+  if (acSt.unlocked.includes(techId)) return 'unlocked';
+  if (acSt.active && acSt.active.id === techId) return 'researching';
+  const node = RESEARCH_TREE[techId];
+  const prereqOk = !node.requires || acSt.unlocked.includes(node.requires);
+  if (!acSt.destroyed && acSt.standing && !acSt.active && prereqOk) return 'available';
+  return 'locked';
+}
+
+function openAcademyModal() {
+  if (!state || !academyModalEl) return;
+  closeMenuDrawer();
+  uiState.popRosterOpen = false;
+  // Auto-focus currently researching node, or first available node, or keep previous selection
+  const acSt = getGrandAcademyStatus(state, 1);
+  if (acSt.active && RESEARCH_TREE[acSt.active.id]) {
+    academySelectedTechId = acSt.active.id;
+    academyMobileBranch = RESEARCH_TREE[acSt.active.id].branch;
+  } else if (!RESEARCH_TREE[academySelectedTechId]) {
+    academySelectedTechId = 'eco_1';
+  }
+  renderAcademyModal();
+  academyModalEl.classList.add('open');
+}
+
+function closeAcademyModal() {
+  if (!academyModalEl) return;
+  academyModalEl.classList.remove('open');
+}
+
+function renderAcademyModal() {
+  if (!state || !academyModalEl || !academyTreeGridEl) return;
+  const acSt = getGrandAcademyStatus(state, 1);
+  const p1 = state.players[1];
+  const myTurn = state.activeTeam === 1 && !aiPlaybackRunning && !state.winner;
+
+  academyModalBoxEl?.classList.toggle('is-burned', acSt.destroyed);
+  const emblemEl = document.getElementById('academyHeaderEmblem');
+  const titleEl = document.getElementById('academyModalTitle');
+  const statusEl = document.getElementById('academyStatusBadge');
+  const scrollsEl = document.getElementById('academyScrollsSummary');
+  const resStripEl = document.getElementById('academyHeaderResources');
+
+  if (emblemEl) emblemEl.textContent = acSt.destroyed ? '🔥' : '🏛️';
+  if (titleEl) titleEl.textContent = acSt.destroyed ? 'RUINS OF THE GRAND ACADEMY' : 'GRAND ACADEMY';
+  if (statusEl) {
+    if (acSt.destroyed) {
+      statusEl.textContent = 'Destroyed · Cannot Rebuild';
+      statusEl.className = 'academy-status-badge burned';
+    } else if (acSt.underConstruction) {
+      statusEl.textContent = 'Under Construction (1d)';
+      statusEl.className = 'academy-status-badge building';
+    } else if (acSt.standing) {
+      statusEl.textContent = 'Active';
+      statusEl.className = 'academy-status-badge active';
+    } else {
+      statusEl.textContent = 'Not Built Yet';
+      statusEl.className = 'academy-status-badge building';
+    }
+  }
+  if (scrollsEl) {
+    if (acSt.destroyed) {
+      scrollsEl.textContent = '0 Scrolls · Generation Halted';
+    } else if (acSt.underConstruction) {
+      scrollsEl.textContent = '1 Scroll upon completion next turn';
+    } else if (acSt.standing) {
+      const pace = acSt.nextCadenceDays === 10 ? '10d late pace' : '5d pace';
+      scrollsEl.textContent = `${acSt.scrolls} Scroll${acSt.scrolls === 1 ? '' : 's'} · Next in ${acSt.daysUntilScroll}d (${pace})`;
+    } else {
+      scrollsEl.textContent = 'Build Grand Academy to earn Scrolls';
+    }
+  }
+  if (resStripEl) {
+    resStripEl.innerHTML = `
+      <span><img src="./assets/sprites/icon_resource_coin.png" alt="Coin" />${p1.resources.coin}</span>
+      <span><img src="./assets/sprites/icon_resource_wood.png" alt="Wood" />${p1.resources.wood}</span>
+      <span><img src="./assets/sprites/icon_resource_meat.png" alt="Meat" />${p1.resources.meat}</span>
+    `;
+  }
+
+  // Active Research Progress Strip & Burned Banner
+  const progStrip = document.getElementById('academyProgressStrip');
+  const burnedStrip = document.getElementById('academyBurnedStrip');
+  if (burnedStrip) burnedStrip.style.display = acSt.destroyed ? '' : 'none';
+  if (progStrip) {
+    if (!acSt.destroyed && acSt.active && RESEARCH_TREE[acSt.active.id]) {
+      const rNode = RESEARCH_TREE[acSt.active.id];
+      const totalD = rNode.days || 1;
+      const donePct = Math.max(18, Math.min(92, Math.round(((totalD - acSt.active.daysLeft + 0.5) / totalD) * 100)));
+      progStrip.style.display = '';
+      document.getElementById('academyProgressLabel').textContent =
+        `Researching: ${rNode.name} — ${acSt.active.daysLeft} day${acSt.active.daysLeft === 1 ? '' : 's'} left`;
+      document.getElementById('academyProgressFill').style.width = `${donePct}%`;
+    } else {
+      progStrip.style.display = 'none';
+    }
+  }
+
+  // Mobile Branch Tabs
+  document.querySelectorAll('[data-academy-tab]').forEach(tabBtn => {
+    const bId = tabBtn.dataset.academyTab;
+    const isAct = academyMobileBranch === bId;
+    const doneCnt = RESEARCH_BRANCH_NODES[bId].filter(id => acSt.unlocked.includes(id)).length;
+    tabBtn.textContent = `${RESEARCH_BRANCHES[bId].name} (${doneCnt}/7)`;
+    tabBtn.classList.toggle('active', isAct);
+    tabBtn.setAttribute('aria-selected', String(isAct));
+  });
+
+  // Render 3 Connected Vertical Columns
+  academyTreeGridEl.innerHTML = RESEARCH_BRANCH_ORDER.map(branchId => {
+    const branchInfo = RESEARCH_BRANCHES[branchId];
+    const nodeIds = RESEARCH_BRANCH_NODES[branchId];
+    const doneCnt = nodeIds.filter(id => acSt.unlocked.includes(id)).length;
+    const mobileHidden = academyMobileBranch !== branchId ? 'is-mobile-hidden' : '';
+    const branchEmoji = branchId === 'economy' ? '🌾' : branchId === 'military' ? '⚔️' : '🔭';
+
+    const nodesHtml = nodeIds
+      .map((techId, idx) => {
+        const node = RESEARCH_TREE[techId];
+        const st = getAcademyNodeState(acSt, techId);
+        const isSel = academySelectedTechId === techId;
+        const prevUnlocked = idx > 0 && acSt.unlocked.includes(nodeIds[idx - 1]);
+        const connHtml =
+          idx > 0
+            ? `<div class="academy-connector ${prevUnlocked ? `lit-${branchId}` : ''}" aria-hidden="true"></div>`
+            : '';
+
+        let statusText = 'Locked';
+        let pillHtml = `<span class="academy-node-pill days">${node.days}d</span>`;
+        if (st === 'unlocked') {
+          statusText = 'Unlocked';
+          pillHtml = '<span class="academy-node-pill ok">✓</span>';
+        } else if (st === 'researching') {
+          statusText = 'Researching';
+          pillHtml = `<span class="academy-node-pill busy">${acSt.active.daysLeft}d</span>`;
+        } else if (st === 'available') {
+          statusText = isSel ? 'Selected' : 'Available';
+          pillHtml = `<span class="academy-node-pill days">${node.days}d</span>`;
+        }
+
+        const iconSvg = ACADEMY_SVG_ICONS[node.icon] || ACADEMY_SVG_ICONS.cartography;
+        return `
+          ${connHtml}
+          <button type="button" class="academy-node-card state-${st} ${isSel ? 'is-selected' : ''}" data-tech-id="${techId}">
+            <span class="academy-node-icon" aria-hidden="true">${iconSvg}</span>
+            <span class="academy-node-body">
+              <span class="academy-node-top">
+                <span class="academy-node-name">${node.tier}. ${escapeHtml(node.name)}</span>
+                ${pillHtml}
+              </span>
+              <span class="academy-node-sub">${statusText}</span>
+            </span>
+          </button>`;
+      })
+      .join('');
+
+    return `
+      <section class="academy-branch-col branch-${branchId} ${mobileHidden}" aria-label="${escapeHtml(branchInfo.name)} Research Branch">
+        <div class="academy-branch-head">
+          <span class="academy-branch-title"><span>${branchEmoji}</span>${escapeHtml(branchInfo.name.toUpperCase())}</span>
+          <span class="academy-branch-count">${doneCnt}/7</span>
+        </div>
+        <div class="academy-node-stack">${nodesHtml}</div>
+      </section>`;
+  }).join('');
+
+  // Bind Node Click Listeners (allows inspecting locked & unlocked nodes alike!)
+  academyTreeGridEl.querySelectorAll('[data-tech-id]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      academySelectedTechId = btn.dataset.techId;
+      renderAcademyModal();
+    });
+  });
+
+  // Render Pinned Bottom Detail & Research Action Bar
+  const sel = RESEARCH_TREE[academySelectedTechId] || RESEARCH_TREE.eco_1;
+  const selBranch = RESEARCH_BRANCHES[sel.branch];
+  const selState = getAcademyNodeState(acSt, sel.id);
+  const effCost = getEffectiveCost(state, 1, sel.cost);
+  const check = myTurn ? canResearchTech(state, 1, sel.id) : { ok: false, reason: 'Wait for your turn.' };
+
+  document.getElementById('academyDetailTitle').textContent = `${sel.tier}. ${sel.name}`;
+  document.getElementById('academyDetailMeta').textContent =
+    `${selBranch.name} · Tier ${sel.tier} · ${sel.days} Day${sel.days === 1 ? '' : 's'}`;
+  const vTagEl = document.getElementById('academyDetailVisualTag');
+  if (vTagEl) {
+    if (sel.visualTag) {
+      vTagEl.textContent = `✨ ${sel.visualTag}`;
+      vTagEl.style.display = '';
+    } else {
+      vTagEl.style.display = 'none';
+    }
+  }
+  document.getElementById('academyDetailDesc').textContent = sel.desc;
+
+  const costsEl = document.getElementById('academyDetailCosts');
+  const resBtn = document.getElementById('academyResearchBtn');
+
+  if (selState === 'unlocked') {
+    costsEl.innerHTML = '<span class="academy-cost-pill" style="border-color:rgba(74,222,128,0.55);color:#86efac;">✓ Unlocked &amp; Active</span>';
+    resBtn.textContent = 'Researched';
+    resBtn.disabled = true;
+  } else if (selState === 'researching') {
+    costsEl.innerHTML = `<span class="academy-cost-pill" style="border-color:rgba(56,189,248,0.6);color:#7dd3fc;">⏳ ${acSt.active.daysLeft}d Remaining</span>`;
+    resBtn.textContent = 'In Progress';
+    resBtn.disabled = true;
+  } else {
+    const pills = [];
+    const hasScroll = acSt.scrolls >= 1;
+    pills.push(
+      `<span class="academy-cost-pill ${!hasScroll && !acSt.destroyed ? 'insufficient' : ''}">📜 1 Scroll</span>`
+    );
+    if (effCost.meat) {
+      pills.push(
+        `<span class="academy-cost-pill ${p1.resources.meat < effCost.meat ? 'insufficient' : ''}"><img src="./assets/sprites/icon_resource_meat.png" alt="Meat" />${effCost.meat}</span>`
+      );
+    }
+    if (effCost.wood) {
+      pills.push(
+        `<span class="academy-cost-pill ${p1.resources.wood < effCost.wood ? 'insufficient' : ''}"><img src="./assets/sprites/icon_resource_wood.png" alt="Wood" />${effCost.wood}</span>`
+      );
+    }
+    if (effCost.coin) {
+      pills.push(
+        `<span class="academy-cost-pill ${p1.resources.coin < effCost.coin ? 'insufficient' : ''}"><img src="./assets/sprites/icon_resource_coin.png" alt="Coin" />${effCost.coin}</span>`
+      );
+    }
+    costsEl.innerHTML = pills.join('');
+
+    if (check.ok) {
+      resBtn.textContent = `Research (${sel.days}d)`;
+      resBtn.disabled = false;
+    } else {
+      resBtn.disabled = true;
+      if (acSt.destroyed) resBtn.textContent = 'Academy Destroyed';
+      else if (acSt.underConstruction) resBtn.textContent = 'Completes Next Turn';
+      else if (sel.requires && !acSt.unlocked.includes(sel.requires)) resBtn.textContent = `Requires Tier ${sel.tier - 1}`;
+      else if (acSt.active) resBtn.textContent = 'Research In Progress';
+      else if (acSt.scrolls < 1) resBtn.textContent = `Need 1 Scroll (${acSt.daysUntilScroll}d)`;
+      else if (!myTurn) resBtn.textContent = 'Wait For Your Turn';
+      else resBtn.textContent = 'Insufficient Resources';
+    }
+  }
+}
+
+document.getElementById('academyHudChip')?.addEventListener('click', () => {
+  openAcademyModal();
+});
+document.getElementById('closeAcademyModalBtn')?.addEventListener('click', () => {
+  closeAcademyModal();
+});
+academyModalEl?.addEventListener('click', e => {
+  if (e.target === academyModalEl) closeAcademyModal();
+});
+document.querySelectorAll('[data-academy-tab]').forEach(btn => {
+  btn.addEventListener('click', () => {
+    academyMobileBranch = btn.dataset.academyTab;
+    renderAcademyModal();
+  });
+});
+document.getElementById('academyResearchBtn')?.addEventListener('click', () => {
+  if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
+  const res = startResearch(state, 1, academySelectedTechId);
+  if (res.ok) {
+    const acB = state.buildings.find(b => b.team === 1 && b.type === 'grand_academy');
+    if (acB) {
+      vfx.spawnBurst(acB.x, acB.y, 'sparks');
+      vfx.addFloatingText(acB.x, Math.max(0, acB.y - 0.3), `📜 ${res.node.name} (${res.daysLeft}d)`, '#38bdf8', 1.05);
+    }
+    addLog(`📜 Started researching ${res.node.name} at the Grand Academy (completes in ${res.daysLeft} day${res.daysLeft === 1 ? '' : 's'}).`);
+    renderAcademyModal();
+    refreshHud();
+  } else if (res.reason) {
+    addLog(res.reason);
+  }
 });
 
 // Animation Loop & Non-Blocking Bootstrap

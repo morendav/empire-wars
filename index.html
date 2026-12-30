@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261228a" />
+  <link rel="stylesheet" href="./styles.css?v=20261229b" />
 </head>
 <body>
   <div class="app-shell">
@@ -231,6 +231,10 @@
             </svg>
             <span id="resPop" class="res-val">2/5</span>
           </button>
+          <button id="academyHudChip" type="button" class="bottom-res-item academy-hud-chip" style="display:none;" title="Open Grand Academy Research Skill Tree">
+            <span id="academyHudChipIcon" aria-hidden="true">🏛️</span>
+            <span id="academyHudChipLabel" class="res-val">📜 0</span>
+          </button>
         </div>
       </div>
 
@@ -296,8 +300,9 @@
           <section class="parchment-section">
             <h3>IV. Base Building, Repairs, Stone Walls &amp; Gates</h3>
             <ul>
-              <li><strong>Villager Structures &amp; Healing:</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, and <strong>Guard Towers</strong> on open Plains (all take 1 turn). Friendly units recover <code>+2 HP/day</code> directly on an owned <strong>HQ</strong> or <strong>Town</strong>, or <code>+1 HP/day</code> when standing orthogonally adjacent.</li>
-              <li><strong>1-Turn Civilian Repairs:</strong> Stand a <strong>Villager</strong> on a damaged owned building (HQ, Town, House, Barracks, Stables, Workshop, or Guard Tower) to repair it back to full HP in 1 turn for a damage-scaled cost never exceeding rebuild cost. <strong>Stone Walls &amp; Wall Gates cannot be repaired.</strong></li>
+              <li><strong>Villager Structures &amp; Healing:</strong> Villagers build <strong>Towns</strong> on unoccupied Town sites, and <strong>Houses</strong>, <strong>Barracks</strong>, <strong>Stables</strong>, <strong>Workshops</strong>, <strong>Guard Towers</strong>, and one <strong>Grand Academy</strong> on open Plains (all take 1 turn). Friendly units recover <code>+2 HP/day</code> directly on an owned <strong>HQ</strong> or <strong>Town</strong>, or <code>+1 HP/day</code> when standing orthogonally adjacent.</li>
+              <li><strong>Grand Academy &amp; Scrolls:</strong> Each empire may construct the <strong>Grand Academy</strong> (<code>5 Wood, 4 Coin</code>) <strong>only once per match</strong>. Upon completion it awards <code>1 Scroll</code>, then generates <code>+1 Scroll</code> every <code>5</code> days (for the first <code>6</code> Scrolls earned) and every <code>10</code> days thereafter. Spend Scrolls + resources in the <strong>Economy</strong>, <strong>Military</strong>, and <strong>Science</strong> branches to unlock advanced units (<strong>Archers</strong>, <strong>Knights</strong>, <strong>Cavalry Archers</strong>, <strong>Catapults</strong>, <strong>Trebuchets</strong>), <strong>Sheep Pastures</strong>, Bronze/Iron armor tiers, and Citadel defenses. <strong>Guard it carefully:</strong> if destroyed, it can never be rebuilt!</li>
+              <li><strong>1-Turn Civilian Repairs:</strong> Stand a <strong>Villager</strong> on a damaged owned building (HQ, Town, House, Barracks, Stables, Workshop, Guard Tower, or Grand Academy) to repair it back to full HP in 1 turn for a damage-scaled cost never exceeding rebuild cost. <strong>Stone Walls &amp; Wall Gates cannot be repaired.</strong></li>
               <li><strong>Instant Stone Walls &amp; Gates:</strong> Tap any empty Plains or Forest square within your Line of Sight to erect an impassable <strong>Stone Wall</strong> (<code>1 Wood, 2 Coin</code>) without a Villager (clearing Forest into Plains), or activate <strong>Wall Builder Mode</strong> to place multiple walls rapidly. Straight horizontal or vertical wall segments can be converted into <strong>Wall Gates</strong> whose doors swing open for friendly units while blocking enemies.</li>
             </ul>
           </section>
@@ -305,10 +310,10 @@
           <section class="parchment-section">
             <h3>V. Combat &amp; Unit Counter Wheel</h3>
             <ul>
-              <li><strong>Action Rules:</strong> Melee units can <strong>move and attack</strong> in the same turn (survivors strike back in melee). Ranged units (<strong>Archers</strong>, <strong>Catapults</strong>) must choose to either <strong>move OR fire</strong> and take no counterattack.</li>
+              <li><strong>Action Rules:</strong> Melee units (<strong>Spearmen</strong>, <strong>Axemen</strong>, <strong>Knights</strong>, <strong>Cavalry</strong>, <strong>Scouts</strong>, <strong>Rams</strong>) can <strong>move and attack</strong> in the same turn (survivors strike back in melee). Ranged units (<strong>Slingers</strong>, <strong>Archers</strong>, <strong>Cavalry Archers</strong>, <strong>Ballistas</strong>, <strong>Catapults</strong>, <strong>Trebuchets</strong>) must choose to either <strong>move OR fire</strong> and take no counterattack.</li>
               <li><strong>Regiment March (Multi-Unit Move):</strong> Long-press any idle unit (or tap <strong>⚔️ Group</strong> on its quick bar) to select up to <code>6</code> nearby idle units (within <code>5</code> tiles) and march them together at the slowest unit's speed. Elastic formation holds shape on open ground, flows around Mountains/Water/Walls without merging or stranding units, and queues any arrived units that can attack, build, or harvest (with <strong>Wait All</strong> &amp; <strong>↩️ Undo March</strong>).</li>
               <li><strong>Combining Units:</strong> Move a friendly unit onto another friendly unit of the <strong>same type</strong> (when at least one is below <code>10 HP</code>) to combine their HP up to <code>10 HP</code>, freeing <code>-1</code> Population and ending the combined unit's turn. Any overflow HP above <code>10</code> refunds proportional Meat/Coin (minimum <code>+1 Coin</code> for <code>2+</code> overflow HP).</li>
-              <li><strong>Counter Wheel:</strong> <strong>Spearmen</strong> counter Cavalry &amp; Scouts (<code>1.5×</code>) · <strong>Cavalry</strong> counter Archers &amp; Siege (<code>1.4×</code>) · <strong>Archers</strong> counter Spearmen (<code>1.4×</code>) and pierce <strong>Knight</strong> armor (<code>1.25×</code> + 50% Armor Pierce) · <strong>Knights</strong> dominate head-on melee · <strong>Catapults &amp; Rams</strong> crush Buildings (<code>2×</code>) and Walls/Gates/Towers (<code>3×</code>).</li>
+              <li><strong>Counter Wheel:</strong> <strong>Spearmen</strong> counter Cavalry &amp; Scouts (<code>1.5×</code>) · <strong>Cavalry</strong> counter Ranged &amp; Siege (<code>1.4×</code>) · <strong>Slingers, Archers &amp; Cavalry Archers</strong> counter Infantry (<code>1.4×</code>) and Archers pierce <strong>Knight</strong> armor (<code>1.25×</code> + 50% Armor Pierce) · <strong>Axemen &amp; Knights</strong> dominate head-on melee · <strong>Siege</strong> crushes Buildings (<code>2×</code>) and Walls/Gates/Towers (<code>3×</code>).</li>
             </ul>
           </section>
 
@@ -482,6 +487,76 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261228a"></script>
+  <!-- Grand Academy Research Skill Tree Modal -->
+  <div id="academyModal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="academyModalTitle">
+    <div id="academyModalBox" class="modal-box setup-modal-box academy-modal-box">
+      <div class="academy-modal-header">
+        <div class="academy-header-left">
+          <div id="academyHeaderEmblem" class="academy-emblem" aria-hidden="true">🏛️</div>
+          <div class="academy-title-wrap">
+            <div class="academy-title-row">
+              <h2 id="academyModalTitle" class="panel-title academy-title-text">GRAND ACADEMY</h2>
+              <span id="academyStatusBadge" class="academy-status-badge active">Active</span>
+            </div>
+            <div id="academyScrollsPill" class="academy-scrolls-pill" aria-live="polite">
+              <span class="academy-scroll-icon" aria-hidden="true">📜</span>
+              <span id="academyScrollsSummary">0 Scrolls · Next in 5d</span>
+            </div>
+          </div>
+        </div>
+        <div class="academy-header-right">
+          <div id="academyHeaderResources" class="academy-res-strip"></div>
+          <button id="closeAcademyModalBtn" type="button" class="academy-close-btn" aria-label="Close Grand Academy">✕</button>
+        </div>
+      </div>
+
+      <!-- Active Research Progress Strip -->
+      <div id="academyProgressStrip" class="academy-progress-strip" style="display:none;">
+        <div class="academy-progress-text">
+          <span class="academy-progress-dot" aria-hidden="true"></span>
+          <span id="academyProgressLabel">Researching: Masonry — 1 day left</span>
+        </div>
+        <div class="academy-progress-track" aria-hidden="true">
+          <div id="academyProgressFill" class="academy-progress-fill" style="width:50%;"></div>
+        </div>
+      </div>
+
+      <!-- Dramatic Library of Alexandria Destroyed Banner -->
+      <div id="academyBurnedStrip" class="academy-burned-strip" style="display:none;">
+        <span>🔥</span>
+        <span><strong>The Grand Academy Has Fallen!</strong> Like the Great Library of Alexandria, it cannot be rebuilt. Unlocked knowledge remains active, but all future research and Scrolls are permanently lost.</span>
+      </div>
+
+      <!-- Mobile Branch Tabs (< 640px) -->
+      <div id="academyMobileTabs" class="academy-mobile-tabs" role="tablist" aria-label="Research Branches">
+        <button type="button" class="academy-mob-tab active" data-academy-tab="economy" role="tab" aria-selected="true">Economy</button>
+        <button type="button" class="academy-mob-tab" data-academy-tab="military" role="tab" aria-selected="false">Military</button>
+        <button type="button" class="academy-mob-tab" data-academy-tab="science" role="tab" aria-selected="false">Science</button>
+      </div>
+
+      <!-- 3-Column Connected Vertical Skill Tree -->
+      <div class="modal-scroll-body academy-tree-scroll">
+        <div id="academyTreeGrid" class="academy-tree-grid"></div>
+      </div>
+
+      <!-- Pinned Bottom Inspector & Research Action Bar -->
+      <div class="academy-detail-footer">
+        <div class="academy-detail-left">
+          <div class="academy-detail-head">
+            <span id="academyDetailTitle" class="academy-detail-title">1. Market Guilds</span>
+            <span id="academyDetailMeta" class="academy-detail-meta">Economy · 1 Day</span>
+            <span id="academyDetailVisualTag" class="academy-detail-vtag" style="display:none;"></span>
+          </div>
+          <p id="academyDetailDesc" class="academy-detail-desc"></p>
+        </div>
+        <div class="academy-detail-right">
+          <div id="academyDetailCosts" class="academy-detail-costs"></div>
+          <button id="academyResearchBtn" type="button" class="btn btn-gold academy-research-btn">Research (1d)</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js?v=20261229b"></script>
 </body>
 </html>

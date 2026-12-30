@@ -62,6 +62,18 @@ import {
   getBabyTurnsLeft,
   countNatureCategoryTiles,
   advanceNatureCycleOnNewDay,
+  hasTech,
+  getTeamMilitaryArmorTier,
+  isUnitUnlockedForTeam,
+  isBuildingUnlockedForTeam,
+  getEffectiveUnitStats,
+  getEffectiveBuildingStats,
+  getEffectiveUnitCost,
+  getEffectiveBuildingCost,
+  getDeepVeinCharges,
+  getGrandAcademyStatus,
+  canResearchTech,
+  startResearch,
   endTurn
 } from '../src/engine.js';
 import {
@@ -71,7 +83,9 @@ import {
   MAX_RESOURCE_CHARGES,
   NATURE_SPAWN_CHANCE,
   NATURE_CARRYING_CAPACITY_MULT,
-  getTerrainSpriteFilename
+  RESEARCH_TREE,
+  getTerrainSpriteFilename,
+  getUnitSpriteFilename
 } from '../src/constants.js';
 import { runAiTurn } from '../src/ai.js';
 
@@ -2597,6 +2611,569 @@ test('DEC-039: Regiment Multi-Unit Selection, Elastic March, Column Non-Collapse
   assert.deepEqual([aLead.x, aLead.y, aLead.acted], [5, 5, true]);
   assert.deepEqual([aTrail.x, aTrail.y, aTrail.moved, aTrail.acted], [3, 5, false, false]);
 });
+// Helper: advance N full days (P1 -> AI -> P1)
+function advanceFullDays(state, days) {
+  for (let i = 0; i < days; i++) {
+    endTurn(state); // P1 -> P2
+    endTurn(state); // P2 -> P1 (next day)
+  }
+}
+
+test('Grand Academy: uniqueOnce build, Scrolls 5d->10d cadence, 1d/2d research durations & Library of Alexandria permanent destruction', () => {
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 2026 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) s.grid[y][x] = 'prairie';
+  }
+  s.players[1].resources = { meat: 30, wood: 30, coin: 30 };
+  s.players[2].resources = { meat: 30, wood: 30, coin: 30 };
+  const [v1, v2] = s.units.filter(u => u.team === 1 && u.type === 'villager');
+  v1.x = 5; v1.y = 10;
+  v2.x = 6; v2.y = 10;
+
+  // Before building: 0 Scrolls, cannot research
+  assert.equal(getGrandAcademyStatus(s, 1).scrolls, 0);
+  assert.equal(canResearchTech(s, 1, 'eco_1').ok, false);
+  assert.equal(isBuildingUnlockedForTeam(s, 1, 'grand_academy'), true);
+
+  // Build Grand Academy (5W/4C) -> uniqueOnce prevents queuing a 2nd one simultaneously
+  const b1 = startVillagerBuild(s, v1.id, 'grand_academy');
+  assert.equal(b1.ok, true);
+  assert.equal(b1.building.maxHp, 15);
+  assert.equal(BUILDING_TYPES.grand_academy.armor, 3);
+  assert.equal(isBuildingUnlockedForTeam(s, 1, 'grand_academy'), false);
+  assert.equal(startVillagerBuild(s, v2.id, 'grand_academy').ok, false);
+
+  // Day 2: Grand Academy completes! Awards 1 Scroll immediately and starts the 5-day Scroll clock
+  advanceFullDays(s, 1);
+  const ac = s.buildings.find(b => b.team === 1 && b.type === 'grand_academy');
+  assert.ok(ac && !ac.underConstruction);
+  assert.equal(demolishBuilding(s, 1, ac.x, ac.y).ok, false); // Cannot self-demolish
+  let st = getGrandAcademyStatus(s, 1);
+  assert.equal(st.standing, true);
+  assert.equal(st.scrolls, 1);
+  assert.equal(st.scrollsEarned, 1);
+  assert.equal(st.daysUntilScroll, 5);
+  assert.equal(s.turnEvents.some(ev => ev.type === 'academy_complete'), true);
+
+  // Prerequisite enforced: cannot jump to eco_2 before eco_1
+  assert.equal(canResearchTech(s, 1, 'eco_2').ok, false);
+
+  // Start eco_1 (Tier 1 -> 1 day duration), spends 1 Scroll
+  const r1 = startResearch(s, 1, 'eco_1');
+  assert.equal(r1.ok, true);
+  assert.equal(r1.daysLeft, 1);
+  assert.equal(getGrandAcademyStatus(s, 1).scrolls, 0);
+
+  // Complete eco_1 on Day 3
+  advanceFullDays(s, 1);
+  assert.equal(hasTech(s, 1, 'eco_1'), true);
+  assert.equal(s.turnEvents.some(ev => ev.type === 'research_complete' && ev.techId === 'eco_1'), true);
+
+  // Verify exact 5-day cadence for Scrolls #2..#6 (earned on days +5,+10,+15,+20,+25 after completion),
+  // then transition to 10-day cadence for Scroll #7 (+35)!
+  // We are currently 1 day past completion (daysUntilScroll === 4).
+  assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 4);
+  advanceFullDays(s, 4); // +5 days since completion -> Scroll #2!
+  assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 2);
+  assert.equal(getGrandAcademyStatus(s, 1).scrolls, 1);
+  assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 5);
+
+  // Fast-forward 20 more days (4 intervals of 5 days) -> Scrolls #3, #4, #5, #6!
+  advanceFullDays(s, 20);
+  st = getGrandAcademyStatus(s, 1);
+  assert.equal(st.scrollsEarned, 6);
+  assert.equal(st.scrolls, 5); // 6 earned - 1 spent on eco_1
+  assert.equal(st.nextCadenceDays, 10); // Late-game slowdown kicks in after 6 earned!
+  assert.equal(st.daysUntilScroll, 10);
+
+  // 5 days later: NO new scroll yet (5 days remaining)
+  advanceFullDays(s, 5);
+  assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 6);
+  assert.equal(getGrandAcademyStatus(s, 1).daysUntilScroll, 5);
+
+  // 5 more days (total +10): Scroll #7 awarded!
+  advanceFullDays(s, 5);
+  assert.equal(getGrandAcademyStatus(s, 1).scrollsEarned, 7);
+  assert.equal(getGrandAcademyStatus(s, 1).scrolls, 6);
+
+  // Research eco_2 (1d), eco_3 (1d), and verify eco_4 (Tier 4) takes 2 full days!
+  assert.equal(startResearch(s, 1, 'eco_2').daysLeft, 1);
+  advanceFullDays(s, 1);
+  assert.equal(hasTech(s, 1, 'eco_2'), true);
+  assert.equal(startResearch(s, 1, 'eco_3').daysLeft, 1);
+  advanceFullDays(s, 1);
+  assert.equal(hasTech(s, 1, 'eco_3'), true);
+
+  const r4 = startResearch(s, 1, 'eco_4');
+  assert.equal(r4.ok, true);
+  assert.equal(r4.daysLeft, 2);
+  // Cannot start a second research while one is active
+  assert.equal(canResearchTech(s, 1, 'mil_1').ok, false);
+  advanceFullDays(s, 1);
+  assert.equal(hasTech(s, 1, 'eco_4'), false);
+  assert.equal(getGrandAcademyStatus(s, 1).active.daysLeft, 1);
+
+  // Library of Alexandria Destruction: Enemy Ram destroys the standing Grand Academy mid-research!
+  ac.hp = 1;
+  v1.x = 2; v1.y = 10;
+  v2.x = 3; v2.y = 10;
+  s.units.push({
+    id: 9101,
+    x: ac.x + 1,
+    y: ac.y,
+    team: 2,
+    faction: 'greeks',
+    type: 'ram',
+    hp: 10,
+    maxHp: 10,
+    moved: false,
+    acted: false,
+    cargo: []
+  });
+  endTurn(s); // Switch to Team 2
+  const destroyRes = executeCombat(s, 9101, ac.x, ac.y, false);
+  assert.equal(destroyRes.ok, true);
+  assert.equal(destroyRes.combatResult.defenderDestroyed, true);
+  assert.equal(destroyRes.combatResult.academyDestroyed, true);
+
+  // Verify permanent Alexandria consequences: active canceled, Scrolls zeroed, cannot rebuild, unlocked techs preserved!
+  const burned = getGrandAcademyStatus(s, 1);
+  assert.equal(burned.destroyed, true);
+  assert.equal(burned.standing, false);
+  assert.equal(burned.scrolls, 0);
+  assert.equal(burned.active, null);
+  assert.equal(isBuildingUnlockedForTeam(s, 1, 'grand_academy'), false);
+  assert.equal(canResearchTech(s, 1, 'mil_1').ok, false);
+  assert.equal(hasTech(s, 1, 'eco_1'), true);
+  assert.equal(hasTech(s, 1, 'eco_2'), true);
+  assert.equal(hasTech(s, 1, 'eco_3'), true);
+  assert.equal(hasTech(s, 1, 'eco_4'), false);
+
+  // Advancing 15 days produces ZERO new Scrolls for the burned empire
+  endTurn(s); // Back to P1
+  advanceFullDays(s, 15);
+  assert.equal(getGrandAcademyStatus(s, 1).scrolls, 0);
+});
+
+test('Grand Academy Economy Branch (eco_1..eco_7): Market Guilds, Tools, Sustainable Forestry, Caravans, Free Trade, Sheep Pastures & Deep-Vein Mining', () => {
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 2027 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+      s.tileCharges[y][x] = 0;
+      s.babyTurns[y][x] = 0;
+    }
+  }
+  s.players[1].resources = { meat: 50, wood: 50, coin: 50 };
+  const unlock = id => {
+    if (!s.players[1].research.unlocked.includes(id)) s.players[1].research.unlocked.push(id);
+  };
+
+  // eco_1 Market Guilds: caps scarcity ratio at 3:1 & decays pressure every single day
+  unlock('eco_1');
+  for (let i = 0; i < 6; i++) {
+    assert.equal(executeMarketTrade(s, 1, 'sell_wood').ok, true);
+  }
+  assert.equal(getMarketRates(s, 1).sell_wood.giveAmt, 3); // Capped at 3:1 instead of 4:1!
+  const pressureBefore = s.players[1].marketPressure.sellWood;
+  advanceFullDays(s, 1);
+  assert.equal(s.players[1].marketPressure.sellWood, pressureBefore - 1); // Decays every day!
+
+  // eco_2 Improved Tools: Villager retroactively gets Move 4 & Armor 2
+  assert.equal(getEffectiveUnitStats(s, 1, 'villager').move, 3);
+  assert.equal(getEffectiveUnitStats(s, 1, 'villager').armor, 0);
+  unlock('eco_2');
+  assert.equal(getEffectiveUnitStats(s, 1, 'villager').move, 4);
+  assert.equal(getEffectiveUnitStats(s, 1, 'villager').armor, 2);
+
+  // eco_3 Sustainable Forestry: forest charge consumed only every 2nd harvest & saplings mature in 2 days
+  unlock('eco_3');
+  s.grid[6][6] = 'forest';
+  s.tileCharges[6][6] = 10;
+  const v = s.units.find(u => u.team === 1 && u.type === 'villager');
+  v.x = 6; v.y = 6;
+  assert.equal(startVillagerHarvest(s, v.id).ok, true);
+  const woodStart = s.players[1].resources.wood;
+  advanceFullDays(s, 4); // 4 harvests -> +4 Wood, but only 2 charges consumed (10 -> 8)!
+  assert.equal(s.players[1].resources.wood, woodStart + 4);
+  assert.equal(getTileCharges(s, 6, 6), 8);
+
+  // Verify forest_baby sprouts with 2 turnsLeft when eco_3 is unlocked
+  s.grid[10][10] = 'forest';
+  s.tileCharges[10][10] = 10;
+  let saw2DaySapling = false;
+  for (let seed = 1; seed <= 20; seed++) {
+    s.matchConfig.seed = seed;
+    s.natureRngSeq = 0;
+    for (let dy = -1; dy <= 1; dy++) {
+      for (let dx = -1; dx <= 1; dx++) {
+        if (dx === 0 && dy === 0) continue;
+        s.grid[10 + dy][10 + dx] = 'prairie';
+        s.babyTurns[10 + dy][10 + dx] = 0;
+      }
+    }
+    s.day = 5;
+    s.turnEvents = [];
+    advanceNatureCycleOnNewDay(s);
+    const sp = s.turnEvents.find(ev => ev.type === 'nature_sprout' && ev.parentX === 10 && ev.parentY === 10);
+    if (sp) {
+      assert.equal(getBabyTurnsLeft(s, sp.x, sp.y), 2);
+      saw2DaySapling = true;
+      break;
+    }
+  }
+  assert.equal(saw2DaySapling, true);
+
+  // eco_4 Armored Caravans: 1d Donkey spawn, +3 HP (8), +1 Move (5), +2 Armor (2), +1 Coin bonus
+  for (const [tx, ty] of [[8, 13], [10, 13], [4, 9], [11, 6], [5, 2], [7, 2]]) {
+    s.grid[ty][tx] = 'town_site';
+  }
+  s.buildings.push(
+    { id: 8001, x: 8, y: 13, team: 1, faction: 'egyptians', type: 'town', hp: 15, maxHp: 15, acted: false },
+    { id: 8002, x: 10, y: 13, team: 1, faction: 'egyptians', type: 'town', hp: 15, maxHp: 15, acted: false }
+  );
+  unlock('eco_4');
+  assert.equal(getEffectiveUnitStats(s, 1, 'donkey').hp, 8);
+  assert.equal(getEffectiveUnitStats(s, 1, 'donkey').move, 5);
+  assert.equal(getEffectiveUnitStats(s, 1, 'donkey').armor, 2);
+  const dSpawn = startDonkeySpawn(s, 1);
+  assert.equal(dSpawn.ok, true);
+  assert.equal(dSpawn.turnsLeft, 1); // 1-day spawn instead of 2!
+  advanceFullDays(s, 1);
+  const donkey = s.units.find(u => u.team === 1 && u.type === 'donkey');
+  assert.ok(donkey);
+  assert.equal(donkey.hp, 8);
+  assert.equal(donkey.maxHp, 8);
+
+  // eco_5 Free Trade: 1st trade each turn is 1:1 + buildings cost -1 Coin (min 1)
+  unlock('eco_5');
+  assert.equal(getMarketRates(s, 1).sell_wood.giveAmt, 1);
+  assert.equal(getMarketRates(s, 1).sell_wood.isFreeTrade, true);
+  assert.equal(executeMarketTrade(s, 1, 'sell_wood').ok, true);
+  assert.equal(getMarketRates(s, 1).sell_wood.isFreeTrade, false);
+  assert.ok(getMarketRates(s, 1).sell_wood.giveAmt >= 2);
+  assert.deepEqual(getEffectiveBuildingCost(s, 1, 'wall'), { wood: 1, coin: 1 });
+  assert.deepEqual(getEffectiveBuildingCost(s, 1, 'house'), { wood: 2, coin: 1 }); // Min 1 Coin!
+  assert.deepEqual(getEffectiveBuildingCost(s, 1, 'barracks'), { wood: 3, coin: 1 });
+
+  // eco_6 Animal Husbandry: Sheep Pasture (+2 Meat/day unharvested up to 10; harvesting yields +1 & depletes 1, pauses regen)
+  assert.equal(isBuildingUnlockedForTeam(s, 1, 'sheep_pasture'), false);
+  unlock('eco_6');
+  assert.equal(isBuildingUnlockedForTeam(s, 1, 'sheep_pasture'), true);
+  const v2 = s.units.filter(u => u.team === 1 && u.type === 'villager')[1];
+  v2.x = 4; v2.y = 12; v2.moved = false; v2.acted = false; v2.harvesting = false;
+  assert.equal(startVillagerBuild(s, v2.id, 'sheep_pasture').ok, true);
+  advanceFullDays(s, 1); // Pasture completes and grazes its first +2 Meat!
+  const pasture = getBuildingAt(s, 4, 12);
+  assert.ok(pasture && pasture.type === 'sheep_pasture' && !pasture.underConstruction);
+  const startStock = pasture.meatCharges;
+  // Move villager away so pasture is unharvested
+  assert.equal(moveUnit(s, v2.id, 4, 11).ok, true);
+  advanceFullDays(s, 3); // 3 unharvested days -> +6 Meat stored (capped at 10)
+  assert.equal(pasture.meatCharges, Math.min(10, startStock + 6));
+  advanceFullDays(s, 4); // Caps cleanly at 10
+  assert.equal(pasture.meatCharges, 10);
+  // Move villager back onto pasture and harvest: yields +1 Meat, drops 10 -> 9 (no +2 regen while actively harvested!)
+  assert.equal(moveUnit(s, v2.id, 4, 12).ok, true);
+  assert.equal(getVillagerHarvestOption(s, v2.id)?.terrainId, 'sheep_pasture');
+  assert.equal(startVillagerHarvest(s, v2.id).ok, true);
+  const meatBefore = s.players[1].resources.meat;
+  advanceFullDays(s, 1);
+  assert.equal(s.players[1].resources.meat, meatBefore + 1);
+  assert.equal(pasture.meatCharges, 9);
+
+  // eco_7 Deep-Vein Mining: depleted mountain_plain becomes mineable for +10 extra Coin for Team 1 ONLY
+  s.grid[8][4] = 'mountain_plain';
+  s.tileCharges[8][4] = 0;
+  v2.harvesting = false; v2.x = 4; v2.y = 8; v2.moved = false; v2.acted = false;
+  assert.equal(getVillagerHarvestOption(s, v2.id), null);
+  unlock('eco_7');
+  assert.equal(getDeepVeinCharges(s, 1, 4, 8), 10);
+  assert.equal(getDeepVeinCharges(s, 2, 4, 8), 0); // Team 2 does NOT have eco_7
+  const dvOpt = getVillagerHarvestOption(s, v2.id);
+  assert.ok(dvOpt && dvOpt.isDeepVein && dvOpt.resource === 'coin');
+  assert.equal(startVillagerHarvest(s, v2.id).ok, true);
+  const coinStart = s.players[1].resources.coin;
+  advanceFullDays(s, 1);
+  assert.equal(s.players[1].resources.coin, coinStart + 1);
+  assert.equal(getDeepVeinCharges(s, 1, 4, 8), 9);
+});
+
+test('Grand Academy Military Branch (mil_1..mil_7): Starter Roster, Bronze/Iron Tiers, Bundled Unlocks, Wagon Buffs & Barracks/Stables Healing', () => {
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', seed: 2028 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) s.grid[y][x] = 'prairie';
+  }
+  s.players[1].resources = { meat: 50, wood: 50, coin: 50 };
+  const unlock = id => {
+    if (!s.players[1].research.unlocked.includes(id)) s.players[1].research.unlocked.push(id);
+  };
+
+  // Place completed Barracks & Stables
+  s.buildings.push(
+    { id: 8101, x: 4, y: 10, team: 1, faction: 'egyptians', type: 'barracks', hp: 10, maxHp: 10, acted: false },
+    { id: 8102, x: 6, y: 10, team: 1, faction: 'egyptians', type: 'stables', hp: 10, maxHp: 10, acted: false }
+  );
+
+  // Starter unlocks: Spearman, Slinger, Axeman unlocked; Archer, Knight, Cavalry Archer locked
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'spearman'), true);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'slinger'), true);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'axeman'), true);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'archer'), false);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'knight'), false);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'cavalry_archer'), false);
+  assert.equal(spawnUnit(s, 1, 4, 10, 'archer').ok, false);
+  assert.equal(spawnUnit(s, 1, 4, 10, 'slinger').ok, true);
+
+  // mil_1 Bronze Metallurgy: +1 Armor on Barracks & Stables (including Wagon!), Bronze sprites for starters only
+  unlock('mil_1');
+  assert.equal(getTeamMilitaryArmorTier(s, 1), 'bronze');
+  assert.equal(getEffectiveUnitStats(s, 1, 'spearman').armor, UNIT_TYPES.spearman.armor + 1);
+  assert.equal(getEffectiveUnitStats(s, 1, 'wagon').armor, UNIT_TYPES.wagon.armor + 1);
+  assert.equal(getEffectiveUnitStats(s, 1, 'ballista').armor, UNIT_TYPES.ballista.armor); // Siege unaffected!
+  assert.equal(getUnitSpriteFilename('egyptians', 'spearman', 'bronze'), 'unit_egyptian_spearman_bronze.png');
+  assert.equal(getUnitSpriteFilename('egyptians', 'wagon', 'bronze'), 'unit_egyptian_wagon.png'); // Wagon sprite unchanged!
+  assert.equal(getUnitSpriteFilename('egyptians', 'archer', 'bronze'), 'unit_egyptian_archer.png'); // Archer base already bronze!
+
+  // mil_2 Archery Craft: unlocks Archer
+  unlock('mil_2');
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'archer'), true);
+
+  // mil_3 Conscription: -1 Meat cost (min 1) on Barracks & Stables
+  unlock('mil_3');
+  assert.equal(getEffectiveUnitCost(s, 1, 'axeman').meat, Math.max(1, UNIT_TYPES.axeman.cost.meat - 1));
+  assert.equal(getEffectiveUnitCost(s, 1, 'spearman').meat, 1); // Min 1
+
+  // mil_4 Forced March: +1 Move on Barracks & Stables (including Wagon!)
+  unlock('mil_4');
+  assert.equal(getEffectiveUnitStats(s, 1, 'spearman').move, UNIT_TYPES.spearman.move + 1);
+  assert.equal(getEffectiveUnitStats(s, 1, 'wagon').move, UNIT_TYPES.wagon.move + 1);
+
+  // mil_5 Fortified Units: unlocks BOTH Knight & Cavalry Archer together!
+  unlock('mil_5');
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'knight'), true);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'cavalry_archer'), true);
+
+  // mil_6 Iron Forging: +2 total Armor & +1 Power for combat units (Wagon stays 0 Power), Iron sprites
+  unlock('mil_6');
+  assert.equal(getTeamMilitaryArmorTier(s, 1), 'iron');
+  assert.equal(getEffectiveUnitStats(s, 1, 'knight').armor, UNIT_TYPES.knight.armor + 2); // Uncapped: full +2 benefit!
+  assert.equal(getEffectiveUnitStats(s, 1, 'knight').power, UNIT_TYPES.knight.power + 1);
+  assert.equal(getEffectiveUnitStats(s, 1, 'axeman').armor, UNIT_TYPES.axeman.armor + 2);
+  assert.equal(getEffectiveUnitStats(s, 1, 'wagon').armor, UNIT_TYPES.wagon.armor + 2);
+  assert.equal(getEffectiveUnitStats(s, 1, 'wagon').power, 0);
+  assert.equal(getUnitSpriteFilename('greeks', 'archer', 'iron'), 'unit_greek_archer_iron.png');
+  assert.equal(getUnitSpriteFilename('vikings', 'knight', 'iron'), 'unit_viking_knight_iron.png');
+  assert.equal(getUnitSpriteFilename('egyptians', 'cavalry_archer', 'iron'), 'unit_egyptian_cavalry_archer_iron.png');
+  assert.equal(getUnitSpriteFilename('egyptians', 'wagon', 'iron'), 'unit_egyptian_wagon.png');
+
+  // mil_7 War Doctrine: -1 Coin cost (min 1), +25% counter-wheel bonus, Barracks/Stables healing (+2 on / +1 adj)
+  const spAtt = { id: 8203, x: 9, y: 10, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const cavDef = { id: 8204, x: 10, y: 10, team: 2, faction: 'greeks', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(spAtt, cavDef);
+  const preDoctrineDmg = previewCombat(s, 8203, 10, 10, false).damage;
+  unlock('mil_7');
+  assert.equal(getEffectiveUnitCost(s, 1, 'knight').coin, Math.max(1, UNIT_TYPES.knight.cost.coin - 1));
+  const postDoctrineDmg = previewCombat(s, 8203, 10, 10, false).damage;
+  assert.ok(postDoctrineDmg > preDoctrineDmg, `War Doctrine should boost counter-wheel damage (${postDoctrineDmg} > ${preDoctrineDmg})`);
+
+  const woundedOn = { id: 8201, x: 4, y: 10, team: 1, faction: 'egyptians', type: 'axeman', hp: 5, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const woundedAdj = { id: 8202, x: 7, y: 10, team: 1, faction: 'egyptians', type: 'cavalry', hp: 5, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(woundedOn, woundedAdj);
+  assert.equal(getUnitTurnHealInfo(s, woundedOn).amount, 2);
+  assert.equal(getUnitTurnHealInfo(s, woundedAdj).amount, 1);
+});
+
+test('Grand Academy Science Branch (sci_1..sci_7): Base Fortification Rebalance, Cartography, Masonry, Field Eng, Ballistics, Citadel, Alchemy & Trebuchet', () => {
+  const s = createGameState({ fogOfWar: true, mapSize: 'small', seed: 2029 });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) s.grid[y][x] = 'prairie';
+  }
+  s.players[1].resources = { meat: 50, wood: 50, coin: 50 };
+  s.units = [];
+  const unlock = id => {
+    if (!s.players[1].research.unlocked.includes(id)) s.players[1].research.unlocked.push(id);
+  };
+
+  // Pre-Masonry base defense rebalance
+  assert.equal(BUILDING_TYPES.wall.hp, 8);
+  assert.equal(BUILDING_TYPES.wall.armor, 1);
+  assert.equal(BUILDING_TYPES.gate.hp, 8);
+  assert.equal(BUILDING_TYPES.gate.armor, 1);
+  assert.equal(BUILDING_TYPES.tower.hp, 12);
+  assert.equal(BUILDING_TYPES.tower.armor, 1);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'ballista'), true);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'catapult'), false);
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'trebuchet'), false);
+
+  // sci_1 Cartography: Scout detects Forest stealth at 4 tiles; Tower gets +2 Vision (5) & 2-tile stealth detect
+  s.grid[6][10] = 'forest';
+  s.grid[10][8] = 'forest';
+  const hiddenEnemy1 = { id: 8301, x: 10, y: 6, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const hiddenEnemy2 = { id: 8302, x: 8, y: 10, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const scout = { id: 8303, x: 6, y: 6, team: 1, faction: 'egyptians', type: 'scout', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const tower = { id: 8304, x: 6, y: 10, team: 1, faction: 'egyptians', type: 'tower', hp: 12, maxHp: 12, acted: false };
+  const wall = { id: 8305, x: 6, y: 11, team: 1, faction: 'egyptians', type: 'wall', hp: 8, maxHp: 8, acted: false };
+  s.units.push(hiddenEnemy1, hiddenEnemy2, scout);
+  s.buildings.push(tower, wall);
+
+  assert.equal(computeVisibility(s, 1).visibleUnits.has(8301), false); // dist 4 > base 2
+  assert.equal(computeVisibility(s, 1).visibleUnits.has(8302), false); // dist 2 > base tower 1
+  unlock('sci_1');
+  assert.equal(computeVisibility(s, 1).visibleUnits.has(8301), true); // Scout 4-tile forest detect!
+  assert.equal(computeVisibility(s, 1).visibleUnits.has(8302), true); // Tower 2-tile forest detect!
+
+  // sci_2 Masonry: +3 Armor on fortifiable buildings & 50% cheaper repair; Walls remain unrepairable!
+  tower.hp = 6; // Damaged by 50%
+  const repairBefore = getBuildingRepairCost(s, 1, tower);
+  unlock('sci_2');
+  assert.equal(getEffectiveBuildingStats(s, 1, 'tower').armor, 4);
+  assert.equal(getEffectiveBuildingStats(s, 1, 'wall').armor, 4);
+  const repairAfter = getBuildingRepairCost(s, 1, tower);
+  assert.ok(repairAfter.wood + repairAfter.coin <= repairBefore.wood + repairBefore.coin);
+  assert.equal(BUILDING_TYPES.wall.unrepairable, true);
+  assert.equal(BUILDING_TYPES.gate.unrepairable, true);
+
+  // sci_3 Field Engineering: Siege crosses Forest & Water at move cost 2; HQ/Town heal +3/+2
+  s.grid[8][8] = 'prairie';
+  s.grid[8][9] = 'forest';
+  s.grid[7][8] = 'water';
+  const ballista = { id: 8306, x: 8, y: 8, team: 1, faction: 'egyptians', type: 'ballista', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(ballista);
+  assert.equal(getReachableTiles(s, 8306).stoppable.has('9,8'), false);
+  assert.equal(getReachableTiles(s, 8306).stoppable.has('8,7'), false);
+  unlock('sci_3');
+  assert.equal(getReachableTiles(s, 8306).dist.get('9,8'), 2);
+  assert.equal(getReachableTiles(s, 8306).dist.get('8,7'), 2);
+  const p1Hq = s.buildings.find(b => b.team === 1 && b.type === 'hq');
+  const woundedAtHq = { id: 8307, x: p1Hq.x, y: p1Hq.y, team: 1, faction: 'egyptians', type: 'spearman', hp: 4, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(woundedAtHq);
+  assert.equal(getUnitTurnHealInfo(s, woundedAtHq).amount, 3);
+
+  // sci_4 Ballistics: unlocks Catapult, Guard Tower gains Range 1-4 and 0.5x vs Siege
+  assert.equal(getStandingAttackRange(s, 8304, true).maxRange, 3);
+  unlock('sci_4');
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'catapult'), true);
+  assert.equal(getStandingAttackRange(s, 8304, true).maxRange, 4);
+
+  // sci_5 Citadel Fortifications: retroactively grants +5 Max & Current HP via research completion + reduces enemy siege multiplier (3x->2x)
+  const enemyCat = { id: 8308, x: 6, y: 8, team: 2, faction: 'greeks', type: 'catapult', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(enemyCat);
+  const preCitadelDmg = previewCombat(s, 8308, wall.x, wall.y, false).damage;
+  s.players[1].research.scrolls = 1;
+  s.buildings.push({ id: 8399, x: 3, y: 12, team: 1, faction: 'egyptians', type: 'grand_academy', hp: 15, maxHp: 15, acted: false });
+  const wallHpBefore = wall.hp;
+  const hqMaxBefore = p1Hq.maxHp;
+  assert.equal(startResearch(s, 1, 'sci_5').ok, true);
+  advanceFullDays(s, 2); // Tier 5 takes 2 days
+  assert.equal(hasTech(s, 1, 'sci_5'), true);
+  assert.equal(wall.maxHp, 13);
+  assert.equal(wall.hp, wallHpBefore + 5);
+  assert.equal(p1Hq.maxHp, hqMaxBefore + 5);
+  const postCitadelDmg = previewCombat(s, 8308, wall.x, wall.y, false).damage;
+  assert.ok(postCitadelDmg < preCitadelDmg, `Citadel should reduce Siege damage (${postCitadelDmg} < ${preCitadelDmg})`);
+
+  // sci_6 Alchemy & Incendiary: Guard Tower & Siege +2 Power & 50% Armor Pierce
+  const towerPowBefore = getEffectiveBuildingStats(s, 1, 'tower').power;
+  const enemyKnight = { id: 8310, x: 6, y: 9, team: 2, faction: 'greeks', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(enemyKnight);
+  const preAlchemyTowerDmg = previewCombat(s, 8304, enemyKnight.x, enemyKnight.y, true).damage;
+  unlock('sci_6');
+  assert.equal(getEffectiveBuildingStats(s, 1, 'tower').power, towerPowBefore + 2);
+  assert.equal(getEffectiveUnitStats(s, 1, 'catapult').power, UNIT_TYPES.catapult.power + 2);
+  const postAlchemyTowerDmg = previewCombat(s, 8304, enemyKnight.x, enemyKnight.y, true).damage;
+  assert.ok(postAlchemyTowerDmg > preAlchemyTowerDmg, 'Alchemy +2 Power & 50% Armor Pierce increases Tower damage vs armored Knight');
+
+  // sci_7 Grand Siegecraft: unlocks Trebuchet (Range 3-5) & +1 Siege Move
+  unlock('sci_7');
+  assert.equal(isUnitUnlockedForTeam(s, 1, 'trebuchet'), true);
+  assert.equal(getEffectiveUnitStats(s, 1, 'trebuchet').minRange, 3);
+  assert.equal(getEffectiveUnitStats(s, 1, 'trebuchet').maxRange, 5);
+  assert.equal(getEffectiveUnitStats(s, 1, 'catapult').move, UNIT_TYPES.catapult.move + 1);
+  assert.equal(getEffectiveUnitStats(s, 1, 'ram').move, UNIT_TYPES.ram.move + 1);
+
+  const treb = { id: 8309, x: 2, y: 8, team: 1, faction: 'egyptians', type: 'trebuchet', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  s.units.push(treb);
+  const trebRange = getStandingAttackRange(s, 8309, false);
+  assert.equal(trebRange.minRange, 3);
+  assert.equal(trebRange.maxRange, 5);
+  assert.equal(trebRange.rangeTiles.has('7,8'), true); // Dist 5!
+  assert.equal(trebRange.blindSpotTiles.has('4,8'), true); // Dist 2 blind spot!
+  const trebHit = executeCombat(s, 8309, 6, 8, false); // Dist 4 vs enemy Catapult
+  assert.equal(trebHit.ok, true);
+  assert.equal(trebHit.combatResult.projectileType, 'boulder');
+});
+
+test('Grand Academy Save/Load Round-Trip, Roster Coverage & AI Multi-Turn Research Simulation', () => {
+  const s = createGameState({ fogOfWar: false, mapSize: 'small', aiDifficulty: 'emperor', aiPlaystyle: 'balanced', seed: 2030 });
+  s.players[1].resources = { meat: 25, wood: 25, coin: 25 };
+  s.players[2].resources = { meat: 25, wood: 25, coin: 25 };
+  s.players[1].research.scrolls = 2;
+  s.players[1].research.scrollsEarned = 3;
+  s.players[1].research.unlocked = ['eco_1', 'mil_1'];
+  s.players[1].research.active = { id: 'mil_2', daysLeft: 1 };
+  s.players[1].research.deepVeinByTile['4,4'] = 7;
+  s.players[1].research.forestHarvestCounter = 1;
+  s.buildings.push({ id: 9501, x: 3, y: 12, team: 1, faction: 'egyptians', type: 'sheep_pasture', hp: 8, maxHp: 8, meatCharges: 6, acted: false });
+
+  // Add all 5 new unit types and verify getPopulationRoster reports them cleanly
+  s.units.push(
+    { id: 9601, x: 4, y: 12, team: 1, faction: 'egyptians', type: 'slinger', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 9602, x: 5, y: 12, team: 1, faction: 'egyptians', type: 'axeman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 9603, x: 6, y: 12, team: 1, faction: 'egyptians', type: 'cavalry_archer', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 9604, x: 7, y: 12, team: 1, faction: 'egyptians', type: 'ballista', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 9605, x: 8, y: 12, team: 1, faction: 'egyptians', type: 'trebuchet', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  );
+  const rosterKeys = getPopulationRoster(s, 1).map(r => r.key);
+  for (const k of ['slinger', 'axeman', 'cavalry_archer', 'ballista', 'trebuchet']) {
+    assert.equal(rosterKeys.includes(k), true, `Roster should include ${k}`);
+  }
+
+  // Save/Load round-trip preserves all Grand Academy & Sheep Pasture state
+  const restored = deserializeGameState(JSON.parse(JSON.stringify(serializeGameState(s))));
+  assert.equal(restored.players[1].research.scrolls, 2);
+  assert.equal(restored.players[1].research.scrollsEarned, 3);
+  assert.deepEqual(restored.players[1].research.unlocked, ['eco_1', 'mil_1']);
+  assert.deepEqual(restored.players[1].research.active, { id: 'mil_2', daysLeft: 1 });
+  assert.equal(restored.players[1].research.deepVeinByTile['4,4'], 7);
+  assert.equal(restored.players[1].research.forestHarvestCounter, 1);
+  assert.equal(restored.buildings.find(b => b.id === 9501).meatCharges, 6);
+
+  // Give AI a standing Grand Academy + 2 Scrolls and verify runAiTurn actively starts research without crashing across 8 turns
+  const aiSim = createGameState({ fogOfWar: false, mapSize: 'small', aiDifficulty: 'emperor', aiPlaystyle: 'aggressive', seed: 2031 });
+  aiSim.players[2].resources = { meat: 20, wood: 20, coin: 20 };
+  const aiHq = aiSim.buildings.find(b => b.team === 2 && b.type === 'hq');
+  aiSim.grid[aiHq.y + 1][aiHq.x] = 'prairie';
+  aiSim.buildings.push({
+    id: 9701,
+    x: aiHq.x,
+    y: aiHq.y + 1,
+    team: 2,
+    faction: aiSim.players[2].faction,
+    type: 'grand_academy',
+    hp: 15,
+    maxHp: 15,
+    acted: false,
+    underConstruction: false
+  });
+  aiSim.players[2].research.academyBuilt = true;
+  aiSim.players[2].research.scrolls = 2;
+  aiSim.players[2].research.scrollsEarned = 2;
+  aiSim.players[2].research.daysUntilScroll = 5;
+
+  for (let t = 0; t < 8 && !aiSim.winner; t++) {
+    endTurn(aiSim); // Switch to AI (Team 2)
+    runAiTurn(aiSim);
+    endTurn(aiSim); // Back to P1
+  }
+  assert.ok(
+    aiSim.players[2].research.unlocked.length >= 1 || aiSim.players[2].research.active !== null,
+    'AI with standing Grand Academy and Scrolls should research technologies'
+  );
+  assert.equal(Object.keys(RESEARCH_TREE).length, 21);
+});
+
+
 
 
 

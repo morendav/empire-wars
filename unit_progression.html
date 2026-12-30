@@ -1,0 +1,699 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Empire Wars — Grand Academy Unit &amp; Building Progression</title>
+  <style>
+    :root {
+      --bg: #0c1220;
+      --panel: #131c2e;
+      --card: #1a263d;
+      --card-hi: #21314f;
+      --border: #334669;
+      --gold: #eab308;
+      --gold-soft: #fde68a;
+      --bronze: #d97706;
+      --iron: #93c5fd;
+      --eco: #34d399;
+      --mil: #f87171;
+      --sci: #60a5fa;
+      --text: #f1f5f9;
+      --muted: #94a3b8;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: radial-gradient(circle at top, #17233b 0%, var(--bg) 55%);
+      color: var(--text);
+      line-height: 1.45;
+      padding: 20px 16px 64px;
+    }
+
+    .wrap {
+      max-width: 1200px;
+      margin: 0 auto;
+    }
+
+    header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 14px;
+      padding: 18px 22px;
+      background: linear-gradient(180deg, rgba(30, 44, 72, 0.92), rgba(16, 24, 41, 0.96));
+      border: 1.5px solid rgba(234, 179, 8, 0.45);
+      border-radius: 16px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.4);
+      margin-bottom: 24px;
+    }
+
+    header h1 {
+      margin: 0;
+      font-size: clamp(1.25rem, 2.5vw, 1.75rem);
+      letter-spacing: 0.04em;
+      color: var(--gold-soft);
+      text-transform: uppercase;
+    }
+
+    header p {
+      margin: 4px 0 0;
+      font-size: 0.9rem;
+      color: var(--muted);
+    }
+
+    .controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+      align-items: center;
+    }
+
+    .faction-btn {
+      appearance: none;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--text);
+      padding: 8px 14px;
+      border-radius: 999px;
+      font-weight: 700;
+      font-size: 0.84rem;
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+
+    .faction-btn:hover {
+      border-color: var(--gold);
+    }
+
+    .faction-btn.active {
+      background: linear-gradient(135deg, #ca8a04, #a16207);
+      border-color: var(--gold-soft);
+      color: #fff;
+      box-shadow: 0 0 14px rgba(234, 179, 8, 0.35);
+    }
+
+    .section {
+      margin-bottom: 34px;
+    }
+
+    .section-head {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      border-bottom: 1px solid rgba(148, 163, 184, 0.22);
+      padding-bottom: 8px;
+      margin-bottom: 16px;
+    }
+
+    .section-head h2 {
+      margin: 0;
+      font-size: 1.15rem;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      color: var(--gold-soft);
+    }
+
+    .section-head span {
+      font-size: 0.85rem;
+      color: var(--muted);
+    }
+
+    .new-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+      gap: 14px;
+    }
+
+    .spotlight-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .spotlight-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .spotlight-title {
+      font-weight: 800;
+      font-size: 0.98rem;
+    }
+
+    .badge {
+      display: inline-block;
+      font-size: 0.7rem;
+      font-weight: 800;
+      padding: 3px 8px;
+      border-radius: 999px;
+      letter-spacing: 0.03em;
+      text-transform: uppercase;
+      white-space: nowrap;
+    }
+
+    .badge-new { background: rgba(234, 179, 8, 0.2); color: var(--gold-soft); border: 1px solid rgba(234, 179, 8, 0.45); }
+    .badge-eco { background: rgba(52, 211, 153, 0.16); color: #6ee7b7; border: 1px solid rgba(52, 211, 153, 0.4); }
+    .badge-mil { background: rgba(248, 113, 113, 0.16); color: #fca5a5; border: 1px solid rgba(248, 113, 113, 0.4); }
+    .badge-sci { background: rgba(96, 165, 250, 0.16); color: #93c5fd; border: 1px solid rgba(96, 165, 250, 0.4); }
+    .badge-base { background: rgba(148, 163, 184, 0.16); color: #cbd5e1; border: 1px solid rgba(148, 163, 184, 0.35); }
+    .badge-bronze { background: rgba(217, 119, 6, 0.22); color: #fcd34d; border: 1px solid rgba(217, 119, 6, 0.55); }
+    .badge-iron { background: rgba(147, 197, 253, 0.18); color: #bfdbfe; border: 1px solid rgba(147, 197, 253, 0.5); }
+
+    .trio-row {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 8px;
+    }
+
+    .trio-row.single {
+      grid-template-columns: 1fr;
+      max-width: 140px;
+      margin: 0 auto;
+    }
+
+    .sprite-box {
+      background: radial-gradient(circle at 50% 45%, #2a3a58 0%, #172135 80%);
+      border: 1px solid rgba(148, 163, 184, 0.24);
+      border-radius: 10px;
+      padding: 6px 4px 5px;
+      text-align: center;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .sprite-box img {
+      width: 76px;
+      height: 76px;
+      object-fit: contain;
+      image-rendering: auto;
+      display: block;
+    }
+
+    .sprite-box.large img {
+      width: 96px;
+      height: 96px;
+    }
+
+    .sprite-cap {
+      font-size: 0.7rem;
+      font-weight: 700;
+      color: var(--muted);
+    }
+
+    .stats-line {
+      font-size: 0.78rem;
+      color: #cbd5e1;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px 10px;
+    }
+
+    .note {
+      font-size: 0.78rem;
+      color: var(--muted);
+      margin: 0;
+    }
+
+    /* Progression timeline rows */
+    .prog-list {
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+    }
+
+    .prog-card {
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 14px 16px;
+    }
+
+    .prog-header {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+
+    .prog-title {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-weight: 800;
+      font-size: 1rem;
+    }
+
+    .faction-strip {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+    }
+
+    .faction-lane {
+      display: grid;
+      grid-template-columns: 96px 1fr;
+      gap: 12px;
+      align-items: center;
+      background: rgba(12, 18, 32, 0.55);
+      border: 1px solid rgba(148, 163, 184, 0.16);
+      border-radius: 12px;
+      padding: 10px 12px;
+    }
+
+    .faction-label {
+      font-weight: 800;
+      font-size: 0.82rem;
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
+
+    .fac-egyptians { color: #fcd34d; }
+    .fac-greeks { color: #93c5fd; }
+    .fac-vikings { color: #fca5a5; }
+
+    .tier-track {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 10px;
+    }
+
+    .tier-step {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 5px;
+      min-width: 112px;
+      padding: 8px 10px;
+      border-radius: 10px;
+      background: var(--card);
+      border: 1px solid rgba(148, 163, 184, 0.22);
+    }
+
+    .tier-step.bronze {
+      border-color: rgba(217, 119, 6, 0.6);
+      background: linear-gradient(180deg, rgba(120, 53, 15, 0.28), rgba(26, 38, 61, 0.92));
+    }
+
+    .tier-step.iron {
+      border-color: rgba(147, 197, 253, 0.55);
+      background: linear-gradient(180deg, rgba(30, 58, 138, 0.28), rgba(26, 38, 61, 0.92));
+    }
+
+    .tier-step img {
+      width: 84px;
+      height: 84px;
+      object-fit: contain;
+    }
+
+    .tier-step .tier-meta {
+      font-size: 0.7rem;
+      color: var(--muted);
+      text-align: center;
+    }
+
+    .arrow {
+      font-size: 1.25rem;
+      font-weight: 900;
+      color: var(--gold);
+      user-select: none;
+    }
+
+    .locked-slot {
+      min-width: 112px;
+      padding: 18px 10px;
+      border-radius: 10px;
+      border: 1px dashed rgba(148, 163, 184, 0.3);
+      text-align: center;
+      color: var(--muted);
+      font-size: 0.74rem;
+    }
+
+    @media (max-width: 640px) {
+      .faction-lane {
+        grid-template-columns: 1fr;
+      }
+      .tier-step {
+        min-width: 94px;
+        flex: 1 1 94px;
+      }
+      .tier-step img {
+        width: 68px;
+        height: 68px;
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div>
+        <h1>Empire Wars · Grand Academy Unit Progression</h1>
+        <p>All 58 newly generated sprites — new units, buildings, and Base → Bronze → Iron skill-tree visual upgrades.</p>
+      </div>
+      <div class="controls" id="factionFilters">
+        <button class="faction-btn active" data-faction="all">All Factions</button>
+        <button class="faction-btn" data-faction="egyptians">Egyptians</button>
+        <button class="faction-btn" data-faction="greeks">Greeks</button>
+        <button class="faction-btn" data-faction="vikings">Vikings</button>
+      </div>
+    </header>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>1. New Units &amp; New Buildings</h2>
+        <span>5 new unit types · 2 new buildings (all live in game)</span>
+      </div>
+      <div class="new-grid" id="newSpotlight"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>2. Barracks Progression (Base → Mil #1 Bronze → Mil #6 Iron)</h2>
+        <span>Starters: Spearman, Slinger, Axeman · Unlocks: Archer (Mil #2), Knight (Mil #5)</span>
+      </div>
+      <div class="prog-list" id="barracksList"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>3. Stables Progression (Base → Mil #1 Bronze → Mil #6 Iron)</h2>
+        <span>Starters: Scout, Cavalry, Wagon · Unlock: Cavalry Archer (Mil #5)</span>
+      </div>
+      <div class="prog-list" id="stablesList"></div>
+    </section>
+
+    <section class="section">
+      <div class="section-head">
+        <h2>4. Workshop Siege Progression (Science Branch)</h2>
+        <span>Starters: Battering Ram, Ballista · Unlocks: Catapult (Sci #4), Trebuchet (Sci #7) · Single visual tier</span>
+      </div>
+      <div class="prog-list" id="workshopList"></div>
+    </section>
+  </div>
+
+  <script>
+    const V = '20261229b';
+    const FACTIONS = [
+      { id: 'egyptians', prefix: 'egyptian', name: 'Egyptians', cls: 'fac-egyptians' },
+      { id: 'greeks', prefix: 'greek', name: 'Greeks', cls: 'fac-greeks' },
+      { id: 'vikings', prefix: 'viking', name: 'Vikings', cls: 'fac-vikings' }
+    ];
+
+    const spriteUrl = file => `./assets/sprites/${file}?v=${V}`;
+
+    const NEW_SPOTLIGHT = [
+      {
+        title: 'Slinger',
+        badge: { text: 'New Starter · Barracks', cls: 'badge-new' },
+        stats: 'Move 3 · Range 2 · Power 4 · Armor 0 · Cost 1🥩 1🪵 1🪙',
+        note: 'Turn 1 ranged skirmisher. Upgrades through Bronze (#1) and Iron (#6).',
+        files: f => `unit_${f.prefix}_slinger.png`
+      },
+      {
+        title: 'Axeman',
+        badge: { text: 'New Starter · Barracks', cls: 'badge-new' },
+        stats: 'Move 3 · Melee · Power 7 · Armor 2 · Cost 2🥩 2🪙',
+        note: 'Turn 1 heavy infantry (Egyptian epsilon axe, Greek labrys, Viking Dane-axe).',
+        files: f => `unit_${f.prefix}_axeman.png`
+      },
+      {
+        title: 'Cavalry Archer',
+        badge: { text: 'Mil #5 · Fortified Units', cls: 'badge-mil' },
+        stats: 'Move 5 · Range 2 · Power 5 · Armor 1 · Cost 2🥩 1🪵 2🪙',
+        note: 'Unlocked alongside Knight at Military #5 (starts at Bronze polish, upgrades to Iron).',
+        files: f => `unit_${f.prefix}_cavalry_archer.png`
+      },
+      {
+        title: 'Ballista',
+        badge: { text: 'New Starter · Workshop', cls: 'badge-sci' },
+        stats: 'Move 2 · Range 2–3 · Power 6 · Armor 1 · Cost 2🪵 2🪙',
+        note: 'Turn 1 mobile torsion bolt-thrower; strong vs infantry and buildings.',
+        files: f => `unit_${f.prefix}_ballista.png`
+      },
+      {
+        title: 'Trebuchet',
+        badge: { text: 'Sci #7 · Grand Siegecraft', cls: 'badge-sci' },
+        stats: 'Move 2 (+1) · Range 3–5 · Power 10 · Armor 1 · Cost 4🪵 4🪙',
+        note: 'Apex long-range counterweight siege engine that outranges Guard Towers.',
+        files: f => `unit_${f.prefix}_trebuchet.png`
+      },
+      {
+        title: 'Grand Academy',
+        badge: { text: 'Unique Landmark · 1/Match', cls: 'badge-new' },
+        stats: '15 HP · Armor 3 · Cost 5🪵 4🪙 · Cannot be rebuilt if destroyed',
+        note: 'Awards 1 Scroll on completion, then +1 every 5 days (first 6) and every 10 days after.',
+        files: f => `building_${f.prefix}_grand_academy.png`
+      },
+      {
+        title: 'Sheep Pasture',
+        badge: { text: 'Eco #6 · Animal Husbandry', cls: 'badge-eco' },
+        stats: '8 HP · Armor 0 · Cost 2🪵 1🪙 · Destructible',
+        note: 'Generates +2 Meat/day (max 10) while unharvested; villagers shepherd 1 Meat/day.',
+        sharedFile: 'building_sheep_pasture.png'
+      }
+    ];
+
+    const BARRACKS_PROGRESSION = [
+      {
+        id: 'spearman',
+        name: 'Spearman',
+        unlockBadge: { text: 'Turn 1 Starter', cls: 'badge-base' },
+        stats: 'Move 3 · Melee · Power 5 · Armor 1 → 2 → 3',
+        tiers: [
+          { key: 'base', label: 'Base (Turn 1)', badge: 'badge-base', suffix: '', cls: '' },
+          { key: 'bronze', label: 'Mil #1 Bronze', badge: 'badge-bronze', suffix: '_bronze', cls: 'bronze', bonus: '+1 Armor' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      },
+      {
+        id: 'slinger',
+        name: 'Slinger',
+        unlockBadge: { text: 'New · Turn 1 Starter', cls: 'badge-new' },
+        stats: 'Move 3 · Range 2 · Power 4 · Armor 0 → 1 → 2',
+        tiers: [
+          { key: 'base', label: 'Base (Turn 1)', badge: 'badge-base', suffix: '', cls: '' },
+          { key: 'bronze', label: 'Mil #1 Bronze', badge: 'badge-bronze', suffix: '_bronze', cls: 'bronze', bonus: '+1 Armor' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      },
+      {
+        id: 'axeman',
+        name: 'Axeman',
+        unlockBadge: { text: 'New · Turn 1 Starter', cls: 'badge-new' },
+        stats: 'Move 3 · Melee · Power 7 · Armor 2 → 3 → 4',
+        tiers: [
+          { key: 'base', label: 'Base (Turn 1)', badge: 'badge-base', suffix: '', cls: '' },
+          { key: 'bronze', label: 'Mil #1 Bronze', badge: 'badge-bronze', suffix: '_bronze', cls: 'bronze', bonus: '+1 Armor' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      },
+      {
+        id: 'archer',
+        name: 'Archer',
+        unlockBadge: { text: 'Unlocked at Mil #2 · Archery Craft', cls: 'badge-mil' },
+        stats: 'Move 3 · Range 2–3 · Power 6 · Armor 0 (+1 Bronze) → +2 Iron',
+        tiers: [
+          { locked: true, label: 'Locked Turn 1', sub: 'Requires Mil #2' },
+          { key: 'bronze', label: 'Mil #2 Unlock (Bronze)', badge: 'badge-bronze', suffix: '', cls: 'bronze', bonus: 'Reuses base sprite' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      },
+      {
+        id: 'knight',
+        name: 'Knight',
+        unlockBadge: { text: 'Unlocked at Mil #5 · Fortified Units', cls: 'badge-mil' },
+        stats: 'Move 3 · Melee · Power 8 · Armor 5 (+1 Bronze) → 7 Iron',
+        tiers: [
+          { locked: true, label: 'Locked Turn 1', sub: 'Requires Mil #5' },
+          { key: 'bronze', label: 'Mil #5 Unlock (Bronze)', badge: 'badge-bronze', suffix: '', cls: 'bronze', bonus: 'Reuses base sprite' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      }
+    ];
+
+    const STABLES_PROGRESSION = [
+      {
+        id: 'scout',
+        name: 'Scout',
+        unlockBadge: { text: 'Turn 1 Starter', cls: 'badge-base' },
+        stats: 'Move 6 · Vision 4 (+1 Sci #1) · Power 4 · Armor 1 → 2 → 3',
+        tiers: [
+          { key: 'base', label: 'Base (Turn 1)', badge: 'badge-base', suffix: '', cls: '' },
+          { key: 'bronze', label: 'Mil #1 Bronze', badge: 'badge-bronze', suffix: '_bronze', cls: 'bronze', bonus: '+1 Armor' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      },
+      {
+        id: 'cavalry',
+        name: 'Mounted Cavalry',
+        unlockBadge: { text: 'Turn 1 Starter', cls: 'badge-base' },
+        stats: 'Move 5 · Melee · Power 7 · Armor 2 → 3 → 4',
+        tiers: [
+          { key: 'base', label: 'Base (Turn 1)', badge: 'badge-base', suffix: '', cls: '' },
+          { key: 'bronze', label: 'Mil #1 Bronze', badge: 'badge-bronze', suffix: '_bronze', cls: 'bronze', bonus: '+1 Armor' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      },
+      {
+        id: 'cavalry_archer',
+        name: 'Cavalry Archer',
+        unlockBadge: { text: 'New · Unlocked at Mil #5 · Fortified Units', cls: 'badge-new' },
+        stats: 'Move 5 · Range 2 · Power 5 · Armor 1 (+1 Bronze) → 3 Iron',
+        tiers: [
+          { locked: true, label: 'Locked Turn 1', sub: 'Requires Mil #5' },
+          { key: 'bronze', label: 'Mil #5 Unlock (Bronze)', badge: 'badge-bronze', suffix: '', cls: 'bronze', bonus: 'New Bronze-tier art' },
+          { key: 'iron', label: 'Mil #6 Iron', badge: 'badge-iron', suffix: '_iron', cls: 'iron', bonus: '+2 Armor, +1 Pwr' }
+        ]
+      },
+      {
+        id: 'wagon',
+        name: 'Transport Wagon',
+        unlockBadge: { text: 'Turn 1 Starter · Sprite Unchanged', cls: 'badge-base' },
+        stats: 'Move 5 (+1 Mil #4) · Armor 2 → 3 → 4 · Carries 2 Infantry',
+        tiers: [
+          { key: 'base', label: 'Base → Bronze → Iron', badge: 'badge-base', suffix: '', cls: '', bonus: 'Gets armor & move buffs, keeps single sprite' }
+        ]
+      }
+    ];
+
+    const WORKSHOP_PROGRESSION = [
+      {
+        id: 'siege_line',
+        name: 'Workshop Siege Line',
+        unlockBadge: { text: 'Science Branch · Single Sprite Each', cls: 'badge-sci' },
+        stats: 'Sci #3 crosses Forests/Rivers · Sci #6 +2 Power & 50% Pierce · Sci #7 +1 Move',
+        customSteps: [
+          { id: 'ram', label: 'Turn 1 · Battering Ram', badge: 'badge-base', bonus: 'Melee Siege · 3× vs Walls' },
+          { id: 'ballista', label: 'Turn 1 · Ballista (New)', badge: 'badge-new', bonus: 'Range 2–3 · Anti-Unit/Wall' },
+          { id: 'catapult', label: 'Sci #4 · Catapult', badge: 'badge-sci', bonus: 'Range 2–4 · Heavy Siege' },
+          { id: 'trebuchet', label: 'Sci #7 · Trebuchet (New)', badge: 'badge-new', bonus: 'Range 3–5 · Apex Siege' }
+        ]
+      }
+    ];
+
+    let activeFaction = 'all';
+
+    function visibleFactions() {
+      return activeFaction === 'all' ? FACTIONS : FACTIONS.filter(f => f.id === activeFaction);
+    }
+
+    function renderSpotlight() {
+      const el = document.getElementById('newSpotlight');
+      const facs = visibleFactions();
+      el.innerHTML = NEW_SPOTLIGHT.map(item => {
+        const imgsHtml = item.sharedFile
+          ? `<div class="trio-row single">
+               <div class="sprite-box large">
+                 <img src="${spriteUrl(item.sharedFile)}" alt="${item.title}" />
+                 <span class="sprite-cap">Shared Structure</span>
+               </div>
+             </div>`
+          : `<div class="trio-row" style="grid-template-columns:repeat(${facs.length}, 1fr)">
+               ${facs.map(f => `
+                 <div class="sprite-box ${facs.length === 1 ? 'large' : ''}">
+                   <img src="${spriteUrl(item.files(f))}" alt="${f.name} ${item.title}" />
+                   <span class="sprite-cap ${f.cls}">${f.name}</span>
+                 </div>
+               `).join('')}
+             </div>`;
+        return `
+          <article class="spotlight-card">
+            <div class="spotlight-top">
+              <span class="spotlight-title">${item.title}</span>
+              <span class="badge ${item.badge.cls}">${item.badge.text}</span>
+            </div>
+            ${imgsHtml}
+            <div class="stats-line">${item.stats}</div>
+            <p class="note">${item.note}</p>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function renderProgressionList(containerId, items) {
+      const el = document.getElementById(containerId);
+      const facs = visibleFactions();
+      el.innerHTML = items.map(unit => {
+        const lanesHtml = facs.map(f => {
+          let stepsHtml = '';
+          if (unit.customSteps) {
+            stepsHtml = unit.customSteps.map((st, idx) => `
+              ${idx > 0 ? '<span class="arrow">→</span>' : ''}
+              <div class="tier-step ${st.id === 'trebuchet' ? 'iron' : ''}">
+                <span class="badge ${st.badge}">${st.label}</span>
+                <img src="${spriteUrl(`unit_${f.prefix}_${st.id}.png`)}" alt="${f.name} ${st.label}" />
+                <div class="tier-meta">${st.bonus}</div>
+              </div>
+            `).join('');
+          } else {
+            stepsHtml = unit.tiers.map((t, idx) => `
+              ${idx > 0 ? '<span class="arrow">→</span>' : ''}
+              ${t.locked
+                ? `<div class="locked-slot"><strong>🔒 ${t.label}</strong><br />${t.sub}</div>`
+                : `<div class="tier-step ${t.cls}">
+                     <span class="badge ${t.badge}">${t.label}</span>
+                     <img src="${spriteUrl(`unit_${f.prefix}_${unit.id}${t.suffix}.png`)}" alt="${f.name} ${unit.name} ${t.label}" />
+                     <div class="tier-meta">${t.bonus || 'Starting tier'}</div>
+                   </div>`}
+            `).join('');
+          }
+          return `
+            <div class="faction-lane">
+              <div class="faction-label ${f.cls}">${f.name}</div>
+              <div class="tier-track">${stepsHtml}</div>
+            </div>
+          `;
+        }).join('');
+
+        return `
+          <article class="prog-card">
+            <div class="prog-header">
+              <div class="prog-title">
+                <span>${unit.name}</span>
+                <span class="badge ${unit.unlockBadge.cls}">${unit.unlockBadge.text}</span>
+              </div>
+              <div class="stats-line">${unit.stats}</div>
+            </div>
+            <div class="faction-strip">${lanesHtml}</div>
+          </article>
+        `;
+      }).join('');
+    }
+
+    function renderAll() {
+      renderSpotlight();
+      renderProgressionList('barracksList', BARRACKS_PROGRESSION);
+      renderProgressionList('stablesList', STABLES_PROGRESSION);
+      renderProgressionList('workshopList', WORKSHOP_PROGRESSION);
+    }
+
+    document.getElementById('factionFilters').addEventListener('click', e => {
+      const btn = e.target.closest('.faction-btn');
+      if (!btn) return;
+      activeFaction = btn.dataset.faction;
+      document.querySelectorAll('.faction-btn').forEach(b => b.classList.toggle('active', b === btn));
+      renderAll();
+    });
+
+    renderAll();
+  </script>
+</body>
+</html>

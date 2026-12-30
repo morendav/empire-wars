@@ -313,7 +313,10 @@ export class VfxManager {
 
       if (!c.hit1Spawned && c.elapsed >= c.hit1Time) {
         c.hit1Spawned = true;
-        this.screenShake = r.attackerUnitClass === 'siege' || r.attackerType === 'knight' ? 8 : 5;
+        this.screenShake =
+          r.attackerUnitClass === 'siege' || r.attackerType === 'knight' || r.attackerType === 'axeman'
+            ? 8
+            : 5;
         this.addFloatingText(r.targetX, r.targetY, `-${r.damage}`, '#ef4444', 1.15);
         this.spawnBurst(r.targetX, r.targetY, r.isBuilding ? 'rubble' : 'sparks');
 
@@ -600,68 +603,85 @@ export class VfxManager {
 
       const gx = sx + (ex - sx) * t;
       const groundY = sy + (ey - sy) * t;
-      const arcHeight = (r.projectileType === 'boulder' ? 0.95 : 0.45) * T;
+      const arcHeight =
+        (r.projectileType === 'boulder'
+          ? 0.95
+          : r.projectileType === 'bolt'
+          ? 0.22
+          : r.projectileType === 'stone'
+          ? 0.55
+          : 0.45) * T;
       const arcOffset = Math.sin(t * Math.PI) * arcHeight;
       const py = groundY - arcOffset;
 
       // Ground shadow under flying projectile
       ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
       ctx.beginPath();
-      ctx.ellipse(gx, groundY + T * 0.18, r.projectileType === 'boulder' ? 9 : 6, 3.5, 0, 0, Math.PI * 2);
+      ctx.ellipse(
+        gx,
+        groundY + T * 0.18,
+        r.projectileType === 'boulder' ? 9 : r.projectileType === 'stone' ? 5 : 6,
+        3.5,
+        0,
+        0,
+        Math.PI * 2
+      );
       ctx.fill();
 
-      if (r.projectileType === 'boulder') {
+      if (r.projectileType === 'boulder' || r.projectileType === 'stone') {
+        const rad = r.projectileType === 'boulder' ? T * 0.14 : T * 0.085;
         ctx.save();
         ctx.translate(gx, py);
         ctx.rotate(t * Math.PI * 3.5);
-        ctx.fillStyle = '#94a3b8';
+        ctx.fillStyle = r.projectileType === 'boulder' ? '#94a3b8' : '#a8a29e';
         ctx.strokeStyle = '#1e293b';
-        ctx.lineWidth = 2.5;
+        ctx.lineWidth = r.projectileType === 'boulder' ? 2.5 : 2;
         ctx.beginPath();
-        ctx.arc(0, 0, T * 0.14, 0, Math.PI * 2);
+        ctx.arc(0, 0, rad, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
-        ctx.fillStyle = '#cbd5e1';
+        ctx.fillStyle = '#e2e8f0';
         ctx.beginPath();
-        ctx.arc(-T * 0.04, -T * 0.04, T * 0.05, 0, Math.PI * 2);
+        ctx.arc(-rad * 0.3, -rad * 0.3, rad * 0.35, 0, Math.PI * 2);
         ctx.fill();
         ctx.restore();
       } else {
-        // Arced feathered arrow aligned with flight tangent
+        // Arced feathered arrow or heavy iron-tipped ballista bolt aligned with flight tangent
         const dt = 0.03;
         const t2 = Math.min(1, t + dt);
         const nx = sx + (ex - sx) * t2;
         const ny = sy + (ey - sy) * t2 - Math.sin(t2 * Math.PI) * arcHeight;
         const angle = Math.atan2(ny - py, nx - gx);
+        const isBolt = r.projectileType === 'bolt';
 
         ctx.save();
         ctx.translate(gx, py);
         ctx.rotate(angle);
-        ctx.strokeStyle = '#78350f';
-        ctx.lineWidth = 3;
+        ctx.strokeStyle = isBolt ? '#451a03' : '#78350f';
+        ctx.lineWidth = isBolt ? 4.5 : 3;
         ctx.beginPath();
-        ctx.moveTo(-T * 0.22, 0);
-        ctx.lineTo(T * 0.16, 0);
+        ctx.moveTo(-T * (isBolt ? 0.28 : 0.22), 0);
+        ctx.lineTo(T * (isBolt ? 0.2 : 0.16), 0);
         ctx.stroke();
-        // Steel arrowhead
-        ctx.fillStyle = '#f8fafc';
+        // Steel tip
+        ctx.fillStyle = isBolt ? '#cbd5e1' : '#f8fafc';
         ctx.strokeStyle = '#0f172a';
         ctx.lineWidth = 1.5;
         ctx.beginPath();
-        ctx.moveTo(T * 0.23, 0);
-        ctx.lineTo(T * 0.1, -5);
-        ctx.lineTo(T * 0.1, 5);
+        ctx.moveTo(T * (isBolt ? 0.29 : 0.23), 0);
+        ctx.lineTo(T * (isBolt ? 0.12 : 0.1), isBolt ? -6.5 : -5);
+        ctx.lineTo(T * (isBolt ? 0.12 : 0.1), isBolt ? 6.5 : 5);
         ctx.closePath();
         ctx.fill();
         ctx.stroke();
-        // White fletching feathers
-        ctx.strokeStyle = '#fef3c7';
+        // Fletching feathers
+        ctx.strokeStyle = isBolt ? '#fde68a' : '#fef3c7';
         ctx.lineWidth = 2;
         ctx.beginPath();
-        ctx.moveTo(-T * 0.16, 0);
-        ctx.lineTo(-T * 0.24, -4.5);
-        ctx.moveTo(-T * 0.16, 0);
-        ctx.lineTo(-T * 0.24, 4.5);
+        ctx.moveTo(-T * (isBolt ? 0.2 : 0.16), 0);
+        ctx.lineTo(-T * (isBolt ? 0.3 : 0.24), isBolt ? -5.5 : -4.5);
+        ctx.moveTo(-T * (isBolt ? 0.2 : 0.16), 0);
+        ctx.lineTo(-T * (isBolt ? 0.3 : 0.24), isBolt ? 5.5 : 4.5);
         ctx.stroke();
         ctx.restore();
       }

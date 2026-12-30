@@ -4,8 +4,10 @@ import {
   UNIT_TYPES,
   BUILDING_TYPES,
   AI_DIFFICULTIES,
-  AI_PLAYSTYLES
-} from './constants.js?v=20261228a';
+  AI_PLAYSTYLES,
+  RESEARCH_TREE,
+  RESEARCH_BRANCH_NODES
+} from './constants.js?v=20261229b';
 import {
   getUnitAt,
   getBuildingAt,
@@ -46,15 +48,54 @@ import {
   activateCommanderPower,
   canAfford,
   getEffectiveCost,
+  getEffectiveUnitCost,
+  getEffectiveBuildingCost,
+  isUnitUnlockedForTeam,
+  isBuildingUnlockedForTeam,
+  hasTech,
+  getDeepVeinCharges,
+  getGrandAcademyStatus,
+  canResearchTech,
+  startResearch,
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261228a';
+} from './engine.js?v=20261229b';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'skirmish'] || AI_DIFFICULTIES.skirmish;
   const style = AI_PLAYSTYLES[state.aiPlaystyle || 'balanced'] || AI_PLAYSTYLES.balanced;
   return { diff, style: style.id };
+}
+
+function maybeRunAiResearch(state, team, style) {
+  const acSt = getGrandAcademyStatus(state, team);
+  if (!acSt.standing || acSt.destroyed || acSt.active || acSt.scrolls < 1) return;
+
+  const branchPriority =
+    style === 'aggressive'
+      ? ['military', 'economy', 'science']
+      : style === 'defensive'
+      ? ['science', 'economy', 'military']
+      : ['military', 'economy', 'science'];
+
+  const candidates = [];
+  for (let bi = 0; bi < branchPriority.length; bi++) {
+    const bId = branchPriority[bi];
+    const techIds = RESEARCH_BRANCH_NODES[bId] || [];
+    for (const techId of techIds) {
+      if (acSt.unlocked.includes(techId)) continue;
+      const node = RESEARCH_TREE[techId];
+      const chk = canResearchTech(state, team, techId);
+      if (chk.ok && node) {
+        candidates.push({ id: techId, score: (3 - bi) * 10 - node.tier });
+      }
+      break;
+    }
+  }
+  if (candidates.length === 0) return;
+  candidates.sort((a, b) => b.score - a.score);
+  startResearch(state, team, candidates[0].id);
 }
 
 function manhattan(a, b) {
@@ -435,6 +476,18 @@ function computeMacroPlan(state, team, diff, style, counterProfile, intel) {
   if (needsHousingUrgently) buildQueue.push('house');
   if (barracksCount === 0) buildQueue.push('barracks');
 
+  const academySt = getGrandAcademyStatus(state, team);
+  const canBuildAcademy =
+    barracksCount >= 1 &&
+    state.day >= 4 &&
+    !academySt.standing &&
+    !academySt.underConstruction &&
+    !academySt.destroyed &&
+    isBuildingUnlockedForTeam(state, team, 'grand_academy');
+  if (canBuildAcademy && !needsHousingUrgently) {
+    buildQueue.push('grand_academy');
+  }
+
   if (style === 'aggressive') {
     if (stablesCount === 0) buildQueue.push('stables');
     if (needsHousingProactively && !buildQueue.includes('house')) buildQueue.push('house');
@@ -450,6 +503,11 @@ function computeMacroPlan(state, team, diff, style, counterProfile, intel) {
     if (stablesCount === 0) buildQueue.push('stables');
     if (workshopCount === 0) buildQueue.push('workshop');
     if (canAddTower) buildQueue.push('tower');
+  }
+
+  const pastureCount = myBuildings.filter(b => b.type === 'sheep_pasture').length;
+  if (pastureCount < 2 && isBuildingUnlockedForTeam(state, team, 'sheep_pasture')) {
+    buildQueue.push('sheep_pasture');
   }
 
   // Expansion production buildings & extra Towers/Houses once core tech is established
@@ -821,11 +879,13 @@ function pickBestAttackTarget(state, attackerId, targets, isTower, diff, style) 
       score -= 45;
     }
     if (prev.isBuilding && prev.defenderType === 'hq') score += 95;
+    if (prev.isBuilding && prev.defenderType === 'grand_academy') score += 62;
     if (prev.isBuilding && prev.defenderType === 'town') score += 30;
     if (prev.isBuilding && prev.defenderType === 'tower') score += 32;
     if (prev.isBuilding && prev.defenderType === 'house') score += 24;
-    if (!prev.isBuilding && prev.defenderType === 'catapult') score += 34;
-    if (!prev.isBuilding && prev.defenderType === 'archer') score += 20;
+    if (prev.isBuilding && prev.defenderType === 'sheep_pasture') score += 22;
+    if (!prev.isBuilding && (prev.defenderType === 'catapult' || prev.defenderType === 'trebuchet')) score += 34;
+    if (!prev.isBuilding && (prev.defenderType === 'archer' || prev.defenderType === 'cavalry_archer' || prev.defenderType === 'ballista')) score += 20;
     if (!prev.isBuilding && prev.defenderType === 'donkey') score += 65;
     if (!prev.isBuilding && prev.defenderType === 'villager') {
       score += style === 'aggressive' ? 38 : diff.smartTactics ? 22 : 10;
@@ -1603,7 +1663,9 @@ function runAiVillagers(state, team, events, diff, style, macro, intel, threats)
   if (villagers.length === 0) return;
 
   const canBuildType = type =>
-    canAfford(state, team, getEffectiveCost(state, team, BUILDING_TYPES[type].cost));
+    isBuildingUnlockedForTeam(state, team, type) &&
+    canAfford(state, team, getEffectiveBuildingCost(state, team, type));
+  const hasDeepVein = hasTech(state, team, 'eco_7');
 
   const enemyBase = intel.expectedEnemyBase;
   const claimedTiles = new Set();
@@ -1782,7 +1844,14 @@ function runAiVillagers(state, team, events, diff, style, macro, intel, threats)
             bAt.hp <= (bAt.maxHp || BUILDING_TYPES[bAt.type].hp) * 0.72 &&
             canAfford(state, team, getBuildingRepairCost(state, team, bAt))
           ) {
-            goals.push({ x, y, priority: bAt.type === 'hq' ? 28 : 16 });
+            goals.push({ x, y, priority: bAt.type === 'hq' ? 28 : bAt.type === 'grand_academy' ? 24 : 16 });
+          } else if (
+            bAt.type === 'sheep_pasture' &&
+            bAt.team === team &&
+            !bAt.underConstruction &&
+            (bAt.meatCharges || 0) >= 4
+          ) {
+            goals.push({ x, y, priority: 12 + Math.max(0, resNeedBonus.meat || 0) * 0.35 });
           }
           continue;
         }
@@ -1792,6 +1861,8 @@ function runAiVillagers(state, team, events, diff, style, macro, intel, threats)
           goals.push({ x, y, priority: canAffordTown ? 24 : 14 });
         } else if (tDef?.resource) {
           goals.push({ x, y, priority: 10 + Math.max(0, resNeedBonus[tDef.resource] || 0) * 0.35 });
+        } else if (hasDeepVein && t === 'mountain_plain' && getDeepVeinCharges(state, team, x, y) > 0) {
+          goals.push({ x, y, priority: 11 + Math.max(0, resNeedBonus.coin || 0) * 0.35 });
         }
       }
     }
@@ -1820,9 +1891,20 @@ function runAiVillagers(state, team, events, diff, style, macro, intel, threats)
           bHere.hp <= (bHere.maxHp || BUILDING_TYPES[bHere.type].hp) * 0.72 &&
           canAfford(state, team, getBuildingRepairCost(state, team, bHere))
         ) {
-          const repScore = (bHere.type === 'hq' ? 125 : 88) + threatPenalty;
+          const repScore = (bHere.type === 'hq' ? 125 : bHere.type === 'grand_academy' ? 112 : 88) + threatPenalty;
           if (repScore > bestScore) {
             bestScore = repScore;
+            chosen = { x: tx, y: ty };
+          }
+        } else if (
+          bHere.type === 'sheep_pasture' &&
+          bHere.team === team &&
+          !bHere.underConstruction &&
+          (bHere.meatCharges || 0) >= 4
+        ) {
+          const pastureScore = 68 + (resNeedBonus.meat || 0) + (bHere.meatCharges || 0) * 1.1 + threatPenalty;
+          if (pastureScore > bestScore) {
+            bestScore = pastureScore;
             chosen = { x: tx, y: ty };
           }
         }
@@ -1848,6 +1930,16 @@ function runAiVillagers(state, team, events, diff, style, macro, intel, threats)
           if (dCenter >= 1 && dCenter <= 6) {
             score += 98 - dCenter * 2 - clearPenalty;
           }
+        } else if (desiredBuild === 'grand_academy') {
+          // Tuck Grand Academy safely near HQ (cannot be rebuilt if lost!)
+          const dHq = Math.abs(tx - intel.myHq.x) + Math.abs(ty - intel.myHq.y);
+          if (dHq >= 1 && dHq <= 4) {
+            score += 108 - dHq * 3 - clearPenalty;
+          }
+        } else if (desiredBuild === 'sheep_pasture') {
+          if (dCenter >= 1 && dCenter <= 5) {
+            score += 86 - dCenter * 2 - clearPenalty;
+          }
         } else if (desiredBuild === 'tower') {
           // Place Guard Towers 2-4 tiles around HQ or owned Towns facing the enemy (behind walls!)
           const towardEnemy =
@@ -1872,6 +1964,8 @@ function runAiVillagers(state, team, events, diff, style, macro, intel, threats)
       } else if (tDef?.resource) {
         const chargeBonus = state.resourceExhaustion !== false ? getTileCharges(state, tx, ty) * 0.4 : 0;
         score += 64 + (resNeedBonus[tDef.resource] || 0) + chargeBonus;
+      } else if (hasDeepVein && t === 'mountain_plain' && getDeepVeinCharges(state, team, tx, ty) > 0) {
+        score += 66 + (resNeedBonus.coin || 0) + getDeepVeinCharges(state, team, tx, ty) * 0.4;
       } else if (t === 'town_site' && !canAffordTown) {
         score += 56; // Step onto unoccupied town_site so it's ready to capture next turn
       } else if (goals.length > 0) {
@@ -1951,17 +2045,23 @@ function rankBuildingUnitChoices(state, team, buildingType, diff, style, counter
   );
   const totalMil = Math.max(1, myMil.length);
   const countOf = type => myMil.filter(u => u.type === type).length;
-  const rangedCount = countOf('archer') + countOf('catapult');
-  const meleeFrontCount = countOf('knight') + countOf('spearman') + countOf('ram');
+  const rangedCount =
+    countOf('archer') +
+    countOf('slinger') +
+    countOf('cavalry_archer') +
+    countOf('ballista') +
+    countOf('catapult') +
+    countOf('trebuchet');
+  const meleeFrontCount = countOf('knight') + countOf('axeman') + countOf('spearman') + countOf('ram');
 
   let baseWeights = {};
   if (buildingType === 'barracks') {
     baseWeights =
       style === 'defensive'
-        ? { archer: 56, spearman: 50, knight: 46 }
+        ? { archer: 58, slinger: 52, spearman: 50, knight: 48, axeman: 46 }
         : style === 'aggressive'
-        ? { knight: 56, spearman: 47, archer: 43 }
-        : { knight: 53, archer: 51, spearman: 47 };
+        ? { knight: 58, axeman: 54, spearman: 48, archer: 45, slinger: 42 }
+        : { knight: 56, archer: 53, axeman: 51, spearman: 48, slinger: 46 };
   } else if (buildingType === 'stables') {
     const wagonCount = countOf('wagon');
     const allowWagon =
@@ -1972,36 +2072,38 @@ function rankBuildingUnitChoices(state, team, buildingType, diff, style, counter
       style !== 'defensive';
     baseWeights =
       style === 'aggressive'
-        ? { cavalry: 58, scout: 24, ...(allowWagon ? { wagon: 38 } : {}) }
-        : { cavalry: 52, scout: 22, ...(allowWagon ? { wagon: 36 } : {}) };
+        ? { cavalry: 58, cavalry_archer: 56, scout: 24, ...(allowWagon ? { wagon: 38 } : {}) }
+        : { cavalry_archer: 55, cavalry: 52, scout: 22, ...(allowWagon ? { wagon: 36 } : {}) };
   } else if (buildingType === 'workshop') {
     baseWeights =
       style === 'aggressive'
-        ? { ram: 56, catapult: 52 }
-        : { catapult: 60, ram: 45 };
+        ? { trebuchet: 64, catapult: 56, ram: 55, ballista: 50 }
+        : { trebuchet: 66, catapult: 60, ballista: 54, ram: 45 };
   }
 
-  const ranked = Object.entries(baseWeights).map(([unitType, base]) => {
-    let score = base + (counterProfile.bonuses[unitType] || 0);
-    if (diff.smartTactics && unitType !== 'scout' && unitType !== 'wagon') {
-      const share = countOf(unitType) / totalMil;
-      // Prevent easily-countered mono-unit spam unless hard-countering enemy army
-      if (myMil.length >= 4 && share > 0.52 && (counterProfile.bonuses[unitType] || 0) < 28) {
-        score -= Math.round((share - 0.5) * 45);
+  const ranked = Object.entries(baseWeights)
+    .filter(([unitType]) => isUnitUnlockedForTeam(state, team, unitType))
+    .map(([unitType, base]) => {
+      let score = base + (counterProfile.bonuses[unitType] || 0);
+      if (diff.smartTactics && unitType !== 'scout' && unitType !== 'wagon') {
+        const share = countOf(unitType) / totalMil;
+        // Prevent easily-countered mono-unit spam unless hard-countering enemy army
+        if (myMil.length >= 4 && share > 0.52 && (counterProfile.bonuses[unitType] || 0) < 28) {
+          score -= Math.round((share - 0.5) * 45);
+        }
+        if (UNIT_TYPES[unitType]?.ranged && rangedCount === 0 && myMil.length >= 2) {
+          score += 12;
+        }
+        if ((unitType === 'knight' || unitType === 'axeman' || unitType === 'spearman') && meleeFrontCount === 0) {
+          score += 12;
+        }
       }
-      if ((unitType === 'archer' || unitType === 'catapult') && rangedCount === 0 && myMil.length >= 2) {
-        score += 12;
+      // Cap active Scouts at desiredScouts so Stables doesn't over-produce Scouts
+      if (unitType === 'scout' && countOf('scout') >= Math.max(1, counterProfile.desiredScouts)) {
+        score -= 40;
       }
-      if ((unitType === 'knight' || unitType === 'spearman') && meleeFrontCount === 0) {
-        score += 12;
-      }
-    }
-    // Cap active Scouts at desiredScouts so Stables doesn't over-produce Scouts
-    if (unitType === 'scout' && countOf('scout') >= Math.max(1, counterProfile.desiredScouts)) {
-      score -= 40;
-    }
-    return { unitType, score };
-  });
+      return { unitType, score };
+    });
 
   ranked.sort((a, b) => b.score - a.score);
   return ranked;
@@ -2051,12 +2153,12 @@ function spawnAiUnits(state, team, diff, style, counterProfile, macro, intel) {
   // Goal-driven Market pass right before spawning to convert hoarded Coin/Wood/Meat or unlock top desired unit
   let tradeBudget = Math.max(0, diff.tradePasses || 0);
   const topDesiredUnitCosts = [];
-  if (ecoFirst) topDesiredUnitCosts.push(UNIT_TYPES.villager.cost);
+  if (ecoFirst) topDesiredUnitCosts.push(getEffectiveUnitCost(state, team, 'villager'));
   for (const b of prodBuildings) {
     if (b.type === 'hq' || b.type === 'town') continue;
     const ranked = rankBuildingUnitChoices(state, team, b.type, diff, style, counterProfile, macro);
-    if (ranked[0]) topDesiredUnitCosts.push(UNIT_TYPES[ranked[0].unitType].cost);
-    if (ranked.length > 1) topDesiredUnitCosts.push(UNIT_TYPES[ranked[ranked.length - 1].unitType].cost);
+    if (ranked[0]) topDesiredUnitCosts.push(getEffectiveUnitCost(state, team, ranked[0].unitType));
+    if (ranked.length > 1) topDesiredUnitCosts.push(getEffectiveUnitCost(state, team, ranked[ranked.length - 1].unitType));
   }
   if (tradeBudget > 0) {
     tradeBudget -= runGoalDrivenMarketTrades(state, team, tradeBudget, topDesiredUnitCosts, 'spawn');
@@ -2115,7 +2217,7 @@ function spawnAiUnits(state, team, diff, style, counterProfile, macro, intel) {
 
     if (b.type === 'hq' || b.type === 'town') {
       if (villagerCount < macro.targetVillagers) {
-        const vCost = getEffectiveCost(state, team, UNIT_TYPES.villager.cost);
+        const vCost = getEffectiveUnitCost(state, team, 'villager');
         // Limit to 2 new Villagers/turn once past minEcoVillagers so military queues still get fed
         if ((villagerCount < macro.minEcoVillagers || civSpawnedThisTurn < 2) && canAffordWithReserve(vCost)) {
           if (spawnUnit(state, team, b.x, b.y, 'villager').ok) {
@@ -2133,12 +2235,12 @@ function spawnAiUnits(state, team, diff, style, counterProfile, macro, intel) {
     if (ranked.length === 0) continue;
 
     let topChoice = ranked[0];
-    let topCost = getEffectiveCost(state, team, UNIT_TYPES[topChoice.unitType].cost);
+    let topCost = getEffectiveUnitCost(state, team, topChoice.unitType);
 
     if (!canAfford(state, team, topCost) && tradeBudget > 0) {
-      const bCosts = ranked.map(item => UNIT_TYPES[item.unitType].cost);
+      const bCosts = ranked.map(item => getEffectiveUnitCost(state, team, item.unitType));
       tradeBudget -= runGoalDrivenMarketTrades(state, team, tradeBudget, bCosts, 'spawn');
-      topCost = getEffectiveCost(state, team, UNIT_TYPES[topChoice.unitType].cost);
+      topCost = getEffectiveUnitCost(state, team, topChoice.unitType);
     }
 
     if (canAffordWithReserve(topCost)) {
@@ -2149,7 +2251,7 @@ function spawnAiUnits(state, team, diff, style, counterProfile, macro, intel) {
       }
     }
 
-    // 1-Turn High-Tier Saving: if top choice (Knight/Catapult/Cavalry/Ram) outscores cheap fallback significantly
+    // 1-Turn High-Tier Saving: if top choice (Knight/Catapult/Cavalry/Ram/Trebuchet) outscores cheap fallback significantly
     // and next turn's harvest income will afford it, save resources instead of draining down on cheap units!
     const r = state.players[team].resources;
     const canAffordNextTurn =
@@ -2170,7 +2272,7 @@ function spawnAiUnits(state, team, diff, style, counterProfile, macro, intel) {
 
     for (let i = 1; i < ranked.length; i++) {
       const cType = ranked[i].unitType;
-      const cCost = getEffectiveCost(state, team, UNIT_TYPES[cType].cost);
+      const cCost = getEffectiveUnitCost(state, team, cType);
       if (canAffordWithReserve(cCost)) {
         if (spawnUnit(state, team, b.x, b.y, cType).ok) {
           militarySpawns++;
@@ -2212,6 +2314,9 @@ export function runAiTurn(state) {
   }
 
   if (state.winner) return events;
+
+  // 0b. Grand Academy Research: spend available Scrolls according to AI Playstyle
+  maybeRunAiResearch(state, team, style);
 
   // 1. Update Fog-of-War Intel, Threat Zones, Scout Counter Profile & Dynamic Macro Targets
   let intel = updateAiIntel(state, team, enemyTeam);

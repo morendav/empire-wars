@@ -21,9 +21,12 @@ import {
   BUILDING_TYPES,
   WALL_SHAPES,
   COMBAT_MATCHUPS,
+  RESEARCH_SCROLL_CONFIG,
+  RESEARCH_TREE,
+  RESEARCH_BRANCH_NODES,
   getTerrainVariantIndex
-} from './constants.js?v=20261228a';
-import { generateBalancedMap, generateTileVariants } from './map.js?v=20261228a';
+} from './constants.js?v=20261229b';
+import { generateBalancedMap, generateTileVariants } from './map.js?v=20261229b';
 
 export function createInitialTileCharges(grid) {
   return grid.map(row =>
@@ -362,6 +365,363 @@ export function restartGameState(state) {
   });
 }
 
+export function createInitialResearchState() {
+  return {
+    academyBuilt: false,
+    academyDestroyed: false,
+    scrolls: 0,
+    scrollsEarned: 0,
+    daysUntilScroll: 0,
+    unlocked: [],
+    active: null,
+    freeTradeUsedToday: false,
+    forestHarvestCounter: 0,
+    deepVeinByTile: {}
+  };
+}
+
+function ensurePlayerResearch(player) {
+  if (!player) return createInitialResearchState();
+  if (!player.research || typeof player.research !== 'object') {
+    player.research = createInitialResearchState();
+  }
+  const r = player.research;
+  if (!Array.isArray(r.unlocked)) r.unlocked = [];
+  if (!r.deepVeinByTile || typeof r.deepVeinByTile !== 'object') r.deepVeinByTile = {};
+  if (typeof r.scrolls !== 'number') r.scrolls = 0;
+  if (typeof r.scrollsEarned !== 'number') r.scrollsEarned = 0;
+  if (typeof r.daysUntilScroll !== 'number') r.daysUntilScroll = 0;
+  if (typeof r.forestHarvestCounter !== 'number') r.forestHarvestCounter = 0;
+  r.academyBuilt = Boolean(r.academyBuilt);
+  r.academyDestroyed = Boolean(r.academyDestroyed);
+  r.freeTradeUsedToday = Boolean(r.freeTradeUsedToday);
+  return r;
+}
+
+export function hasTech(state, team, techId) {
+  const p = state?.players?.[team];
+  if (!p) return false;
+  const r = ensurePlayerResearch(p);
+  return r.unlocked.includes(techId);
+}
+
+export function getTeamMilitaryArmorTier(state, team) {
+  if (hasTech(state, team, 'mil_6')) return 'iron';
+  if (hasTech(state, team, 'mil_1')) return 'bronze';
+  return 'base';
+}
+
+export function isUnitUnlockedForTeam(state, team, unitType) {
+  const uDef = UNIT_TYPES[unitType];
+  if (!uDef) return false;
+  if (!uDef.requiresTech) return true;
+  return hasTech(state, team, uDef.requiresTech);
+}
+
+export function isBuildingUnlockedForTeam(state, team, buildingType) {
+  const bDef = BUILDING_TYPES[buildingType];
+  if (!bDef) return false;
+  if (bDef.requiresTech && !hasTech(state, team, bDef.requiresTech)) return false;
+  if (bDef.uniqueOnce) {
+    const p = state?.players?.[team];
+    const r = ensurePlayerResearch(p);
+    if (r.academyBuilt || r.academyDestroyed) return false;
+    if (state.buildings.some(b => b.team === team && b.type === buildingType)) return false;
+  }
+  return true;
+}
+
+export function getEffectiveUnitStats(state, team, unitType) {
+  const uDef = UNIT_TYPES[unitType];
+  if (!uDef) return null;
+  const isMilBranch = uDef.unitClass === 'soldier' || uDef.unitClass === 'stable';
+  const isSiege = uDef.unitClass === 'siege';
+
+  let hp = uDef.hp;
+  let power = uDef.power;
+  let buildingPower = uDef.buildingPower || 0;
+  let armor = uDef.armor;
+  let move = uDef.move;
+  let minRange = uDef.minRange;
+  let maxRange = uDef.maxRange;
+  let vision = uDef.vision;
+  let stealthDetectRange = unitType === 'scout' ? 2 : 1;
+
+  if (isMilBranch) {
+    if (hasTech(state, team, 'mil_1')) armor += 1;
+    if (hasTech(state, team, 'mil_4')) move += 1;
+    if (hasTech(state, team, 'mil_6')) {
+      armor += 1;
+      if (power > 0) power += 1;
+    }
+  }
+  if (unitType === 'villager' && hasTech(state, team, 'eco_2')) {
+    move += 1;
+    armor += 2;
+  }
+  if (unitType === 'donkey' && hasTech(state, team, 'eco_4')) {
+    hp += 3;
+    armor += 2;
+    move += 1;
+  }
+  if (unitType === 'scout' && hasTech(state, team, 'sci_1')) {
+    vision += 1;
+    stealthDetectRange = 4;
+  }
+  if (isSiege) {
+    if (hasTech(state, team, 'sci_6')) {
+      if (power > 0) power += 2;
+      if (buildingPower > 0) buildingPower += 2;
+    }
+    if (hasTech(state, team, 'sci_7')) {
+      move += 1;
+    }
+  }
+
+  return {
+    hp,
+    power,
+    buildingPower: buildingPower || null,
+    armor,
+    move,
+    minRange,
+    maxRange,
+    vision,
+    stealthDetectRange
+  };
+}
+
+export function getEffectiveBuildingStats(state, team, buildingType) {
+  const bDef = BUILDING_TYPES[buildingType];
+  if (!bDef) return null;
+
+  let hp = bDef.hp;
+  let armor = bDef.armor;
+  let stars = bDef.stars;
+  let vision = bDef.vision;
+  let power = bDef.power || 0;
+  let minRange = bDef.minRange || 0;
+  let maxRange = bDef.maxRange || 0;
+  let stealthDetectRange = 1;
+
+  if (hasTech(state, team, 'sci_1')) {
+    if (buildingType === 'tower') {
+      vision += 2;
+      stealthDetectRange = 2;
+    } else if (buildingType === 'hq' || buildingType === 'town') {
+      vision += 1;
+    }
+  }
+  if (bDef.fortifiable && hasTech(state, team, 'sci_2')) {
+    armor += 3;
+  }
+  if (buildingType === 'tower' && hasTech(state, team, 'sci_4')) {
+    maxRange += 1;
+  }
+  if (hasTech(state, team, 'sci_5')) {
+    if (bDef.fortifiable) {
+      hp += 5;
+    }
+    if (buildingType === 'hq' || buildingType === 'town' || buildingType === 'gate') {
+      stars += 1;
+    }
+  }
+  if (buildingType === 'tower' && hasTech(state, team, 'sci_6')) {
+    power += 2;
+  }
+
+  return { hp, armor, stars, vision, power, minRange, maxRange, stealthDetectRange };
+}
+
+export function getEffectiveUnitCost(state, team, unitType) {
+  const uDef = UNIT_TYPES[unitType];
+  if (!uDef) return { meat: 0, coin: 0 };
+  const base = { ...uDef.cost };
+  const isMilBranch = uDef.unitClass === 'soldier' || uDef.unitClass === 'stable';
+  if (isMilBranch) {
+    if (hasTech(state, team, 'mil_3') && (base.meat || 0) > 1) {
+      base.meat = Math.max(1, base.meat - 1);
+    }
+    if (hasTech(state, team, 'mil_7') && (base.coin || 0) > 1) {
+      base.coin = Math.max(1, base.coin - 1);
+    }
+  }
+  return getEffectiveCost(state, team, base);
+}
+
+export function getEffectiveBuildingCost(state, team, buildingType) {
+  const bDef = BUILDING_TYPES[buildingType];
+  if (!bDef) return { wood: 0, coin: 0 };
+  const base = { ...bDef.cost };
+  if (hasTech(state, team, 'eco_5') && (base.coin || 0) > 1) {
+    base.coin = Math.max(1, base.coin - 1);
+  }
+  return getEffectiveCost(state, team, base);
+}
+
+export function getDeepVeinCharges(state, team, x, y) {
+  if (!state || !hasTech(state, team, 'eco_7')) return 0;
+  const tId = state.grid[y]?.[x];
+  if (!TERRAIN_TYPES[tId]?.isMountain) return 0;
+  const r = ensurePlayerResearch(state.players[team]);
+  const key = `${x},${y}`;
+  if (typeof r.deepVeinByTile[key] !== 'number') {
+    r.deepVeinByTile[key] = MAX_RESOURCE_CHARGES;
+  }
+  return Math.max(0, r.deepVeinByTile[key]);
+}
+
+export function getGrandAcademyStatus(state, team) {
+  const p = state?.players?.[team];
+  const r = ensurePlayerResearch(p);
+  const building = state?.buildings?.find(b => b.team === team && b.type === 'grand_academy') || null;
+  const standing = Boolean(building && !building.underConstruction && !r.academyDestroyed);
+  const underConstruction = Boolean(building && building.underConstruction);
+  const nextCadenceDays =
+    r.scrollsEarned >= RESEARCH_SCROLL_CONFIG.fastScrollLimit
+      ? RESEARCH_SCROLL_CONFIG.lateCadenceDays
+      : RESEARCH_SCROLL_CONFIG.fastCadenceDays;
+
+  return {
+    building,
+    standing,
+    underConstruction,
+    built: r.academyBuilt,
+    destroyed: r.academyDestroyed,
+    scrolls: r.academyDestroyed ? 0 : r.scrolls,
+    scrollsEarned: r.scrollsEarned,
+    daysUntilScroll: standing ? r.daysUntilScroll : 0,
+    nextCadenceDays,
+    unlocked: [...r.unlocked],
+    active: r.active ? { ...r.active } : null,
+    freeTradeAvailable: hasTech(state, team, 'eco_5') && !r.freeTradeUsedToday
+  };
+}
+
+export function canResearchTech(state, team, techId) {
+  const node = RESEARCH_TREE[techId];
+  if (!node) return { ok: false, reason: 'Unknown research technology.' };
+  if (team !== state.activeTeam) return { ok: false, reason: 'Not your turn.' };
+  if (isMandatorySacrificeActive(state, team)) {
+    return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
+  }
+  const st = getGrandAcademyStatus(state, team);
+  if (st.destroyed) {
+    return { ok: false, reason: 'Your Grand Academy was destroyed and cannot be rebuilt.' };
+  }
+  if (!st.standing) {
+    return { ok: false, reason: 'Build and complete the Grand Academy first.' };
+  }
+  if (st.unlocked.includes(techId)) {
+    return { ok: false, reason: 'Already researched.' };
+  }
+  if (st.active) {
+    const activeNode = RESEARCH_TREE[st.active.id];
+    return {
+      ok: false,
+      reason: `Already researching ${activeNode ? activeNode.name : st.active.id} (${st.active.daysLeft}d left).`
+    };
+  }
+  if (node.requires && !st.unlocked.includes(node.requires)) {
+    const reqNode = RESEARCH_TREE[node.requires];
+    return { ok: false, reason: `Requires ${reqNode ? reqNode.name : node.requires} first.` };
+  }
+  if (st.scrolls < 1) {
+    return {
+      ok: false,
+      reason: `Need 1 Scroll (next Scroll in ${st.daysUntilScroll}d).`
+    };
+  }
+  const cost = getEffectiveCost(state, team, node.cost);
+  if (!canAfford(state, team, cost)) {
+    return { ok: false, reason: 'Insufficient resources for this research.' };
+  }
+  return { ok: true, node, cost };
+}
+
+export function startResearch(state, team, techId) {
+  const check = canResearchTech(state, team, techId);
+  if (!check.ok) return check;
+
+  const p = state.players[team];
+  const r = ensurePlayerResearch(p);
+  spendResources(state, team, check.cost);
+  r.scrolls = Math.max(0, r.scrolls - 1);
+  r.active = {
+    id: techId,
+    daysLeft: check.node.days
+  };
+
+  return {
+    ok: true,
+    node: check.node,
+    cost: check.cost,
+    daysLeft: check.node.days
+  };
+}
+
+export function applyTechCompletionEffects(state, team, techId) {
+  const p = state.players[team];
+  if (!p) return;
+  const r = ensurePlayerResearch(p);
+  if (!r.unlocked.includes(techId)) {
+    r.unlocked.push(techId);
+  }
+
+  // Retroactive immediate effects for techs that boost max HP or initialize map deep veins
+  if (techId === 'eco_4') {
+    const donkey = state.units.find(u => u.team === team && u.type === 'donkey');
+    if (donkey) {
+      const targetMax = getEffectiveUnitStats(state, team, 'donkey').hp;
+      const gain = Math.max(0, targetMax - (donkey.maxHp || UNIT_TYPES.donkey.hp));
+      donkey.maxHp = targetMax;
+      donkey.hp = Math.min(targetMax, donkey.hp + gain);
+    }
+    const hq = state.buildings.find(b => b.team === team && b.type === 'hq');
+    if (hq && hq.spawningDonkey && hq.donkeyTurnsLeft > 1) {
+      hq.donkeyTurnsLeft = 1;
+    }
+  } else if (techId === 'eco_7') {
+    // Initialize +10 deep-vein Coin charges on every Mountain (Gold Ore & depleted Rocky Mountain)
+    for (let y = 0; y < state.size; y++) {
+      for (let x = 0; x < state.size; x++) {
+        if (TERRAIN_TYPES[state.grid[y][x]]?.isMountain) {
+          const key = `${x},${y}`;
+          if (typeof r.deepVeinByTile[key] !== 'number') {
+            r.deepVeinByTile[key] = MAX_RESOURCE_CHARGES;
+          }
+        }
+      }
+    }
+  } else if (techId === 'sci_5') {
+    // Citadel Fortifications: immediately add +5 Max HP (and +5 current HP) to all completed fortifiable buildings
+    for (const b of state.buildings) {
+      if (b.team !== team || b.underConstruction) continue;
+      if (!BUILDING_TYPES[b.type]?.fortifiable) continue;
+      const nextMax = getEffectiveBuildingStats(state, team, b.type).hp;
+      const delta = Math.max(0, nextMax - (b.maxHp || BUILDING_TYPES[b.type].hp));
+      b.maxHp = nextMax;
+      b.hp = Math.min(nextMax, b.hp + delta);
+    }
+  }
+
+  const node = RESEARCH_TREE[techId];
+  if (node) {
+    state.turnEvents.push({
+      type: 'research_complete',
+      team,
+      techId,
+      techName: node.name,
+      branch: node.branch
+    });
+    recordTimelineSnapshot(state, {
+      team,
+      kind: 'research',
+      label: `${team === 1 ? 'You' : 'AI'} researched ${node.name}`
+    });
+  }
+}
+
 function createPlayerState(team, faction, startBonus = 0) {
   return {
     team,
@@ -377,7 +737,8 @@ function createPlayerState(team, faction, startBonus = 0) {
     houseVariantSeq: 0,
     overCapGrace: false,
     mustSacrifice: false,
-    marketPressure: { sellMeat: 0, sellWood: 0, buyMeat: 0, buyWood: 0 }
+    marketPressure: { sellMeat: 0, sellWood: 0, buyMeat: 0, buyWood: 0 },
+    research: createInitialResearchState()
   };
 }
 
@@ -472,13 +833,18 @@ export function getPopulationStatus(state, team) {
 const POPULATION_ROSTER_DEFS = [
   { key: 'villager', kind: 'unit', label: 'Civilians', idleWord: 'idle', usedWord: 'working' },
   { key: 'spearman', kind: 'unit', label: 'Spearmen', idleWord: 'ready', usedWord: 'used' },
+  { key: 'slinger', kind: 'unit', label: 'Slingers', idleWord: 'ready', usedWord: 'used' },
+  { key: 'axeman', kind: 'unit', label: 'Axemen', idleWord: 'ready', usedWord: 'used' },
   { key: 'archer', kind: 'unit', label: 'Archers', idleWord: 'ready', usedWord: 'used' },
   { key: 'knight', kind: 'unit', label: 'Knights', idleWord: 'ready', usedWord: 'used' },
   { key: 'scout', kind: 'unit', label: 'Scouts', idleWord: 'ready', usedWord: 'used' },
   { key: 'cavalry', kind: 'unit', label: 'Mounted Cavalry', idleWord: 'ready', usedWord: 'used' },
+  { key: 'cavalry_archer', kind: 'unit', label: 'Cavalry Archers', idleWord: 'ready', usedWord: 'used' },
   { key: 'wagon', kind: 'unit', label: 'Wagons', idleWord: 'ready', usedWord: 'used' },
-  { key: 'catapult', kind: 'unit', label: 'Catapults', idleWord: 'ready', usedWord: 'used' },
   { key: 'ram', kind: 'unit', label: 'Battering Rams', idleWord: 'ready', usedWord: 'used' },
+  { key: 'ballista', kind: 'unit', label: 'Ballistas', idleWord: 'ready', usedWord: 'used' },
+  { key: 'catapult', kind: 'unit', label: 'Catapults', idleWord: 'ready', usedWord: 'used' },
+  { key: 'trebuchet', kind: 'unit', label: 'Trebuchets', idleWord: 'ready', usedWord: 'used' },
   { key: 'donkey', kind: 'unit', label: 'Trade Donkey', automated: true },
   { key: 'tower', kind: 'building', label: 'Guard Towers', idleWord: 'ready', usedWord: 'used' }
 ];
@@ -659,15 +1025,20 @@ export function computeVisibility(state, team) {
 
   const friendlyUnits = state.units.filter(u => u.team === team);
   const friendlyBuildings = state.buildings.filter(b => b.team === team && !b.underConstruction);
+  const hasCartography = hasTech(state, team, 'sci_1');
+  const scoutStealthRange = hasCartography ? 4 : 2;
+  const towerStealthRange = hasCartography ? 2 : 1;
 
   for (const u of friendlyUnits) {
     const tDef = TERRAIN_TYPES[state.grid[u.y][u.x]];
-    const radius = UNIT_TYPES[u.type].vision + (tDef.visionBonus || 0);
+    const uStats = getEffectiveUnitStats(state, team, u.type);
+    const radius = (uStats ? uStats.vision : UNIT_TYPES[u.type].vision) + (tDef.visionBonus || 0);
     addManhattanRadius(visibleTiles, state.size, u.x, u.y, radius);
   }
 
   for (const b of friendlyBuildings) {
-    const radius = BUILDING_TYPES[b.type].vision;
+    const bStats = getEffectiveBuildingStats(state, team, b.type);
+    const radius = bStats ? bStats.vision : BUILDING_TYPES[b.type].vision;
     addManhattanRadius(visibleTiles, state.size, b.x, b.y, radius);
   }
 
@@ -681,12 +1052,15 @@ export function computeVisibility(state, team) {
     const tDef = TERRAIN_TYPES[state.grid[u.y][u.x]];
     const bHere = getBuildingAt(state, u.x, u.y);
     if (tDef.stealth && !bHere) {
-      // Forest stealth: requires orthogonal adjacency (dist <= 1) OR friendly Scout within dist <= 2
+      // Forest stealth: orthogonal adjacency (dist <= 1), friendly Scout (<= 2; <= 4 with Cartography), or Guard Tower (<= 2 with Cartography)
       const spottedAdj =
         friendlyUnits.some(f => Math.abs(f.x - u.x) + Math.abs(f.y - u.y) <= 1) ||
-        friendlyBuildings.some(b => Math.abs(b.x - u.x) + Math.abs(b.y - u.y) <= 1);
+        friendlyBuildings.some(b => {
+          const maxDetect = b.type === 'tower' ? towerStealthRange : 1;
+          return Math.abs(b.x - u.x) + Math.abs(b.y - u.y) <= maxDetect;
+        });
       const spottedByScout = friendlyUnits.some(
-        f => f.type === 'scout' && Math.abs(f.x - u.x) + Math.abs(f.y - u.y) <= 2
+        f => f.type === 'scout' && Math.abs(f.x - u.x) + Math.abs(f.y - u.y) <= scoutStealthRange
       );
       if (spottedAdj || spottedByScout) visibleUnits.add(u.id);
     } else {
@@ -781,6 +1155,19 @@ export function previewUnitCombine(unit, target, state = null) {
 /**
  * Orthogonal Movement, Wagon Loading & Same-Type Unit Combining (REQ-006, REQ-007, DEC-015)
  */
+function getTerrainStepCost(state, team, uDef, terrainId) {
+  const tDef = TERRAIN_TYPES[terrainId];
+  if (!tDef) return Infinity;
+  if (
+    uDef.unitClass === 'siege' &&
+    (terrainId === 'forest' || terrainId === 'water') &&
+    hasTech(state, team, 'sci_3')
+  ) {
+    return 2;
+  }
+  return tDef.moveCost[uDef.unitClass];
+}
+
 export function getReachableTiles(state, unitId) {
   const unit = getUnitById(state, unitId);
   const dist = new Map();
@@ -792,6 +1179,8 @@ export function getReachableTiles(state, unitId) {
   }
 
   const uDef = UNIT_TYPES[unit.type];
+  const uStats = getEffectiveUnitStats(state, unit.team, unit.type);
+  const moveBudget = uStats ? uStats.move : uDef.move;
   const { visibleUnits } = computeVisibility(state, unit.team);
   const startKey = `${unit.x},${unit.y}`;
   dist.set(startKey, 0);
@@ -817,13 +1206,12 @@ export function getReachableTiles(state, unitId) {
       // Visible enemy units block traversal (hidden forest enemies block when bumped or are avoided if visible)
       if (occ && occ.team !== unit.team && visibleUnits.has(occ.id)) continue;
 
-      const tDef = TERRAIN_TYPES[state.grid[ny][nx]];
-      const stepCost = b ? 1 : tDef.moveCost[uDef.unitClass];
+      const stepCost = b ? 1 : getTerrainStepCost(state, unit.team, uDef, state.grid[ny][nx]);
       if (!Number.isFinite(stepCost)) continue;
 
       const newCost = costSoFar + stepCost;
       const nKey = `${nx},${ny}`;
-      if (newCost <= uDef.move && (!dist.has(nKey) || newCost < dist.get(nKey))) {
+      if (newCost <= moveBudget && (!dist.has(nKey) || newCost < dist.get(nKey))) {
         dist.set(nKey, newCost);
         parent.set(nKey, [cx, cy]);
         queue.push([nx, ny, newCost]);
@@ -868,12 +1256,12 @@ export function getStandingAttackRange(state, entityId, isTower = false) {
   if (isTower) {
     const tower = getBuildingById(state, entityId);
     if (!tower || tower.type !== 'tower' || tower.underConstruction) return null;
-    const bDef = BUILDING_TYPES.tower;
+    const bStats = getEffectiveBuildingStats(state, tower.team, 'tower');
     cx = tower.x;
     cy = tower.y;
-    minRange = bDef.minRange || 1;
-    maxRange = bDef.maxRange || 0;
-    power = bDef.power || 0;
+    minRange = bStats.minRange || 1;
+    maxRange = bStats.maxRange || 0;
+    power = bStats.power || 0;
     isRanged = true;
     unitType = 'tower';
   } else {
@@ -881,11 +1269,12 @@ export function getStandingAttackRange(state, entityId, isTower = false) {
     if (!unit) return null;
     const uDef = UNIT_TYPES[unit.type];
     if (!uDef) return null;
+    const uStats = getEffectiveUnitStats(state, unit.team, unit.type);
     cx = unit.x;
     cy = unit.y;
-    minRange = uDef.minRange || 0;
-    maxRange = uDef.maxRange || 0;
-    power = uDef.power || 0;
+    minRange = uStats.minRange || 0;
+    maxRange = uStats.maxRange || 0;
+    power = uStats.power || 0;
     isRanged = Boolean(uDef.ranged);
     unitType = unit.type;
   }
@@ -938,11 +1327,11 @@ export function getEnemyThreatRange(state, viewerTeam, entityId, isTower = false
     if (!tower || tower.team === viewerTeam || tower.type !== 'tower' || tower.underConstruction) {
       return null;
     }
-    const bDef = BUILDING_TYPES.tower;
+    const bStats = getEffectiveBuildingStats(state, tower.team, 'tower');
     for (let y = 0; y < state.size; y++) {
       for (let x = 0; x < state.size; x++) {
         const d = Math.abs(x - tower.x) + Math.abs(y - tower.y);
-        if (d >= bDef.minRange && d <= bDef.maxRange) {
+        if (d >= bStats.minRange && d <= bStats.maxRange) {
           attackTiles.add(`${x},${y}`);
         }
       }
@@ -954,8 +1343,8 @@ export function getEnemyThreatRange(state, viewerTeam, entityId, isTower = false
       x: tower.x,
       y: tower.y,
       isRanged: true,
-      minRange: bDef.minRange,
-      maxRange: bDef.maxRange,
+      minRange: bStats.minRange,
+      maxRange: bStats.maxRange,
       move: 0,
       moveTiles,
       attackTiles,
@@ -969,6 +1358,8 @@ export function getEnemyThreatRange(state, viewerTeam, entityId, isTower = false
   }
 
   const uDef = UNIT_TYPES[unit.type];
+  const uStats = getEffectiveUnitStats(state, unit.team, unit.type);
+  const moveBudget = uStats ? uStats.move : uDef.move;
   const dist = new Map();
   const stoppable = new Set();
   const startKey = `${unit.x},${unit.y}`;
@@ -995,13 +1386,12 @@ export function getEnemyThreatRange(state, viewerTeam, entityId, isTower = false
       const occVisible = Boolean(occ && (occ.team === viewerTeam || visibleUnits.has(occ.id)));
       if (occVisible && occ.team !== unit.team) continue;
 
-      const tDef = TERRAIN_TYPES[state.grid[ny][nx]];
-      const stepCost = b ? 1 : tDef.moveCost[uDef.unitClass];
+      const stepCost = b ? 1 : getTerrainStepCost(state, unit.team, uDef, state.grid[ny][nx]);
       if (!Number.isFinite(stepCost)) continue;
 
       const newCost = costSoFar + stepCost;
       const nKey = `${nx},${ny}`;
-      if (newCost <= uDef.move && (!dist.has(nKey) || newCost < dist.get(nKey))) {
+      if (newCost <= moveBudget && (!dist.has(nKey) || newCost < dist.get(nKey))) {
         dist.set(nKey, newCost);
         queue.push([nx, ny, newCost]);
         if (!occVisible) {
@@ -1012,29 +1402,29 @@ export function getEnemyThreatRange(state, viewerTeam, entityId, isTower = false
     }
   }
 
-  if (uDef.ranged && uDef.maxRange > 0) {
-    // Move-OR-Fire ranged units (Archer 2-3, Catapult 2-4): can shoot minRange..maxRange from CURRENT position
+  if (uDef.ranged && uStats.maxRange > 0) {
+    // Move-OR-Fire ranged units: can shoot minRange..maxRange from CURRENT position
     for (let y = 0; y < state.size; y++) {
       for (let x = 0; x < state.size; x++) {
         const d = Math.abs(x - unit.x) + Math.abs(y - unit.y);
-        if (d >= uDef.minRange && d <= uDef.maxRange) {
+        if (d >= uStats.minRange && d <= uStats.maxRange) {
           attackTiles.add(`${x},${y}`);
-        } else if (d >= 1 && d < uDef.minRange) {
+        } else if (d >= 1 && d < uStats.minRange) {
           deadZoneTiles.add(`${x},${y}`);
         }
       }
     }
-  } else if (!uDef.ranged && uDef.maxRange > 0) {
+  } else if (!uDef.ranged && uStats.maxRange > 0) {
     // Direct/Melee units: can Move AND Attack (Range 1 from any stoppable tile)
     for (const sKey of stoppable) {
       const [sx, sy] = sKey.split(',').map(Number);
-      for (let dy = -uDef.maxRange; dy <= uDef.maxRange; dy++) {
-        const rem = uDef.maxRange - Math.abs(dy);
+      for (let dy = -uStats.maxRange; dy <= uStats.maxRange; dy++) {
+        const rem = uStats.maxRange - Math.abs(dy);
         const ny = sy + dy;
         if (ny < 0 || ny >= state.size) continue;
         for (let dx = -rem; dx <= rem; dx++) {
           const d = Math.abs(dx) + Math.abs(dy);
-          if (d < uDef.minRange || d > uDef.maxRange) continue;
+          if (d < uStats.minRange || d > uStats.maxRange) continue;
           const nx = sx + dx;
           if (nx >= 0 && nx < state.size && !(nx === unit.x && ny === unit.y)) {
             attackTiles.add(`${nx},${ny}`);
@@ -1051,9 +1441,9 @@ export function getEnemyThreatRange(state, viewerTeam, entityId, isTower = false
     x: unit.x,
     y: unit.y,
     isRanged: Boolean(uDef.ranged),
-    minRange: uDef.minRange,
-    maxRange: uDef.maxRange,
-    move: uDef.move,
+    minRange: uStats.minRange,
+    maxRange: uStats.maxRange,
+    move: moveBudget,
     moveTiles,
     attackTiles,
     deadZoneTiles
@@ -1819,22 +2209,23 @@ export function getAttackTargets(state, attackerId, isTower = false) {
     if (!tower || tower.type !== 'tower' || tower.underConstruction || tower.acted || tower.team !== state.activeTeam) {
       return [];
     }
+    const bStats = getEffectiveBuildingStats(state, tower.team, 'tower');
     team = tower.team;
     ax = tower.x;
     ay = tower.y;
-    minR = BUILDING_TYPES.tower.minRange;
-    maxR = BUILDING_TYPES.tower.maxRange;
+    minR = bStats.minRange;
+    maxR = bStats.maxRange;
   } else {
     const unit = getUnitById(state, attackerId);
     if (!unit || unit.acted || unit.team !== state.activeTeam) return [];
-    const uDef = UNIT_TYPES[unit.type];
-    if (uDef.power <= 0) return [];
+    const uStats = getEffectiveUnitStats(state, unit.team, unit.type);
+    if (!uStats || uStats.power <= 0) return [];
     // If ranged unit moved onto a new square, unit.acted is already true; if it stayed in place, it can fire
     team = unit.team;
     ax = unit.x;
     ay = unit.y;
-    minR = uDef.minRange;
-    maxR = uDef.maxRange;
+    minR = uStats.minRange;
+    maxR = uStats.maxRange;
   }
 
   const { visibleTiles, visibleUnits } = computeVisibility(state, team);
@@ -1892,16 +2283,22 @@ function calculateSingleStrike({ attacker, isTower, attackerPlayer, defender, is
   let ignoreArmorRatio = 0;
 
   if (isTower) {
-    basePower = BUILDING_TYPES.tower.power;
+    const tStats = getEffectiveBuildingStats(state, attacker.team, 'tower');
+    basePower = tStats ? tStats.power : BUILDING_TYPES.tower.power;
+    if (hasTech(state, attacker.team, 'sci_6')) {
+      ignoreArmorRatio = Math.max(ignoreArmorRatio, 0.5);
+    }
     if (!isBuilding && UNIT_TYPES[defender.type].unitClass === 'siege') {
-      mult *= 0.25; // Guard towers deal minimal scratch damage to Siege units (REQ-005)
+      // Ballistics (sci_4) doubles Guard Tower anti-siege damage (0.25x -> 0.5x)
+      mult *= hasTech(state, attacker.team, 'sci_4') ? 0.5 : 0.25;
     }
     if (isBuilding) {
       mult *= 0.5;
     }
   } else {
     const aDef = UNIT_TYPES[attacker.type];
-    basePower = isBuilding && aDef.buildingPower ? aDef.buildingPower : aDef.power;
+    const aStats = getEffectiveUnitStats(state, attacker.team, attacker.type);
+    basePower = isBuilding && aStats.buildingPower ? aStats.buildingPower : aStats.power;
     hpScale = attacker.hp / 10;
 
     // Vikings Commander Power: 1.5x melee damage for non-ranged units (REQ-009)
@@ -1909,33 +2306,65 @@ function calculateSingleStrike({ attacker, isTower, attackerPlayer, defender, is
       mult *= 1.5;
     }
 
+    if (aDef.unitClass === 'siege' && hasTech(state, attacker.team, 'sci_6')) {
+      ignoreArmorRatio = Math.max(ignoreArmorRatio, 0.5);
+    }
+
     if (isBuilding) {
       if (aDef.unitClass === 'siege') {
-        // Extra-high bonus vs Walls, Gates, and Guard Towers (3x), bonus vs all other buildings (2x) (DEC-006)
-        mult *= defender.type === 'wall' || defender.type === 'gate' || defender.type === 'tower' ? 3.0 : 2.0;
+        const isWallOrTower = defender.type === 'wall' || defender.type === 'gate' || defender.type === 'tower';
+        const defHasCitadel = hasTech(state, defender.team, 'sci_5');
+        let siegeMult;
+        if (isWallOrTower) {
+          siegeMult = aDef.wallTowerMult || 3.0;
+          if (defHasCitadel) {
+            siegeMult = siegeMult >= 3.0 ? 2.0 : Math.max(1.25, siegeMult - 0.25);
+          }
+        } else {
+          siegeMult = aDef.buildingMult || 2.0;
+          if (defHasCitadel) {
+            siegeMult = siegeMult >= 2.0 ? 1.5 : Math.max(1.25, siegeMult - 0.25);
+          }
+        }
+        mult *= siegeMult;
       } else {
         mult *= 0.5;
       }
     } else {
       // Declarative Option B Rock-Paper-Scissors Counter Wheel (DEC-018)
       const mod = getUnitMatchupModifier(attacker.type, defender.type);
-      mult *= mod.mult;
-      ignoreArmorRatio = mod.ignoreArmorRatio;
+      let matchupMult = mod.mult;
+      if (
+        matchupMult > 1 &&
+        (aDef.unitClass === 'soldier' || aDef.unitClass === 'stable') &&
+        hasTech(state, attacker.team, 'mil_7')
+      ) {
+        // War Doctrine (mil_7): +25% bonus to Barracks/Stables counter-wheel advantage (e.g. 1.5x -> 1.75x)
+        matchupMult += 0.25;
+      }
+      mult *= matchupMult;
+      ignoreArmorRatio = Math.max(ignoreArmorRatio, mod.ignoreArmorRatio);
     }
   }
 
   let targetArmor = 0;
   let terrainStars = 0;
   if (isBuilding) {
-    targetArmor = BUILDING_TYPES[defender.type].armor;
+    const defBStats = getEffectiveBuildingStats(state, defender.team, defender.type);
+    const rawArmor = defBStats ? defBStats.armor : BUILDING_TYPES[defender.type].armor;
+    targetArmor = rawArmor * (1 - ignoreArmorRatio);
     terrainStars = 0;
   } else {
-    targetArmor = UNIT_TYPES[defender.type].armor * (1 - ignoreArmorRatio);
+    const defUStats = getEffectiveUnitStats(state, defender.team, defender.type);
+    const rawArmor = defUStats ? defUStats.armor : UNIT_TYPES[defender.type].armor;
+    targetArmor = rawArmor * (1 - ignoreArmorRatio);
     const bUnder = getBuildingAt(state, defender.x, defender.y);
-    terrainStars =
-      bUnder && !bUnder.underConstruction
-        ? BUILDING_TYPES[bUnder.type].stars
-        : TERRAIN_TYPES[state.grid[defender.y][defender.x]].stars;
+    if (bUnder && !bUnder.underConstruction) {
+      const bUnderStats = getEffectiveBuildingStats(state, bUnder.team, bUnder.type);
+      terrainStars = bUnderStats ? bUnderStats.stars : BUILDING_TYPES[bUnder.type].stars;
+    } else {
+      terrainStars = TERRAIN_TYPES[state.grid[defender.y][defender.x]].stars;
+    }
   }
 
   const raw = basePower * hpScale * mult * (10 / (10 + targetArmor + terrainStars));
@@ -2017,9 +2446,13 @@ export function previewCombat(state, attackerId, targetX, targetY, isTower = fal
     defenderDestroyed: defenderEndHp <= 0,
     attackerDestroyed: !isTower && attackerEndHp <= 0,
     projectileType:
-      isTower || attacker.type === 'archer'
+      isTower || attacker.type === 'archer' || attacker.type === 'cavalry_archer'
         ? 'arrow'
-        : attacker.type === 'catapult'
+        : attacker.type === 'slinger'
+        ? 'stone'
+        : attacker.type === 'ballista'
+        ? 'bolt'
+        : attacker.type === 'catapult' || attacker.type === 'trebuchet'
         ? 'boulder'
         : null
   };
@@ -2136,7 +2569,21 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
       if (state.stats && state.stats[attacker.team]) {
         state.stats[attacker.team].buildingsRazed += 1;
       }
-      if (defender.type !== 'wall' && defender.type !== 'gate') {
+      if (defender.type === 'grand_academy' && !defender.underConstruction) {
+        // Dramatic "Burning of the Library of Alexandria" event: permanently halts future research & Scrolls
+        const defRes = ensurePlayerResearch(state.players[defender.team]);
+        defRes.academyDestroyed = true;
+        defRes.active = null;
+        defRes.scrolls = 0;
+        defRes.daysUntilScroll = 0;
+        result.academyDestroyed = true;
+        result.academyDestroyedTeam = defender.team;
+        combatMilestone = {
+          team: attacker.team,
+          kind: 'raze',
+          label: `🔥 ${attacker.team === 1 ? 'You' : 'AI'} burned the Grand Academy — knowledge lost forever!`
+        };
+      } else if (defender.type !== 'wall' && defender.type !== 'gate') {
         combatMilestone = {
           team: attacker.team,
           kind: 'raze',
@@ -2198,26 +2645,75 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
 }
 
 /**
- * Explicit Civilian Harvesting (DEC-033):
- * Returns the terrain-specific gathering action for a Villager standing on an unbuilt harvestable square:
+ * Explicit Civilian Harvesting (DEC-033 + Grand Academy Sheep Pastures & Deep-Vein Mining):
+ * Returns the terrain/pasture gathering action for a Villager:
+ * - Friendly completed Sheep Pasture (meatCharges > 0) -> `Shepherd` (+1 Meat/turn)
  * - Forest (`forest`) -> `Chop Wood` (+1 Wood/turn)
  * - Flock of Deer (`food_deer`) / Flock of Bunnies (`food_bunnies`) -> `Hunt` (+1 Meat/turn)
  * - Orchard & Grain (`food`) -> `Harvest` (+1 Meat/turn)
- * - Gold Mountain (`mountain`) -> `Mine Gold` (+1 Coin/turn)
+ * - Gold Mountain (`mountain`) or Deep-Vein Rocky Mountain (`mountain_plain` with eco_7) -> `Mine Gold` (+1 Coin/turn)
  */
 export function getVillagerHarvestOption(state, villagerId) {
   if (!state) return null;
   const v = getUnitById(state, villagerId);
   if (!v || v.type !== 'villager' || v.acted || v.team !== state.activeTeam) return null;
   if (isMandatorySacrificeActive(state, v.team)) return null;
-  if (getBuildingAt(state, v.x, v.y)) return null;
+
+  const bHere = getBuildingAt(state, v.x, v.y);
+  if (bHere) {
+    if (
+      bHere.type === 'sheep_pasture' &&
+      bHere.team === v.team &&
+      !bHere.underConstruction &&
+      (bHere.meatCharges || 0) > 0
+    ) {
+      return {
+        actionLabel: 'Shepherd',
+        icon: '🐑',
+        resource: 'meat',
+        resourceLabel: 'Meat',
+        sprite: 'icon_resource_meat.png',
+        terrainId: 'sheep_pasture',
+        terrainName: 'Sheep Pasture',
+        buildingId: bHere.id,
+        remainingCharges: bHere.meatCharges || 0,
+        maxCharges: BUILDING_TYPES.sheep_pasture.maxMeat || 10,
+        alreadyActive: Boolean(v.harvesting)
+      };
+    }
+    return null;
+  }
 
   const terrainId = state.grid[v.y]?.[v.x];
   const tDef = TERRAIN_TYPES[terrainId];
+  const exhaustOn = state.resourceExhaustion !== false;
+
+  // Deep-Vein Mining (eco_7): allows mining depleted Rocky Mountains for +10 Coin
+  if (terrainId === 'mountain_plain' && hasTech(state, v.team, 'eco_7')) {
+    const deepLeft = getDeepVeinCharges(state, v.team, v.x, v.y);
+    if (deepLeft > 0) {
+      return {
+        actionLabel: 'Mine Deep Gold',
+        icon: '⛏️',
+        resource: 'coin',
+        resourceLabel: 'Coin',
+        sprite: 'icon_resource_coin.png',
+        terrainId,
+        terrainName: 'Deep-Vein Mountain',
+        remainingCharges: deepLeft,
+        isDeepVein: true,
+        alreadyActive: Boolean(v.harvesting)
+      };
+    }
+    return null;
+  }
+
   if (!tDef?.resource) return null;
 
-  const exhaustOn = state.resourceExhaustion !== false;
-  const remainingCharges = exhaustOn ? getTileCharges(state, v.x, v.y) : null;
+  let remainingCharges = exhaustOn ? getTileCharges(state, v.x, v.y) : null;
+  if (terrainId === 'mountain' && exhaustOn && hasTech(state, v.team, 'eco_7')) {
+    remainingCharges += getDeepVeinCharges(state, v.team, v.x, v.y);
+  }
 
   if (terrainId === 'forest') {
     return {
@@ -2299,7 +2795,14 @@ export function getBuildableByVillager(state, villagerId) {
   const tDef = TERRAIN_TYPES[terrain];
   if (terrain === 'town_site') return ['town'];
   if (terrain === 'prairie' || Boolean(tDef?.natureCategory)) {
-    return ['house', 'barracks', 'stables', 'workshop', 'tower'];
+    const list = ['house', 'barracks', 'stables', 'workshop', 'tower'];
+    if (isBuildingUnlockedForTeam(state, v.team, 'grand_academy')) {
+      list.push('grand_academy');
+    }
+    if (isBuildingUnlockedForTeam(state, v.team, 'sheep_pasture')) {
+      list.push('sheep_pasture');
+    }
+    return list;
   }
   return [];
 }
@@ -2324,7 +2827,7 @@ export function startVillagerBuild(state, villagerId, buildingType) {
       };
     }
   }
-  const cost = getEffectiveCost(state, v.team, bDef.cost);
+  const cost = getEffectiveBuildingCost(state, v.team, buildingType);
   if (!canAfford(state, v.team, cost)) {
     return { ok: false, reason: 'Insufficient Wood or Coin.' };
   }
@@ -2349,6 +2852,8 @@ export function startVillagerBuild(state, villagerId, buildingType) {
     variant = ((p.houseVariantSeq - 1) % 2) + 1;
   }
 
+  const bStats = getEffectiveBuildingStats(state, v.team, buildingType);
+  const targetMaxHp = bStats ? bStats.hp : bDef.hp;
   const site = {
     id: state.nextId++,
     x: v.x,
@@ -2356,13 +2861,14 @@ export function startVillagerBuild(state, villagerId, buildingType) {
     team: v.team,
     faction: v.faction,
     type: buildingType,
-    hp: 10,
-    maxHp: bDef.hp,
+    hp: Math.min(10, targetMaxHp),
+    maxHp: targetMaxHp,
     acted: true,
     underConstruction: true,
     turnsLeft: 1,
     builderId: v.id,
     shapeIndex: 0,
+    ...(buildingType === 'sheep_pasture' ? { meatCharges: 0 } : {}),
     ...(variant ? { variant } : {})
   };
   state.buildings.push(site);
@@ -2375,6 +2881,7 @@ export function startVillagerBuild(state, villagerId, buildingType) {
 /**
  * Computes scaled Wood & Coin repair cost for a damaged building:
  * scales proportionally with missing HP fraction and is strictly <= the effective cost of rebuilding it.
+ * Masonry (sci_2) halves repair costs on all repairable buildings (Walls/Gates remain unrepairable).
  */
 export function getBuildingRepairCost(state, team, building) {
   if (!building) return null;
@@ -2390,6 +2897,10 @@ export function getBuildingRepairCost(state, team, building) {
 
   let wood = Math.min(maxAllowed.wood, Math.round(maxAllowed.wood * frac));
   let coin = Math.min(maxAllowed.coin, Math.round(maxAllowed.coin * frac));
+  if (hasTech(state, team, 'sci_2')) {
+    wood = wood > 0 ? Math.floor(wood / 2) : 0;
+    coin = coin > 0 ? Math.floor(coin / 2) : 0;
+  }
   if (wood + coin === 0) {
     if (maxAllowed.wood > 0) wood = 1;
     else if (maxAllowed.coin > 0) coin = 1;
@@ -2481,7 +2992,7 @@ export function placeWall(state, team, x, y) {
   if (!canPlaceWallAt(state, team, x, y)) {
     return { ok: false, reason: 'Walls cannot be built on Water, Mountains, or Town sites.' };
   }
-  const cost = getEffectiveCost(state, team, BUILDING_TYPES.wall.cost);
+  const cost = getEffectiveBuildingCost(state, team, 'wall');
   if (!canAfford(state, team, cost)) {
     return { ok: false, reason: 'Need Wood & Coin to build Wall.' };
   }
@@ -2499,6 +3010,7 @@ export function placeWall(state, team, x, y) {
     assignPrairieVariantAt(state, x, y);
   }
 
+  const wallMaxHp = getEffectiveBuildingStats(state, team, 'wall')?.hp || BUILDING_TYPES.wall.hp;
   const wall = {
     id: state.nextId++,
     x,
@@ -2506,8 +3018,8 @@ export function placeWall(state, team, x, y) {
     team,
     faction: state.players[team].faction,
     type: 'wall',
-    hp: BUILDING_TYPES.wall.hp,
-    maxHp: BUILDING_TYPES.wall.hp,
+    hp: wallMaxHp,
+    maxHp: wallMaxHp,
     acted: false,
     underConstruction: false,
     turnsLeft: 0,
@@ -2649,6 +3161,9 @@ export function demolishBuilding(state, team, x, y) {
   const b = getBuildingAt(state, x, y);
   if (!b || b.team !== team) return { ok: false, reason: 'No owned building here.' };
   if (b.type === 'hq') return { ok: false, reason: 'Cannot demolish your Headquarters.' };
+  if (BUILDING_TYPES[b.type]?.demolishable === false) {
+    return { ok: false, reason: `Cannot demolish your ${BUILDING_TYPES[b.type].name}.` };
+  }
   const relievesPop = (BUILDING_TYPES[b.type]?.popCost || 0) > 0;
   if (isMandatorySacrificeActive(state, team) && !relievesPop) {
     return {
@@ -2681,6 +3196,11 @@ export function spawnUnit(state, team, buildingX, buildingY, unitType) {
   if (!bDef.spawns.includes(unitType)) {
     return { ok: false, reason: 'Building cannot train this unit.' };
   }
+  if (!isUnitUnlockedForTeam(state, team, unitType)) {
+    const reqId = UNIT_TYPES[unitType]?.requiresTech;
+    const reqName = reqId && RESEARCH_TREE[reqId] ? RESEARCH_TREE[reqId].name : 'Grand Academy research';
+    return { ok: false, reason: `Requires ${reqName} at the Grand Academy.` };
+  }
   if (getUnitAt(state, buildingX, buildingY)) {
     return { ok: false, reason: 'Building tile is occupied.' };
   }
@@ -2694,7 +3214,7 @@ export function spawnUnit(state, team, buildingX, buildingY, unitType) {
   }
 
   const uDef = UNIT_TYPES[unitType];
-  const cost = getEffectiveCost(state, team, uDef.cost);
+  const cost = getEffectiveUnitCost(state, team, unitType);
   if (!canAfford(state, team, cost)) {
     return { ok: false, reason: 'Insufficient Meat or Coin.' };
   }
@@ -2869,7 +3389,8 @@ export function assignNextDonkeyRoute(state, donkey, excludeHubId = null) {
   const stepDist = pick.route
     ? pick.route.stepDistance
     : Math.max(1, Math.abs(pick.hub.x - donkey.x) + Math.abs(pick.hub.y - donkey.y));
-  const reward = computeDonkeyRouteReward(stepDist);
+  const reward =
+    computeDonkeyRouteReward(stepDist) + (hasTech(state, donkey.team, 'eco_4') ? 1 : 0);
 
   donkey.originHubId = excludeHubId;
   donkey.targetHubId = pick.hub.id;
@@ -2893,6 +3414,7 @@ export function getDonkeySpawnStatus(state, team) {
   const pop = getPopulationStatus(state, team);
   const hqBusy = Boolean(hq && hq.acted);
   const meetsTownReq = ownedTowns >= requiredTowns;
+  const spawnTurns = hasTech(state, team, 'eco_4') ? 1 : UNIT_TYPES.donkey.spawnTurns;
   const canSpawn = Boolean(
     hq &&
       !activeDonkey &&
@@ -2908,6 +3430,7 @@ export function getDonkeySpawnStatus(state, team) {
     activeDonkey,
     spawning,
     turnsLeft,
+    spawnTurns,
     ownedTowns,
     requiredTowns,
     totalMapTowns,
@@ -2952,7 +3475,7 @@ export function startDonkeySpawn(state, team) {
 
   spendResources(state, team, st.cost);
   st.hq.spawningDonkey = true;
-  st.hq.donkeyTurnsLeft = UNIT_TYPES.donkey.spawnTurns;
+  st.hq.donkeyTurnsLeft = st.spawnTurns;
   st.hq.acted = true;
   recordTimelineSnapshot(state);
   return {
@@ -2993,7 +3516,8 @@ function advanceTeamDonkeyOnTurnStart(state, team) {
         if (spawnPos) {
           hq.spawningDonkey = false;
           hq.donkeyTurnsLeft = 0;
-          const uDef = UNIT_TYPES.donkey;
+          const dStats = getEffectiveUnitStats(state, team, 'donkey');
+          const dMaxHp = dStats ? dStats.hp : UNIT_TYPES.donkey.hp;
           const donkey = {
             id: state.nextId++,
             x: spawnPos.x,
@@ -3001,8 +3525,8 @@ function advanceTeamDonkeyOnTurnStart(state, team) {
             team,
             faction: state.players[team].faction,
             type: 'donkey',
-            hp: uDef.hp,
-            maxHp: uDef.hp,
+            hp: dMaxHp,
+            maxHp: dMaxHp,
             moved: true,
             acted: true,
             facing: team === 1 ? 1 : -1,
@@ -3051,7 +3575,8 @@ function advanceTeamDonkeyOnTurnStart(state, team) {
   const route = findDonkeyShortestPath(state, team, donkey.x, donkey.y, targetHub.x, targetHub.y);
   if (!route || route.path.length < 2) return;
 
-  const moveBudget = UNIT_TYPES.donkey.move;
+  const dStats = getEffectiveUnitStats(state, team, 'donkey');
+  const moveBudget = dStats ? dStats.move : UNIT_TYPES.donkey.move;
   let spent = 0;
   let reachedIdx = 0;
   let stopIdx = 0;
@@ -3122,19 +3647,23 @@ export function getMarketRates(state, team) {
   const p = state.players[team];
   const r = p.resources;
   const mp = p.marketPressure;
+  const resState = ensurePlayerResearch(p);
+  const maxRate = hasTech(state, team, 'eco_1') ? 3 : 4;
+  const freeTradeReady = hasTech(state, team, 'eco_5') && !resState.freeTradeUsedToday;
 
   const calcRate = (sellAmt, buyAmt, pressureSteps) => {
+    if (freeTradeReady) return 1;
     let rate = 2; // Base 2 -> 1
     if (sellAmt >= 8 || (buyAmt > 0 && sellAmt >= buyAmt * 3)) rate += 1;
     rate += Math.floor(pressureSteps / 2);
-    return Math.min(4, Math.max(2, rate));
+    return Math.min(maxRate, Math.max(2, rate));
   };
 
   return {
-    sell_meat: { give: 'meat', giveAmt: calcRate(r.meat, r.coin, mp.sellMeat), get: 'coin', getAmt: 1 },
-    sell_wood: { give: 'wood', giveAmt: calcRate(r.wood, r.coin, mp.sellWood), get: 'coin', getAmt: 1 },
-    buy_meat:  { give: 'coin', giveAmt: calcRate(r.coin, r.meat, mp.buyMeat),  get: 'meat', getAmt: 1 },
-    buy_wood:  { give: 'coin', giveAmt: calcRate(r.coin, r.wood, mp.buyWood),  get: 'wood', getAmt: 1 }
+    sell_meat: { give: 'meat', giveAmt: calcRate(r.meat, r.coin, mp.sellMeat), get: 'coin', getAmt: 1, isFreeTrade: freeTradeReady },
+    sell_wood: { give: 'wood', giveAmt: calcRate(r.wood, r.coin, mp.sellWood), get: 'coin', getAmt: 1, isFreeTrade: freeTradeReady },
+    buy_meat:  { give: 'coin', giveAmt: calcRate(r.coin, r.meat, mp.buyMeat),  get: 'meat', getAmt: 1, isFreeTrade: freeTradeReady },
+    buy_wood:  { give: 'coin', giveAmt: calcRate(r.coin, r.wood, mp.buyWood),  get: 'wood', getAmt: 1, isFreeTrade: freeTradeReady }
   };
 }
 
@@ -3155,7 +3684,10 @@ export function executeMarketTrade(state, team, tradeKey) {
   p.resources[offer.give] -= offer.giveAmt;
   p.resources[offer.get] += offer.getAmt;
 
-  if (tradeKey === 'sell_meat') {
+  const resState = ensurePlayerResearch(p);
+  if (offer.isFreeTrade) {
+    resState.freeTradeUsedToday = true;
+  } else if (tradeKey === 'sell_meat') {
     p.marketPressure.sellMeat = Math.min(4, p.marketPressure.sellMeat + 1);
     p.marketPressure.buyMeat = Math.max(0, p.marketPressure.buyMeat - 1);
   } else if (tradeKey === 'sell_wood') {
@@ -3233,25 +3765,38 @@ export function activateCommanderPower(state, team) {
  */
 export function getUnitTurnHealInfo(state, unit) {
   if (!state || !unit) return null;
+  const hasFieldEng = hasTech(state, unit.team, 'sci_3');
+  const hasWarDoctrine = hasTech(state, unit.team, 'mil_7');
+  const getBuildingHeal = (b, adjacent) => {
+    if (!b || b.team !== unit.team || b.underConstruction) return 0;
+    if (b.type === 'hq' || b.type === 'town') {
+      const base = adjacent ? (BUILDING_TYPES[b.type]?.adjacentHeals || 0) : (BUILDING_TYPES[b.type]?.heals || 0);
+      return base + (hasFieldEng ? 1 : 0);
+    }
+    if (hasWarDoctrine && (b.type === 'barracks' || b.type === 'stables')) {
+      return adjacent ? 1 : 2;
+    }
+    return adjacent ? (BUILDING_TYPES[b.type]?.adjacentHeals || 0) : (BUILDING_TYPES[b.type]?.heals || 0);
+  };
+
   const bUnder = getBuildingAt(state, unit.x, unit.y);
-  if (bUnder && bUnder.team === unit.team && !bUnder.underConstruction && BUILDING_TYPES[bUnder.type]?.heals > 0) {
+  const directAmt = getBuildingHeal(bUnder, false);
+  if (directAmt > 0) {
     return {
-      amount: BUILDING_TYPES[bUnder.type].heals,
+      amount: directAmt,
       building: bUnder,
       adjacent: false
     };
   }
+  let bestAdj = null;
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
     const nb = getBuildingAt(state, unit.x + dx, unit.y + dy);
-    if (nb && nb.team === unit.team && !nb.underConstruction && (BUILDING_TYPES[nb.type]?.adjacentHeals || 0) > 0) {
-      return {
-        amount: BUILDING_TYPES[nb.type].adjacentHeals,
-        building: nb,
-        adjacent: true
-      };
+    const amt = getBuildingHeal(nb, true);
+    if (amt > 0 && (!bestAdj || amt > bestAdj.amount)) {
+      bestAdj = { amount: amt, building: nb, adjacent: true };
     }
   }
-  return null;
+  return bestAdj;
 }
 
 /**
@@ -3261,8 +3806,19 @@ export function getProjectedIncome(state, team) {
   const income = { meat: 0, wood: 0, coin: 0 };
   for (const u of state.units) {
     if (u.team !== team || u.type !== 'villager' || !u.harvesting) continue;
-    if (getBuildingAt(state, u.x, u.y)) continue; // Building site overrides resource gathering
-    const res = TERRAIN_TYPES[state.grid[u.y][u.x]].resource;
+    const bHere = getBuildingAt(state, u.x, u.y);
+    if (bHere) {
+      if (bHere.type === 'sheep_pasture' && bHere.team === team && !bHere.underConstruction && (bHere.meatCharges || 0) > 0) {
+        income.meat += 1;
+      }
+      continue;
+    }
+    const tId = state.grid[u.y][u.x];
+    if (tId === 'mountain_plain' && hasTech(state, team, 'eco_7') && getDeepVeinCharges(state, team, u.x, u.y) > 0) {
+      income.coin += 1;
+      continue;
+    }
+    const res = TERRAIN_TYPES[tId].resource;
     if (res) income[res] += 1;
   }
   return income;
@@ -3280,11 +3836,10 @@ function nextNatureRandom(state) {
 
 /**
  * Global Nature Cycle (runs at the dawn of each new Day when state.resourceExhaustion !== false):
- * - Daily: ticks growing Baby tiles (-1 day); at 0 days left, matures into exact parent Adult species (10/10 charges).
- *   (If a Siege unit is parked on Young Saplings when ready to mature into Forest, waits 1 day until vacated.)
+ * - Daily: ticks growing Baby tiles (-1 day; Forest saplings mature in 2 days when Sustainable Forestry is researched).
  * - Every 10th Day (Days 10, 20, 30...): partially harvested (< 10/10) renewable Forest/Food tiles left to nature
  *   recover +3 harvestable inventory (up to 10/10). They cannot spawn babies until back at 10/10.
- * - Mid-Cycle (Days 5, 15, 25...): untouched/full 10/10 Adult Forest & Food tiles left to nature roll 50% to
+ * - Mid-Cycle (Days 5, 15, 25...): untouched/full 10/10 Adult Forest & Food tiles left to nature roll to
  *   sprout 1 matching Baby onto an adjacent empty Plains square when within crowding caps (Forest <= 4, Food <= 2).
  */
 export function advanceNatureCycleOnNewDay(state) {
@@ -3301,6 +3856,7 @@ export function advanceNatureCycleOnNewDay(state) {
   }
 
   const maturedToday = new Set();
+  const fastForestRegrowth = hasTech(state, 1, 'eco_3') || hasTech(state, 2, 'eco_3');
 
   // 1. Tick & mature existing Baby tiles
   for (let y = 0; y < N; y++) {
@@ -3310,7 +3866,8 @@ export function advanceNatureCycleOnNewDay(state) {
       if (!tDef?.isBaby) continue;
 
       const curLeft = state.babyTurns[y][x] > 0 ? state.babyTurns[y][x] : NATURE_BABY_GROW_TURNS;
-      const nextLeft = curLeft - 1;
+      const tickStep = tId === 'forest_baby' && fastForestRegrowth ? 2 : 1;
+      const nextLeft = curLeft - tickStep;
       if (nextLeft > 0) {
         state.babyTurns[y][x] = nextLeft;
         continue;
@@ -3318,8 +3875,13 @@ export function advanceNatureCycleOnNewDay(state) {
 
       const adultId = tDef.maturesInto;
       const occ = getUnitAt(state, x, y);
-      if (adultId === 'forest' && occ && UNIT_TYPES[occ.type]?.unitClass === 'siege') {
-        // Wait 1 day so Siege unit is never trapped on impassable Forest
+      if (
+        adultId === 'forest' &&
+        occ &&
+        UNIT_TYPES[occ.type]?.unitClass === 'siege' &&
+        !hasTech(state, occ.team, 'sci_3')
+      ) {
+        // Wait 1 day so Siege unit without Field Engineering is never trapped on impassable Forest
         state.babyTurns[y][x] = 1;
         continue;
       }
@@ -3371,7 +3933,7 @@ export function advanceNatureCycleOnNewDay(state) {
     }
   }
 
-  // 3. Mid-Cycle Sprouting (Days 5, 15, 25...): full 10/10 unworked Adult Forest & Food tiles roll 50% to spawn Babies
+  // 3. Mid-Cycle Sprouting (Days 5, 15, 25...): full 10/10 unworked Adult Forest & Food tiles roll to spawn Babies
   if (state.day >= NATURE_BABY_GROW_TURNS && state.day % NATURE_CYCLE_TURNS === NATURE_BABY_GROW_TURNS) {
     const parents = [];
     for (let y = 0; y < N; y++) {
@@ -3382,7 +3944,6 @@ export function advanceNatureCycleOnNewDay(state) {
         if (getBuildingAt(state, x, y)) continue;
         const occ = getUnitAt(state, x, y);
         if (occ && occ.type === 'villager' && occ.harvesting) continue;
-        // Ever-harvested tiles (< 10/10) cannot spawn babies until they recover back to 10/10!
         if (getTileCharges(state, x, y) < MAX_RESOURCE_CHARGES) continue;
         parents.push([x, y]);
       }
@@ -3437,7 +3998,8 @@ export function advanceNatureCycleOnNewDay(state) {
       const [bx, by] = openPlains[Math.floor(nextNatureRandom(state) * openPlains.length)];
       state.grid[by][bx] = pDef.babyTerrain;
       state.tileCharges[by][bx] = 0;
-      state.babyTurns[by][bx] = NATURE_BABY_GROW_TURNS;
+      state.babyTurns[by][bx] =
+        pDef.babyTerrain === 'forest_baby' && fastForestRegrowth ? 2 : NATURE_BABY_GROW_TURNS;
       if (cat === 'forest' || cat === 'food') {
         currentCounts[cat]++;
       }
@@ -3480,6 +4042,8 @@ export function endTurn(state) {
 
   const nextTeam = state.activeTeam;
   const nextPlayer = state.players[nextTeam];
+  const nextRes = ensurePlayerResearch(nextPlayer);
+  nextRes.freeTradeUsedToday = false;
   state.turnEvents = [];
 
   // 0. Advance Global Nature Cycle at the dawn of each new Day (baby maturation, +3 recovery & mid-cycle baby sprouting)
@@ -3510,10 +4074,45 @@ export function endTurn(state) {
     }
   }
 
-  // 2. Decay market trade pressure every 2 days
-  if (state.day % 2 === 1) {
+  // 2. Decay market trade pressure (every day with Market Guilds eco_1; every 2 days otherwise)
+  if (hasTech(state, nextTeam, 'eco_1') || state.day % 2 === 1) {
     for (const k of Object.keys(nextPlayer.marketPressure)) {
       nextPlayer.marketPressure[k] = Math.max(0, nextPlayer.marketPressure[k] - 1);
+    }
+  }
+
+  // 2b. Tick standing Grand Academy research & Scroll cadence BEFORE newly built Academy finishes this dawn
+  const existingAcademy = state.buildings.find(
+    b => b.team === nextTeam && b.type === 'grand_academy' && !b.underConstruction
+  );
+  if (existingAcademy && !nextRes.academyDestroyed) {
+    if (nextRes.active && nextRes.active.id) {
+      nextRes.active.daysLeft = (nextRes.active.daysLeft || 1) - 1;
+      if (nextRes.active.daysLeft <= 0) {
+        const doneId = nextRes.active.id;
+        nextRes.active = null;
+        applyTechCompletionEffects(state, nextTeam, doneId);
+      }
+    }
+    if (nextRes.daysUntilScroll > 0) {
+      nextRes.daysUntilScroll -= 1;
+      if (nextRes.daysUntilScroll <= 0) {
+        nextRes.scrolls += 1;
+        nextRes.scrollsEarned += 1;
+        nextRes.daysUntilScroll =
+          nextRes.scrollsEarned >= RESEARCH_SCROLL_CONFIG.fastScrollLimit
+            ? RESEARCH_SCROLL_CONFIG.lateCadenceDays
+            : RESEARCH_SCROLL_CONFIG.fastCadenceDays;
+        state.turnEvents.push({
+          type: 'scroll_awarded',
+          team: nextTeam,
+          scrolls: nextRes.scrolls,
+          scrollsEarned: nextRes.scrollsEarned,
+          nextInDays: nextRes.daysUntilScroll,
+          x: existingAcademy.x,
+          y: existingAcademy.y
+        });
+      }
     }
   }
 
@@ -3523,9 +4122,33 @@ export function endTurn(state) {
       b.turnsLeft -= 1;
       if (b.turnsLeft <= 0) {
         b.underConstruction = false;
-        b.hp = BUILDING_TYPES[b.type].hp;
-        b.maxHp = BUILDING_TYPES[b.type].hp;
+        const bStats = getEffectiveBuildingStats(state, nextTeam, b.type);
+        const fullHp = bStats ? bStats.hp : BUILDING_TYPES[b.type].hp;
+        b.hp = fullHp;
+        b.maxHp = fullHp;
         b.acted = false;
+        if (b.type === 'sheep_pasture') {
+          b.meatCharges = BUILDING_TYPES.sheep_pasture.regenPerDay || 2;
+        }
+        if (b.type === 'grand_academy') {
+          nextRes.academyBuilt = true;
+          nextRes.scrolls += RESEARCH_SCROLL_CONFIG.initialScrollsOnBuild;
+          nextRes.scrollsEarned = Math.max(1, nextRes.scrollsEarned + RESEARCH_SCROLL_CONFIG.initialScrollsOnBuild);
+          nextRes.daysUntilScroll = RESEARCH_SCROLL_CONFIG.fastCadenceDays;
+          state.turnEvents.push({
+            type: 'academy_complete',
+            team: nextTeam,
+            x: b.x,
+            y: b.y,
+            scrolls: nextRes.scrolls,
+            nextInDays: nextRes.daysUntilScroll
+          });
+          recordTimelineSnapshot(state, {
+            team: nextTeam,
+            kind: 'academy',
+            label: `${nextTeam === 1 ? 'You' : 'AI'} built the Grand Academy`
+          });
+        }
         state.turnEvents.push({ type: 'build_complete', x: b.x, y: b.y, buildingType: b.type });
         if (state.stats && state.stats[nextTeam]) {
           state.stats[nextTeam].buildingsBuilt += 1;
@@ -3535,7 +4158,8 @@ export function endTurn(state) {
       b.repairTurnsLeft = (b.repairTurnsLeft || 1) - 1;
       if (b.repairTurnsLeft <= 0) {
         const prevHp = b.hp;
-        const fullHp = BUILDING_TYPES[b.type].hp;
+        const bStats = getEffectiveBuildingStats(state, nextTeam, b.type);
+        const fullHp = bStats ? bStats.hp : BUILDING_TYPES[b.type].hp;
         b.underRepair = false;
         b.repairTurnsLeft = 0;
         b.repairerId = null;
@@ -3557,7 +4181,10 @@ export function endTurn(state) {
     }
   }
 
-  // 4. Refresh units, apply HQ/Town healing (+2 HP on tile, +1 HP adjacent), and auto-harvest +1 resources
+  // Track which Sheep Pastures are actively harvested this turn so unharvested ones regenerate +2 Meat/day
+  const harvestedPastureIds = new Set();
+
+  // 4. Refresh units, apply HQ/Town/War Doctrine healing, and auto-harvest +1 resources
   for (const u of state.units) {
     if (u.team !== nextTeam) continue;
     const isAutomated = Boolean(UNIT_TYPES[u.type]?.automated);
@@ -3577,68 +4204,170 @@ export function endTurn(state) {
 
     if (u.type === 'villager') {
       if (bUnder) {
-        u.harvesting = false;
-      } else if (u.harvesting) {
-        const tId = state.grid[u.y][u.x];
-        const tDef = TERRAIN_TYPES[tId];
-        const res = tDef?.resource;
-        if (!res) {
-          u.harvesting = false;
-        } else {
-          nextPlayer.resources[res] += 1;
-          if (state.stats && state.stats[nextTeam]) {
-            state.stats[nextTeam].harvested[res] = (state.stats[nextTeam].harvested[res] || 0) + 1;
-          }
-
-          if (state.resourceExhaustion !== false) {
-            const curCharges = getTileCharges(state, u.x, u.y);
-            const remaining = Math.max(0, curCharges - 1);
-            state.tileCharges[u.y][u.x] = remaining;
+        if (
+          u.harvesting &&
+          bUnder.type === 'sheep_pasture' &&
+          bUnder.team === nextTeam &&
+          !bUnder.underConstruction
+        ) {
+          const curMeat = bUnder.meatCharges || 0;
+          if (curMeat > 0) {
+            harvestedPastureIds.add(bUnder.id);
+            nextPlayer.resources.meat += 1;
+            if (state.stats && state.stats[nextTeam]) {
+              state.stats[nextTeam].harvested.meat = (state.stats[nextTeam].harvested.meat || 0) + 1;
+            }
+            const remaining = Math.max(0, curMeat - 1);
+            bUnder.meatCharges = remaining;
             state.turnEvents.push({
               type: 'harvest',
               team: nextTeam,
               x: u.x,
               y: u.y,
-              resource: res,
+              resource: 'meat',
               amount: 1,
-              remaining
+              remaining,
+              fromPasture: true
             });
             if (remaining <= 0) {
-              const nextTerrain = tDef.depletesInto || 'prairie';
-              state.grid[u.y][u.x] = nextTerrain;
-              state.tileCharges[u.y][u.x] = 0;
               u.harvesting = false;
-              if (state.babyTurns?.[u.y]) state.babyTurns[u.y][u.x] = 0;
-              if (nextTerrain === 'prairie') {
-                assignPrairieVariantAt(state, u.x, u.y);
+            }
+          } else {
+            u.harvesting = false;
+          }
+        } else {
+          u.harvesting = false;
+        }
+      } else if (u.harvesting) {
+        const tId = state.grid[u.y][u.x];
+        const tDef = TERRAIN_TYPES[tId];
+        // Deep-Vein Mining on depleted Rocky Mountain (eco_7)
+        if (tId === 'mountain_plain' && hasTech(state, nextTeam, 'eco_7')) {
+          const deepLeft = getDeepVeinCharges(state, nextTeam, u.x, u.y);
+          if (deepLeft > 0) {
+            nextPlayer.resources.coin += 1;
+            if (state.stats && state.stats[nextTeam]) {
+              state.stats[nextTeam].harvested.coin = (state.stats[nextTeam].harvested.coin || 0) + 1;
+            }
+            const nextDeep = Math.max(0, deepLeft - 1);
+            nextRes.deepVeinByTile[`${u.x},${u.y}`] = nextDeep;
+            state.turnEvents.push({
+              type: 'harvest',
+              team: nextTeam,
+              x: u.x,
+              y: u.y,
+              resource: 'coin',
+              amount: 1,
+              remaining: nextDeep,
+              isDeepVein: true
+            });
+            if (nextDeep <= 0) {
+              u.harvesting = false;
+            }
+          } else {
+            u.harvesting = false;
+          }
+        } else {
+          const res = tDef?.resource;
+          if (!res) {
+            u.harvesting = false;
+          } else {
+            nextPlayer.resources[res] += 1;
+            if (state.stats && state.stats[nextTeam]) {
+              state.stats[nextTeam].harvested[res] = (state.stats[nextTeam].harvested[res] || 0) + 1;
+            }
+
+            if (state.resourceExhaustion !== false) {
+              let consumeCharge = true;
+              if (tId === 'forest' && hasTech(state, nextTeam, 'eco_3')) {
+                nextRes.forestHarvestCounter = (nextRes.forestHarvestCounter || 0) + 1;
+                if (nextRes.forestHarvestCounter % 2 === 0) {
+                  consumeCharge = false; // Sustainable Forestry: every 2nd Wood harvest preserves tile charge
+                }
               }
+
+              const curCharges = getTileCharges(state, u.x, u.y);
+              const remaining = consumeCharge ? Math.max(0, curCharges - 1) : curCharges;
+              state.tileCharges[u.y][u.x] = remaining;
               state.turnEvents.push({
-                type: 'resource_depleted',
+                type: 'harvest',
                 team: nextTeam,
                 x: u.x,
                 y: u.y,
                 resource: res,
-                prevTerrain: tId,
-                newTerrain: nextTerrain
+                amount: 1,
+                remaining,
+                conserved: !consumeCharge
+              });
+              if (remaining <= 0) {
+                const nextTerrain = tDef.depletesInto || 'prairie';
+                state.grid[u.y][u.x] = nextTerrain;
+                state.tileCharges[u.y][u.x] = 0;
+                // Keep mining seamlessly into Deep-Vein charges if player has Deep-Vein Mining (eco_7)!
+                const continueDeepMining =
+                  nextTerrain === 'mountain_plain' &&
+                  hasTech(state, nextTeam, 'eco_7') &&
+                  getDeepVeinCharges(state, nextTeam, u.x, u.y) > 0;
+                if (!continueDeepMining) {
+                  u.harvesting = false;
+                }
+                if (state.babyTurns?.[u.y]) state.babyTurns[u.y][u.x] = 0;
+                if (nextTerrain === 'prairie') {
+                  assignPrairieVariantAt(state, u.x, u.y);
+                }
+                state.turnEvents.push({
+                  type: 'resource_depleted',
+                  team: nextTeam,
+                  x: u.x,
+                  y: u.y,
+                  resource: res,
+                  prevTerrain: tId,
+                  newTerrain: nextTerrain
+                });
+              }
+            } else {
+              state.turnEvents.push({
+                type: 'harvest',
+                team: nextTeam,
+                x: u.x,
+                y: u.y,
+                resource: res,
+                amount: 1,
+                remaining: null
               });
             }
-          } else {
-            state.turnEvents.push({
-              type: 'harvest',
-              team: nextTeam,
-              x: u.x,
-              y: u.y,
-              resource: res,
-              amount: 1,
-              remaining: null
-            });
           }
         }
       }
     }
   }
 
-  // 4b. Tick 2-day HQ Trade Donkey spawn & step active Trade Donkey along shortest path
+  // 4a. Regenerate +2 Meat/day (up to 10) on any completed Sheep Pasture NOT harvested this turn
+  const pastureMax = BUILDING_TYPES.sheep_pasture.maxMeat || 10;
+  const pastureRegen = BUILDING_TYPES.sheep_pasture.regenPerDay || 2;
+  for (const b of state.buildings) {
+    if (b.team !== nextTeam || b.type !== 'sheep_pasture' || b.underConstruction) continue;
+    if (harvestedPastureIds.has(b.id)) continue;
+    // Also skip regenerating on the exact dawn the pasture just finished building (already seeded to +2)
+    if (state.turnEvents.some(ev => ev.type === 'build_complete' && ev.x === b.x && ev.y === b.y && ev.buildingType === 'sheep_pasture')) {
+      continue;
+    }
+    const prev = b.meatCharges || 0;
+    if (prev < pastureMax) {
+      const next = Math.min(pastureMax, prev + pastureRegen);
+      b.meatCharges = next;
+      state.turnEvents.push({
+        type: 'pasture_regen',
+        team: nextTeam,
+        x: b.x,
+        y: b.y,
+        amount: next - prev,
+        meatCharges: next
+      });
+    }
+  }
+
+  // 4b. Tick HQ Trade Donkey spawn & step active Trade Donkey along shortest path
   advanceTeamDonkeyOnTurnStart(state, nextTeam);
 
   // 5. Evaluate 1-Turn Over-Capacity Grace Flag AFTER new Houses/Towns completed (DEC-020)
@@ -3797,14 +4526,44 @@ export function describeUnitActivity(state, unit) {
         mapBadge: null
       };
     }
+    if (
+      bHere &&
+      bHere.type === 'sheep_pasture' &&
+      bHere.team === unit.team &&
+      !bHere.underConstruction
+    ) {
+      const mLeft = bHere.meatCharges || 0;
+      const mMax = BUILDING_TYPES.sheep_pasture.maxMeat || 10;
+      if (unit.harvesting && mLeft > 0) {
+        return {
+          icon: '🐑',
+          title: 'Shepherding Sheep Pasture',
+          detail: `Collecting +1 Meat/turn (${mLeft}/${mMax} Meat stored · pauses +2/d regen while worked)`,
+          tone: 'emerald',
+          mapBadge: '🐑'
+        };
+      }
+      return {
+        icon: '🐑',
+        title: `On Sheep Pasture (${mLeft}/${mMax} Meat)`,
+        detail:
+          mLeft > 0
+            ? 'Select Shepherd for +1 Meat/turn, or leave unworked to regenerate +2 Meat/day'
+            : 'Pasture empty — leave unworked so flock regenerates +2 Meat/day',
+        tone: 'neutral',
+        mapBadge: null
+      };
+    }
     if (!bHere && terrainKey === 'mountain') {
-      const left = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
+      const surfaceLeft = exhaustOn ? getTileCharges(state, unit.x, unit.y) : null;
+      const deepLeft = exhaustOn && hasTech(state, unit.team, 'eco_7') ? getDeepVeinCharges(state, unit.team, unit.x, unit.y) : 0;
+      const left = exhaustOn ? surfaceLeft + deepLeft : null;
       if (unit.harvesting) {
         return {
           icon: '⛏️',
           title: 'Mining Gold Mountain',
           detail: exhaustOn
-            ? `Actively collecting +1 Coin/turn (${left}/${MAX_RESOURCE_CHARGES} ore left)`
+            ? `Actively collecting +1 Coin/turn (${left} ore left${deepLeft > 0 ? ', incl. Deep-Vein' : ''})`
             : 'Actively collecting +1 Coin (Gold) every turn',
           tone: 'gold',
           mapBadge: '🪙'
@@ -3814,13 +4573,32 @@ export function describeUnitActivity(state, unit) {
         icon: '⛰️',
         title: 'Standing on Gold Mountain (Idle)',
         detail: exhaustOn
-          ? `Not mining · Select Mine Gold for +1 Coin/turn (${left}/${MAX_RESOURCE_CHARGES} left)`
+          ? `Not mining · Select Mine Gold for +1 Coin/turn (${left} left)`
           : 'Not mining · Select Mine Gold for +1 Coin/turn',
         tone: 'neutral',
         mapBadge: null
       };
     }
     if (!bHere && terrainKey === 'mountain_plain') {
+      const deepLeft = hasTech(state, unit.team, 'eco_7') ? getDeepVeinCharges(state, unit.team, unit.x, unit.y) : 0;
+      if (deepLeft > 0) {
+        if (unit.harvesting) {
+          return {
+            icon: '⛏️',
+            title: 'Deep-Vein Gold Mining',
+            detail: `Collecting +1 Coin/turn from deep shafts (${deepLeft}/${MAX_RESOURCE_CHARGES} left)`,
+            tone: 'gold',
+            mapBadge: '🪙'
+          };
+        }
+        return {
+          icon: '⛰️',
+          title: 'Deep-Vein Mountain (Idle)',
+          detail: `Deep-Vein Mining active · Select Mine Deep Gold (+1 Coin/turn · ${deepLeft}/${MAX_RESOURCE_CHARGES} left)`,
+          tone: 'gold',
+          mapBadge: null
+        };
+      }
       return {
         icon: '⛰️',
         title: 'High-Ground Lookout (No Ore)',
@@ -4045,12 +4823,14 @@ export function serializeGameState(state) {
       1: {
         ...state.players[1],
         resources: { ...state.players[1].resources },
-        marketPressure: { ...state.players[1].marketPressure }
+        marketPressure: { ...state.players[1].marketPressure },
+        research: cloneResearchState(state.players[1].research)
       },
       2: {
         ...state.players[2],
         resources: { ...state.players[2].resources },
-        marketPressure: { ...state.players[2].marketPressure }
+        marketPressure: { ...state.players[2].marketPressure },
+        research: cloneResearchState(state.players[2].research)
       }
     },
     stats: {
@@ -4076,6 +4856,29 @@ export function serializeGameState(state) {
       ...u,
       cargo: Array.isArray(u.cargo) ? u.cargo.map(c => ({ ...c })) : []
     }))
+  };
+}
+
+function cloneResearchState(raw) {
+  const base = createInitialResearchState();
+  if (!raw || typeof raw !== 'object') return base;
+  return {
+    academyBuilt: Boolean(raw.academyBuilt),
+    academyDestroyed: Boolean(raw.academyDestroyed),
+    scrolls: Math.max(0, Number(raw.scrolls) || 0),
+    scrollsEarned: Math.max(0, Number(raw.scrollsEarned) || 0),
+    daysUntilScroll: Math.max(0, Number(raw.daysUntilScroll) || 0),
+    unlocked: Array.isArray(raw.unlocked) ? raw.unlocked.filter(id => Boolean(RESEARCH_TREE[id])) : [],
+    active:
+      raw.active && typeof raw.active === 'object' && RESEARCH_TREE[raw.active.id]
+        ? { id: raw.active.id, daysLeft: Math.max(1, Number(raw.active.daysLeft) || 1) }
+        : null,
+    freeTradeUsedToday: Boolean(raw.freeTradeUsedToday),
+    forestHarvestCounter: Math.max(0, Number(raw.forestHarvestCounter) || 0),
+    deepVeinByTile:
+      raw.deepVeinByTile && typeof raw.deepVeinByTile === 'object'
+        ? { ...raw.deepVeinByTile }
+        : {}
   };
 }
 
@@ -4185,7 +4988,8 @@ export function deserializeGameState(snapshot) {
           buyMeat: 0,
           buyWood: 0,
           ...(snapshot.players[1].marketPressure || {})
-        }
+        },
+        research: cloneResearchState(snapshot.players[1].research)
       },
       2: {
         team: 2,
@@ -4203,7 +5007,8 @@ export function deserializeGameState(snapshot) {
           buyMeat: 0,
           buyWood: 0,
           ...(snapshot.players[2].marketPressure || {})
-        }
+        },
+        research: cloneResearchState(snapshot.players[2].research)
       }
     },
     stats: {

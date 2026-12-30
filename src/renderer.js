@@ -5,15 +5,19 @@ import {
   UNIT_TYPES,
   BUILDING_TYPES,
   WALL_SHAPES,
-  getTerrainVariantIndex
-} from './constants.js?v=20261228a';
+  getTerrainVariantIndex,
+  getUnitSpriteFilename
+} from './constants.js?v=20261229b';
 import {
   computeVisibility,
   buildPath,
   describeUnitActivity,
   getWallConnectionMask,
-  getGateOrientation
-} from './engine.js?v=20261228a';
+  getGateOrientation,
+  getTeamMilitaryArmorTier,
+  getEffectiveBuildingStats,
+  getGrandAcademyStatus
+} from './engine.js?v=20261229b';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',
@@ -101,9 +105,27 @@ export class BattlefieldRenderer {
     manifest.wall_gate_v_closed = 'building_wall_gate_v_closed.png';
     manifest.wall_gate_v_open = 'building_wall_gate_v_open.png';
     manifest.npc_trading_donkey = 'npc_trading_donkey.png';
+    manifest.bldg_sheep_pasture = 'building_sheep_pasture.png';
 
-    const bTypes = ['hq', 'town', 'barracks', 'stables', 'workshop', 'tower'];
-    const uTypes = ['villager', 'spearman', 'archer', 'knight', 'scout', 'cavalry', 'wagon', 'catapult', 'ram'];
+    const bTypes = ['hq', 'town', 'barracks', 'stables', 'workshop', 'tower', 'grand_academy'];
+    const uTypes = [
+      'villager',
+      'spearman',
+      'slinger',
+      'axeman',
+      'archer',
+      'knight',
+      'scout',
+      'cavalry',
+      'cavalry_archer',
+      'wagon',
+      'ram',
+      'ballista',
+      'catapult',
+      'trebuchet'
+    ];
+    const bronzeUnits = ['spearman', 'slinger', 'axeman', 'scout', 'cavalry'];
+    const ironUnits = ['spearman', 'slinger', 'axeman', 'archer', 'knight', 'scout', 'cavalry', 'cavalry_archer'];
 
     for (const f of Object.values(FACTIONS)) {
       const p = f.spritePrefix;
@@ -115,6 +137,12 @@ export class BattlefieldRenderer {
       manifest[`bldg_${f.id}_house_2`] = `building_${p}_house_2.png`;
       for (const ut of uTypes) {
         manifest[`unit_${f.id}_${ut}`] = `unit_${p}_${ut}.png`;
+      }
+      for (const ut of bronzeUnits) {
+        manifest[`unit_${f.id}_${ut}_bronze`] = `unit_${p}_${ut}_bronze.png`;
+      }
+      for (const ut of ironUnits) {
+        manifest[`unit_${f.id}_${ut}_iron`] = `unit_${p}_${ut}_iron.png`;
       }
       manifest[`unit_${f.id}_donkey`] = 'npc_trading_donkey.png';
     }
@@ -159,7 +187,7 @@ export class BattlefieldRenderer {
             }
           };
           const bust = attempt > 0 ? `&retry=${attempt}` : '';
-          img.src = `${basePath}/${file}?v=20261227h${bust}`;
+          img.src = `${basePath}/${file}?v=20261229b${bust}`;
         };
         tryLoad();
       });
@@ -172,6 +200,25 @@ export class BattlefieldRenderer {
     });
 
     await Promise.all(workers);
+  }
+
+  resolveUnitSpriteKey(state, unit) {
+    const armorTier = getTeamMilitaryArmorTier(state, unit.team);
+    const uDef = UNIT_TYPES[unit.type];
+    const tiers = uDef && Array.isArray(uDef.visualTiers) ? uDef.visualTiers : null;
+    if (tiers) {
+      if (armorTier === 'iron' && tiers.includes('iron')) {
+        const ironKey = `unit_${unit.faction}_${unit.type}_iron`;
+        if (this.images[ironKey]) return { key: ironKey, fallbackTier: null };
+        return { key: `unit_${unit.faction}_${unit.type}`, fallbackTier: 'iron' };
+      }
+      if (armorTier === 'bronze' && tiers.includes('bronze') && tiers.includes('base')) {
+        const bronzeKey = `unit_${unit.faction}_${unit.type}_bronze`;
+        if (this.images[bronzeKey]) return { key: bronzeKey, fallbackTier: null };
+        return { key: `unit_${unit.faction}_${unit.type}`, fallbackTier: 'bronze' };
+      }
+    }
+    return { key: `unit_${unit.faction}_${unit.type}`, fallbackTier: null };
   }
 
   /**
@@ -919,6 +966,8 @@ export class BattlefieldRenderer {
         const houseVar = b.variant === 2 ? 2 : 1;
         const bKey = b.underConstruction
           ? 'under_construction'
+          : b.type === 'sheep_pasture'
+          ? 'bldg_sheep_pasture'
           : b.type === 'house'
           ? `bldg_${b.faction}_house_${houseVar}`
           : `bldg_${b.faction}_${b.type}`;
@@ -935,9 +984,19 @@ export class BattlefieldRenderer {
           ctx.drawImage(bImg, -T * 0.54, -T * 0.54, T * 1.08, T * 1.08);
           ctx.restore();
         } else {
-          ctx.fillStyle = b.team === 1 ? fac.color : '#dc2626';
-          drawRoundedBox(ctx, bx + 8, by + 8, T - 16, T - 16, 6);
+          ctx.fillStyle = b.type === 'sheep_pasture' ? '#5c4024' : (b.team === 1 ? fac.color : '#dc2626');
+          ctx.strokeStyle = b.type === 'grand_academy' ? '#fcd34d' : '#0f172a';
+          ctx.lineWidth = b.type === 'grand_academy' ? 2.5 : 1.8;
+          drawRoundedBox(ctx, bx + 8, by + 8, T - 16, T - 16, 8);
           ctx.fill();
+          ctx.stroke();
+          ctx.font = '22px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          const fallbackGlyph =
+            b.type === 'grand_academy' ? '🏛️' : b.type === 'sheep_pasture' ? '🐑' : BUILDING_TYPES[b.type].name[0];
+          ctx.fillStyle = '#fef9c3';
+          ctx.fillText(fallbackGlyph, bx + T / 2, by + T / 2 + 1);
         }
 
         ctx.fillStyle = bExhausted ? '#64748b' : (b.team === 1 ? fac.color : '#ef4444');
@@ -946,6 +1005,52 @@ export class BattlefieldRenderer {
         drawRoundedBox(ctx, bx + 4, by + 4, 10, 10, 2);
         ctx.fill();
         ctx.stroke();
+
+        // Live Sheep Pasture Meat stock pill (top-right) so players can rotate Villagers easily
+        if (b.type === 'sheep_pasture' && !b.underConstruction) {
+          const mStock = b.meatCharges || 0;
+          ctx.fillStyle = mStock >= 8 ? 'rgba(20, 83, 45, 0.94)' : 'rgba(15, 23, 42, 0.9)';
+          drawRoundedBox(ctx, bx + T - 26, by + 3, 23, 15, 4);
+          ctx.fill();
+          ctx.strokeStyle = mStock >= 8 ? '#4ade80' : '#fbbf24';
+          ctx.lineWidth = 1.3;
+          ctx.stroke();
+          ctx.fillStyle = mStock >= 8 ? '#bbf7d0' : '#fde68a';
+          ctx.font = '800 9px system-ui, sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(`🐑${mStock}`, bx + T - 14.5, by + 10.5);
+        }
+
+        // Grand Academy Scrolls-ready / Researching mini-badge (top-right)
+        if (b.type === 'grand_academy' && b.team === 1 && !b.underConstruction) {
+          const acSt = getGrandAcademyStatus(state, 1);
+          if (acSt.active) {
+            ctx.fillStyle = 'rgba(12, 74, 110, 0.94)';
+            drawRoundedBox(ctx, bx + T - 26, by + 3, 23, 15, 4);
+            ctx.fill();
+            ctx.strokeStyle = '#38bdf8';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.fillStyle = '#bae6fd';
+            ctx.font = '800 9px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`${acSt.active.daysLeft}d`, bx + T - 14.5, by + 10.5);
+          } else if (acSt.scrolls > 0) {
+            ctx.fillStyle = 'rgba(120, 53, 15, 0.95)';
+            drawRoundedBox(ctx, bx + T - 26, by + 3, 23, 15, 4);
+            ctx.fill();
+            ctx.strokeStyle = '#fcd34d';
+            ctx.lineWidth = 1.4;
+            ctx.stroke();
+            ctx.fillStyle = '#fef08a';
+            ctx.font = '800 9px system-ui, sans-serif';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(`📜${acSt.scrolls}`, bx + T - 14.5, by + 10.5);
+          }
+        }
       }
 
       if (tf && tf.flash > 0) {
@@ -954,7 +1059,7 @@ export class BattlefieldRenderer {
       }
 
       const curHp = tf && tf.overrideHp !== undefined ? tf.overrideHp : b.hp;
-      const maxHp = BUILDING_TYPES[b.type].hp;
+      const maxHp = b.maxHp || getEffectiveBuildingStats(state, b.team, b.type)?.hp || BUILDING_TYPES[b.type].hp;
       if ((curHp < maxHp || b.underConstruction || b.underRepair) && curHp > 0) {
         const barW = T - 12;
         const pct = Math.max(0, Math.min(1, curHp / maxHp));
@@ -1032,7 +1137,7 @@ export class BattlefieldRenderer {
       }
     }
 
-    // LAYER 6: Units (with high-contrast desaturated grayscale exhausted state + work activity badge!)
+    // LAYER 6: Units (with high-contrast desaturated grayscale exhausted state + Bronze/Iron tier visuals + work badge!)
     const activeCombat = this.vfx.activeCombat;
     const activeMove = this.vfx.activeMove;
     const activeMultiMoveIds = new Set((this.vfx.activeMultiMoves || []).map(m => m.unitId));
@@ -1077,7 +1182,7 @@ export class BattlefieldRenderer {
         if (!visibleTiles.has(`${Math.round(gx)},${Math.round(gy)}`)) continue;
       }
       const bx = gx * T, by = gy * T;
-      const uKey = `unit_${u.faction}_${u.type}`;
+      const { key: uKey, fallbackTier } = this.resolveUnitSpriteKey(state, u);
       const rawImg = this.images[uKey];
       const fac = FACTIONS[u.faction];
       const isAutomated = Boolean(UNIT_TYPES[u.type]?.automated);
@@ -1106,19 +1211,36 @@ export class BattlefieldRenderer {
         ctx.drawImage(drawImg, -T * 0.48, -T * 0.48, T * 0.96, T * 0.96);
       } else {
         ctx.fillStyle = isExhausted ? '#475569' : (u.team === 1 ? fac.color : '#dc2626');
-        ctx.strokeStyle = '#0f172a';
-        ctx.lineWidth = 2.5;
+        ctx.strokeStyle = fallbackTier === 'iron' ? '#cbd5e1' : fallbackTier === 'bronze' ? '#f59e0b' : '#0f172a';
+        ctx.lineWidth = 2.6;
         ctx.beginPath();
         ctx.arc(0, 0, T * 0.28, 0, Math.PI * 2);
         ctx.fill();
         ctx.stroke();
         ctx.fillStyle = '#ffffff';
-        ctx.font = 'bold 13px system-ui, sans-serif';
+        ctx.font = 'bold 12px system-ui, sans-serif';
         ctx.textAlign = 'center';
         ctx.textBaseline = 'middle';
-        ctx.fillText(UNIT_TYPES[u.type].name[0], 0, 1);
+        const shortCode =
+          u.type === 'cavalry_archer' ? 'CA' : u.type === 'ballista' ? 'Ba' : u.type === 'trebuchet' ? 'Tr' : UNIT_TYPES[u.type].name.slice(0, 2);
+        ctx.fillText(shortCode, 0, 1);
       }
       ctx.restore();
+
+      // Subtle Bronze / Iron metallic shield pip when upgraded PNG is not yet present
+      if (fallbackTier && !tf && !u.isBuilding) {
+        ctx.fillStyle = fallbackTier === 'iron' ? '#334155' : '#92400e';
+        ctx.strokeStyle = fallbackTier === 'iron' ? '#e2e8f0' : '#fcd34d';
+        ctx.lineWidth = 1.4;
+        drawRoundedBox(ctx, bx + T - 17, by + 3, 14, 13, 3);
+        ctx.fill();
+        ctx.stroke();
+        ctx.fillStyle = fallbackTier === 'iron' ? '#f8fafc' : '#fef3c7';
+        ctx.font = '900 8px system-ui, sans-serif';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(fallbackTier === 'iron' ? 'Fe' : 'Br', bx + T - 10, by + 9.5);
+      }
 
       if (tf && tf.flash > 0) {
         ctx.fillStyle = `rgba(255, 240, 240, ${tf.flash * 0.6})`;

@@ -1,6 +1,6 @@
 // Unit Vocal Bark Audio Manager for Empire Wars
 // Uses Web Audio API (with HTML5 Audio fallback) for zero-latency, mobile-safe playback.
-import { FACTIONS, UNIT_TYPES } from './constants.js?v=20261227h';
+import { FACTIONS, UNIT_TYPES } from './constants.js?v=20261229b';
 
 const STORAGE_KEY = 'empire_wars_sfx_enabled';
 const VARIANTS = [1, 2, 3];
