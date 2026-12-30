@@ -15,6 +15,8 @@ import {
   undoRegimentMarch,
   unloadWagon,
   findBestMoveAndAttackApproach,
+  pickAutoTowerTarget,
+  autoFireTeamGuardTowers,
   executeCombat,
   previewCombat,
   getVillagerHarvestOption,
@@ -3672,5 +3674,120 @@ test('DEC-042: Natural Proliferation Rate Slider tiers (Low 30%/1.10x, Medium 45
   if (legacySnap.matchConfig) delete legacySnap.matchConfig.proliferationRate;
   assert.equal(deserializeGameState(legacySnap).proliferationRate, 'medium');
 });
+
+test('DEC-044: Guard Towers Auto-Fire at Turn Start (Siege First -> Strongest HP x Power, Fog & Mandatory Sacrifice Guards)', () => {
+  const s = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'greeks',
+    mapSize: 'small',
+    fogOfWar: false,
+    seed: 4401
+  });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+    }
+  }
+  s.buildings = [
+    { id: 1, x: 1, y: 1, team: 1, faction: 'egyptians', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false },
+    { id: 2, x: 14, y: 14, team: 2, faction: 'greeks', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false },
+    { id: 3, x: 7, y: 7, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, underConstruction: false, acted: false },
+    // Under-construction tower in firing range must NOT auto-fire
+    { id: 4, x: 6, y: 7, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, underConstruction: true, turnsLeft: 2, acted: false }
+  ];
+  s.units = [
+    { id: 10, x: 1, y: 2, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    // Enemy units in range (1-3) of tower at (7,7):
+    // Full-HP Knight (Power 9 * 10 = 90) vs damaged Ram (Siege!) -> Siege MUST win priority #1!
+    { id: 20, x: 8, y: 7, team: 2, faction: 'greeks', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 21, x: 7, y: 9, team: 2, faction: 'greeks', type: 'ram', hp: 5, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 22, x: 9, y: 7, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  ];
+
+  // 1. Target priority #1: Siege (Ram) beats full-HP Knight and Spearman
+  const tower = s.buildings.find(b => b.id === 3);
+  const firstPick = pickAutoTowerTarget(s, tower);
+  assert.ok(firstPick);
+  assert.equal(firstPick.targetId, 21, 'Guard Tower must prioritize Siege unit (Ram) over non-siege Knight');
+
+  // 2. Target priority #2: Without Siege, strongest by remaining HP x Power wins
+  // Damaged Knight (Power 9 * 5 HP = 45) vs Full Spearman (Power 6 * 10 HP = 60) -> Full Spearman (60) beats damaged Knight (45)!
+  s.units = s.units.filter(u => u.id !== 21);
+  const knight = s.units.find(u => u.id === 20);
+  knight.hp = 5;
+  const secondPick = pickAutoTowerTarget(s, tower);
+  assert.ok(secondPick);
+  assert.equal(secondPick.targetId, 22, 'Full-HP Spearman (6*10=60) must beat damaged 5-HP Knight (9*5=45)');
+
+  // Now raise Knight to 8 HP (9*8=72 > 60) -> Knight wins!
+  knight.hp = 8;
+  const thirdPick = pickAutoTowerTarget(s, tower);
+  assert.ok(thirdPick);
+  assert.equal(thirdPick.targetId, 20, '8-HP Knight (9*8=72) must beat full-HP Spearman (6*10=60)');
+
+  // 3. endTurn into Team 1 automatically fires completed Guard Tower and logs tower_autofire event
+  s.activeTeam = 2;
+  tower.acted = true; // Should reset at start of Team 1's turn, then auto-fire!
+  const knightHpBefore = knight.hp;
+  endTurn(s);
+  assert.equal(s.activeTeam, 1);
+  assert.equal(tower.acted, true, 'Guard Tower should be marked acted after start-of-turn auto-fire');
+  const fireEvs = s.turnEvents.filter(ev => ev.type === 'tower_autofire');
+  assert.equal(fireEvs.length, 1, 'Exactly 1 completed tower should auto-fire while under-construction tower stays silent');
+  assert.equal(fireEvs[0].towerId, 3);
+  assert.equal(fireEvs[0].combatResult.defenderId, 20);
+  assert.ok(knight.hp < knightHpBefore, 'Auto-fired Guard Tower must damage the prioritized Knight');
+
+  // 4. Fog of War & Forest Stealth: Enemy hidden in Forest >1 tile away from Tower is NOT auto-targeted
+  const fogS = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'greeks',
+    mapSize: 'small',
+    fogOfWar: true,
+    seed: 4402
+  });
+  for (let y = 0; y < fogS.size; y++) {
+    for (let x = 0; x < fogS.size; x++) {
+      fogS.grid[y][x] = 'prairie';
+    }
+  }
+  fogS.grid[7][9] = 'forest';
+  fogS.buildings = [
+    { id: 1, x: 1, y: 1, team: 1, faction: 'egyptians', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false },
+    { id: 2, x: 14, y: 14, team: 2, faction: 'greeks', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false },
+    { id: 3, x: 7, y: 7, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, underConstruction: false, acted: false }
+  ];
+  fogS.units = [
+    { id: 10, x: 1, y: 2, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    // Hidden in Forest 2 tiles from tower (beyond tower 1-tile stealth reveal without Cartography)
+    { id: 25, x: 9, y: 7, team: 2, faction: 'greeks', type: 'knight', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  ];
+  assert.equal(pickAutoTowerTarget(fogS, fogS.buildings[2]), null, 'Tower must not auto-fire at hidden enemy in Forest');
+
+  // 5. Mandatory Sacrifice guard: Towers do not auto-fire while owner is locked in mustSacrifice
+  const sacS = createGameState({ fogOfWar: false, mapSize: 'small', seed: 4403 });
+  sacS.buildings = [
+    { id: 1, x: 1, y: 1, team: 1, faction: 'egyptians', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false },
+    { id: 2, x: 14, y: 14, team: 2, faction: 'greeks', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false },
+    { id: 3, x: 7, y: 7, team: 1, faction: 'egyptians', type: 'tower', hp: 15, maxHp: 15, underConstruction: false, acted: false }
+  ];
+  // HQ cap = 5; 1 tower (1 pop) + 6 villagers = 7 pop > 5 -> with overCapGrace=true, next endTurn triggers mustSacrifice!
+  sacS.players[1].overCapGrace = true;
+  sacS.units = [
+    { id: 10, x: 1, y: 2, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 11, x: 2, y: 1, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 12, x: 2, y: 2, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 13, x: 1, y: 3, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 14, x: 2, y: 3, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 15, x: 3, y: 1, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 29, x: 8, y: 7, team: 2, faction: 'greeks', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  ];
+  sacS.activeTeam = 2;
+  endTurn(sacS);
+  assert.equal(sacS.players[1].mustSacrifice, true);
+  assert.equal(sacS.turnEvents.filter(ev => ev.type === 'tower_autofire').length, 0, 'Tower must not auto-fire during mustSacrifice');
+  assert.equal(sacS.units.find(u => u.id === 29).hp, 10);
+});
+
 
 

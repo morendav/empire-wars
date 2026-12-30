@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261230b" />
+  <link rel="stylesheet" href="./styles.css?v=20261230c" />
 </head>
 <body>
   <div class="app-shell">
@@ -106,11 +106,22 @@
       <div id="tilePopover" class="tile-popover" role="dialog" aria-label="Selected Tile Actions">
         <div class="popover-top-controls">
           <button id="collapsePopoverToMapBtn" type="button" class="popover-map-btn" style="display:none;" title="Hide menu to view map highlights">⇄ Move</button>
+          <button id="unitInfoToggleBtn" type="button" class="popover-info-btn" style="display:none;" title="Unit Stats &amp; Sacrifice" aria-label="Unit Info" aria-expanded="false">ⓘ</button>
           <button id="closePopoverBtn" type="button" class="popover-close-btn" aria-label="Close Menu and Unselect">✕</button>
         </div>
         <div id="popoverTabs" class="popover-tabs"></div>
         <div id="popoverHeader" class="popover-header"></div>
         <div id="popoverScrollBody" class="popover-scroll-body"></div>
+        <div id="popoverFooter" class="popover-footer"></div>
+      </div>
+
+      <!-- Floating Unit Info Pop-up (Stats, Matchups & Sacrifice hidden behind ⓘ button — DEC-044) -->
+      <div id="unitInfoPopover" class="unit-info-popover" role="dialog" aria-label="Unit Details and Sacrifice">
+        <div class="unit-info-header">
+          <span id="unitInfoTitle" class="unit-info-title">Unit Details</span>
+          <button id="closeUnitInfoBtn" type="button" class="popover-close-btn" aria-label="Close Unit Info">✕</button>
+        </div>
+        <div id="unitInfoBody" class="unit-info-body"></div>
       </div>
 
       <!-- Bottom-Anchored Population & Army Roster Mini-Menu (DEC-034) -->
@@ -613,6 +624,6 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261230b"></script>
+  <script type="module" src="./src/main.js?v=20261230c"></script>
 </body>
 </html>

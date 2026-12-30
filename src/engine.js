@@ -2676,6 +2676,93 @@ export function executeCombat(state, attackerId, targetX, targetY, isTower = fal
 }
 
 /**
+ * Selects the automatic Guard Tower target at turn start (DEC-044):
+ * Fires on any visible enemy unit in firing range with priority:
+ * 1. Siege units first (unitClass === 'siege': Ram, Ballista, Catapult, Trebuchet)
+ * 2. Strongest unit in firing range by remaining HP × effective Power (tie-breaking by higher HP, higher Power, closer distance).
+ */
+export function pickAutoTowerTarget(state, tower) {
+  if (!state || !tower || tower.type !== 'tower' || tower.underConstruction || tower.acted) {
+    return null;
+  }
+  const targets = getAttackTargets(state, tower.id, true);
+  const candidates = [];
+  for (const t of targets) {
+    if (t.targetType !== 'unit') continue;
+    const u = getUnitById(state, t.targetId);
+    if (!u || u.team === tower.team) continue;
+    const uDef = UNIT_TYPES[u.type];
+    const uStats = getEffectiveUnitStats(state, u.team, u.type) || uDef;
+    const isSiege = uDef?.unitClass === 'siege' ? 1 : 0;
+    const power = Math.max(0, Number(uStats?.power) || 0);
+    const hp = Math.max(0, Number(u.hp) || 0);
+    const strength = power * hp;
+    const dist = Math.abs(u.x - tower.x) + Math.abs(u.y - tower.y);
+    candidates.push({
+      x: u.x,
+      y: u.y,
+      targetType: 'unit',
+      targetId: u.id,
+      isSiege,
+      strength,
+      hp,
+      power,
+      dist
+    });
+  }
+  if (candidates.length === 0) return null;
+  candidates.sort((a, b) => {
+    if (b.isSiege !== a.isSiege) return b.isSiege - a.isSiege;
+    if (b.strength !== a.strength) return b.strength - a.strength;
+    if (b.hp !== a.hp) return b.hp - a.hp;
+    if (b.power !== a.power) return b.power - a.power;
+    return a.dist - b.dist;
+  });
+  return candidates[0];
+}
+
+/**
+ * Automatically fires all completed, un-acted Guard Towers for `team` at turn start (DEC-044).
+ * Records `tower_autofire` entries on `state.turnEvents` and returns the fired event list.
+ */
+export function autoFireTeamGuardTowers(state, team) {
+  if (!state || state.winner || team !== state.activeTeam) return [];
+  if (isMandatorySacrificeActive(state, team)) return [];
+
+  const myTowers = state.buildings.filter(
+    b => b.team === team && b.type === 'tower' && !b.underConstruction && !b.acted
+  );
+  const firedEvents = [];
+
+  for (const tower of myTowers) {
+    if (state.winner) break;
+    if (tower.acted) continue;
+    const target = pickAutoTowerTarget(state, tower);
+    if (!target) continue;
+    const res = executeCombat(state, tower.id, target.x, target.y, true);
+    if (res.ok && res.combatResult) {
+      const ev = {
+        type: 'tower_autofire',
+        team,
+        towerId: tower.id,
+        towerX: tower.x,
+        towerY: tower.y,
+        targetX: target.x,
+        targetY: target.y,
+        combatResult: res.combatResult
+      };
+      if (Array.isArray(state.turnEvents)) {
+        state.turnEvents.push(ev);
+      }
+      firedEvents.push(ev);
+    }
+  }
+
+  return firedEvents;
+}
+
+
+/**
  * Explicit Civilian Harvesting (DEC-033 + Grand Academy Sheep Pastures & Deep-Vein Mining):
  * Returns the terrain/pasture gathering action for a Villager:
  * - Friendly completed Sheep Pasture (meatCharges > 0) -> `Shepherd` (+1 Meat/turn)
@@ -4155,6 +4242,7 @@ export function activateCommanderPower(state, team) {
 
   p.powerCooldown = POWER_COOLDOWN;
 
+  let towerEvents = [];
   if (p.faction === 'egyptians') {
     for (const u of state.units) {
       if (u.team === team) {
@@ -4175,6 +4263,7 @@ export function activateCommanderPower(state, team) {
         b.acted = false;
       }
     }
+    towerEvents = autoFireTeamGuardTowers(state, team);
   } else if (p.faction === 'vikings') {
     p.meleeBoostActive = true;
   } else if (p.faction === 'greeks') {
@@ -4191,7 +4280,7 @@ export function activateCommanderPower(state, team) {
     label: `${team === 1 ? 'You' : 'AI'} unleashed ${powerName}`
   });
 
-  return { ok: true, faction: p.faction, powerName };
+  return { ok: true, faction: p.faction, powerName, towerEvents };
 }
 
 /**
@@ -4844,6 +4933,9 @@ export function endTurn(state) {
       deficit: curPop - curCap
     });
   }
+
+  // 6. Auto-fire completed Guard Towers at start of turn (Siege first, then strongest remaining HP × Power — DEC-044)
+  autoFireTeamGuardTowers(state, nextTeam);
 
   recordTimelineSnapshot(state);
   checkWinCondition(state);

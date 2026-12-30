@@ -107,13 +107,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261230b';
-import { runAiTurn } from './ai.js?v=20261230b';
+} from './engine.js?v=20261230c';
+import { runAiTurn } from './ai.js?v=20261230c';
 import { VfxManager } from './vfx.js?v=20261229e';
-import { BattlefieldRenderer } from './renderer.js?v=20261230b';
+import { BattlefieldRenderer } from './renderer.js?v=20261230c';
 import { unitAudio } from './audio.js?v=20261229e';
 
-const BUILD_ASSET_VERSION = '20261230b';
+const BUILD_ASSET_VERSION = '20261230c';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -451,6 +451,53 @@ const BUILD_ASSET_VERSION = '20261230b';
       stageEl.appendChild(hintPop);
     }
   }
+  // DEC-044: Self-heal ⓘ info button, pinned Undo/Wait popover footer, and floating unit info popover
+  const tilePop = document.getElementById('tilePopover');
+  if (tilePop) {
+    const topCtrls = tilePop.querySelector('.popover-top-controls');
+    const closeBtn = document.getElementById('closePopoverBtn');
+    if (topCtrls && !document.getElementById('unitInfoToggleBtn')) {
+      const infoBtn = document.createElement('button');
+      infoBtn.id = 'unitInfoToggleBtn';
+      infoBtn.type = 'button';
+      infoBtn.className = 'popover-info-btn';
+      infoBtn.style.display = 'none';
+      infoBtn.title = 'Unit Stats & Sacrifice';
+      infoBtn.setAttribute('aria-label', 'Unit Info');
+      infoBtn.setAttribute('aria-expanded', 'false');
+      infoBtn.textContent = 'ⓘ';
+      if (closeBtn && closeBtn.parentNode === topCtrls) {
+        topCtrls.insertBefore(infoBtn, closeBtn);
+      } else {
+        topCtrls.appendChild(infoBtn);
+      }
+    }
+    if (!document.getElementById('popoverFooter')) {
+      const foot = document.createElement('div');
+      foot.id = 'popoverFooter';
+      foot.className = 'popover-footer';
+      tilePop.appendChild(foot);
+    }
+  }
+  if (stageEl && !document.getElementById('unitInfoPopover')) {
+    const uInfo = document.createElement('div');
+    uInfo.id = 'unitInfoPopover';
+    uInfo.className = 'unit-info-popover';
+    uInfo.setAttribute('role', 'dialog');
+    uInfo.setAttribute('aria-label', 'Unit Details and Sacrifice');
+    uInfo.innerHTML = `
+      <div class="unit-info-header">
+        <span id="unitInfoTitle" class="unit-info-title">Unit Details</span>
+        <button id="closeUnitInfoBtn" type="button" class="popover-close-btn" aria-label="Close Unit Info">✕</button>
+      </div>
+      <div id="unitInfoBody" class="unit-info-body"></div>
+    `;
+    if (tilePop && tilePop.nextSibling) {
+      stageEl.insertBefore(uInfo, tilePop.nextSibling);
+    } else {
+      stageEl.appendChild(uInfo);
+    }
+  }
 })();
 
 const canvasStage = document.getElementById('canvasStage');
@@ -488,8 +535,15 @@ const tilePopoverEl = document.getElementById('tilePopover');
 const popoverTabsEl = document.getElementById('popoverTabs');
 const popoverHeaderEl = document.getElementById('popoverHeader');
 const popoverScrollBodyEl = document.getElementById('popoverScrollBody');
+const popoverFooterEl = document.getElementById('popoverFooter');
 const collapsePopoverToMapBtn = document.getElementById('collapsePopoverToMapBtn');
+const unitInfoToggleBtn = document.getElementById('unitInfoToggleBtn');
 const closePopoverBtn = document.getElementById('closePopoverBtn');
+
+const unitInfoPopoverEl = document.getElementById('unitInfoPopover');
+const unitInfoTitleEl = document.getElementById('unitInfoTitle');
+const unitInfoBodyEl = document.getElementById('unitInfoBody');
+const closeUnitInfoBtn = document.getElementById('closeUnitInfoBtn');
 
 const popChipBtnEl = document.getElementById('popChip');
 const popRosterPopoverEl = document.getElementById('popRosterPopover');
@@ -559,6 +613,8 @@ const uiState = {
   mapSacrificeUnitId: null,
   popoverOpen: false,
   popoverTab: 'unit', // 'unit' | 'building'
+  unitInfoOpen: false,
+  _lastPopoverKey: null,
   popRosterOpen: false,
   scrollsHintOpen: false
 };
@@ -580,6 +636,7 @@ function escapeHtml(str) {
 
 function openMenuDrawer() {
   uiState.popoverOpen = false;
+  uiState.unitInfoOpen = false;
   uiState.popRosterOpen = false;
   uiState.scrollsHintOpen = false;
   syncTilePopoverPosition();
@@ -730,6 +787,11 @@ function syncTilePopoverPosition() {
 
   if (!shouldShow) {
     tilePopoverEl.classList.remove('open');
+    if (unitInfoPopoverEl) unitInfoPopoverEl.classList.remove('open');
+    if (unitInfoToggleBtn) {
+      unitInfoToggleBtn.classList.remove('active');
+      unitInfoToggleBtn.setAttribute('aria-expanded', 'false');
+    }
     return;
   }
 
@@ -815,6 +877,62 @@ function syncTilePopoverPosition() {
 
   tilePopoverEl.style.left = `${Math.round(left)}px`;
   tilePopoverEl.style.top = `${Math.round(top)}px`;
+
+  syncUnitInfoPopoverPosition(left, top, popW, popH);
+}
+
+function syncUnitInfoPopoverPosition(popLeft = null, popTop = null, popW = null, popH = null) {
+  if (!unitInfoPopoverEl || !canvasStage) return;
+  const isOpen = Boolean(
+    uiState.unitInfoOpen &&
+      uiState.popoverOpen &&
+      uiState.popoverTab === 'unit' &&
+      tilePopoverEl?.classList.contains('open')
+  );
+  if (unitInfoToggleBtn) {
+    unitInfoToggleBtn.classList.toggle('active', isOpen);
+    unitInfoToggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+  }
+  if (!isOpen) {
+    unitInfoPopoverEl.classList.remove('open');
+    return;
+  }
+
+  unitInfoPopoverEl.classList.add('open');
+
+  const stageW = canvasStage.clientWidth;
+  const stageH = canvasStage.clientHeight;
+  if (stageW <= 0 || stageH <= 0) return;
+
+  const pLeft = popLeft !== null ? popLeft : parseFloat(tilePopoverEl.style.left) || 12;
+  const pTop = popTop !== null ? popTop : parseFloat(tilePopoverEl.style.top) || 12;
+  const pW = popW !== null ? popW : tilePopoverEl.offsetWidth || 300;
+
+  const infoW = unitInfoPopoverEl.offsetWidth || 280;
+  const infoH = unitInfoPopoverEl.offsetHeight || 190;
+  const pad = 8;
+  const gap = 8;
+
+  let left;
+  let top = pTop;
+  const spaceRight = stageW - pad - (pLeft + pW + gap);
+  const spaceLeft = pLeft - gap - pad;
+
+  if (spaceRight >= infoW) {
+    left = pLeft + pW + gap;
+  } else if (spaceLeft >= infoW) {
+    left = pLeft - gap - infoW;
+  } else {
+    // Narrow mobile screen: float cleanly aligned over the upper Action Card with full margin inside stage
+    left = pLeft + (pW - infoW) * 0.5;
+    top = pTop + 34;
+  }
+
+  left = Math.max(pad, Math.min(Math.max(pad, stageW - infoW - pad), left));
+  top = Math.max(pad, Math.min(Math.max(pad, stageH - infoH - pad), top));
+
+  unitInfoPopoverEl.style.left = `${Math.round(left)}px`;
+  unitInfoPopoverEl.style.top = `${Math.round(top)}px`;
 }
 
 function syncUnitQuickPillPosition() {
@@ -1082,6 +1200,8 @@ function clearSelectionModes({ preserveRegimentQueue = false } = {}) {
   uiState.confirmingDemolishBuildingId = null;
   uiState.mapSacrificeUnitId = null;
   uiState.popoverOpen = false;
+  uiState.unitInfoOpen = false;
+  uiState._lastPopoverKey = null;
   uiState.popRosterOpen = false;
   uiState.scrollsHintOpen = false;
   syncMovePopupPosition();
@@ -1848,9 +1968,29 @@ quickPillCloseBtn?.addEventListener('click', e => {
 collapsePopoverToMapBtn?.addEventListener('click', e => {
   e.stopPropagation();
   uiState.popoverOpen = false;
+  uiState.unitInfoOpen = false;
   uiState.confirmingSacrificeUnitId = null;
   uiState.confirmingDemolishBuildingId = null;
   refreshHud();
+});
+
+unitInfoToggleBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  if (!uiState.popoverOpen || uiState.popoverTab !== 'unit') return;
+  uiState.unitInfoOpen = !uiState.unitInfoOpen;
+  if (!uiState.unitInfoOpen) {
+    uiState.confirmingSacrificeUnitId = null;
+  }
+  const myTurn = Boolean(state && state.activeTeam === 1 && !aiPlaybackRunning && !state.winner);
+  renderTilePopover(myTurn);
+  syncTilePopoverPosition();
+});
+
+closeUnitInfoBtn?.addEventListener('click', e => {
+  e.stopPropagation();
+  uiState.unitInfoOpen = false;
+  uiState.confirmingSacrificeUnitId = null;
+  syncTilePopoverPosition();
 });
 
 closePopoverBtn?.addEventListener('click', e => {
@@ -3304,9 +3444,17 @@ function renderTilePopover(myTurn) {
   if (!tilePopoverEl || !popoverTabsEl || !popoverHeaderEl || !popoverScrollBodyEl) return;
   if (!uiState.popoverOpen) {
     tilePopoverEl.classList.remove('open');
+    uiState.unitInfoOpen = false;
+    uiState._lastPopoverKey = null;
+    if (popoverFooterEl) {
+      popoverFooterEl.innerHTML = '';
+      popoverFooterEl.classList.remove('open');
+    }
+    if (unitInfoPopoverEl) unitInfoPopoverEl.classList.remove('open');
     return;
   }
 
+  const wasOpen = tilePopoverEl.classList.contains('open');
   const prevScrollTop = popoverScrollBodyEl.scrollTop;
   const { x, y } = uiState.selectedTile;
   const { visibleUnits } = computeVisibility(state, 1);
@@ -3343,8 +3491,15 @@ function renderTilePopover(myTurn) {
   if (!visUnit && !bldg) {
     popoverTabsEl.innerHTML = '';
     popoverTabsEl.classList.remove('has-tabs');
+    if (popoverFooterEl) {
+      popoverFooterEl.innerHTML = '';
+      popoverFooterEl.classList.remove('open');
+    }
     uiState.popoverOpen = false;
+    uiState.unitInfoOpen = false;
+    uiState._lastPopoverKey = null;
     tilePopoverEl.classList.remove('open');
+    if (unitInfoPopoverEl) unitInfoPopoverEl.classList.remove('open');
     return;
   }
 
@@ -3368,6 +3523,7 @@ function renderTilePopover(myTurn) {
       tabBtn.addEventListener('click', e => {
         e.stopPropagation();
         uiState.popoverTab = tabBtn.dataset.popTab;
+        uiState.unitInfoOpen = false;
         uiState.confirmingSacrificeUnitId = null;
         uiState.confirmingDemolishBuildingId = null;
         renderTilePopover(myTurn);
@@ -3380,8 +3536,22 @@ function renderTilePopover(myTurn) {
     uiState.popoverTab = visUnit ? 'unit' : 'building';
   }
 
+  const popKey = `${x},${y}:${uiState.popoverTab}:${visUnit?.id || ''}:${bldg?.id || ''}`;
+  const shouldResetScrollTop = !wasOpen || uiState._lastPopoverKey !== popKey;
+  uiState._lastPopoverKey = popKey;
+
+  if (popoverFooterEl) {
+    popoverFooterEl.innerHTML = '';
+    popoverFooterEl.classList.remove('open');
+  }
+
   // Render Active Tab ('unit' vs 'building')
   if (uiState.popoverTab === 'unit' && visUnit) {
+    if (unitInfoToggleBtn) {
+      unitInfoToggleBtn.style.display = 'inline-flex';
+      tilePopoverEl.classList.add('has-info-btn');
+    }
+
     const uDef = UNIT_TYPES[visUnit.type];
     const fObj = FACTIONS[visUnit.faction];
     const act = describeUnitActivity(state, visUnit);
@@ -3429,6 +3599,8 @@ function renderTilePopover(myTurn) {
     const uEff = getEffectiveUnitStats(state, visUnit.team, visUnit.type) || uDef;
     const uMaxHp = visUnit.maxHp || uEff.hp || uDef.hp;
     const dimThumb = visUnit.team === 1 && visUnit.acted && !uDef.automated;
+
+    // DEC-044: Lead with unit identity & actions — stats & Sacrifice live inside the floating ⓘ Info pop-up
     popoverHeaderEl.innerHTML = `
       <div class="popover-entity-row">
         <img class="entity-thumb" src="${getResolvedUnitSpriteSrc(fObj.id, visUnit.type, visUnit.team)}" alt="${escapeHtml(uDef.name)}" style="${dimThumb ? 'filter:grayscale(1) brightness(0.65);' : ''}" />
@@ -3438,15 +3610,52 @@ function renderTilePopover(myTurn) {
           ${actDetailHtml}
         </div>
       </div>
-      <div class="stat-pills">
-        <span class="stat-pill">Power: ${uEff.power}</span>
-        <span class="stat-pill">Armor: ${uEff.armor}</span>
-        <span class="stat-pill">Move: ${uEff.move}</span>
-        <span class="stat-pill">Range: ${uEff.maxRange > 0 ? (uEff.minRange === uEff.maxRange ? uEff.maxRange : `${uEff.minRange}–${uEff.maxRange}`) : '—'}</span>
-        <span class="stat-pill">Sight: ${uEff.vision}</span>
-      </div>
-      ${strongAgainstHtml}
     `;
+
+    // Populate floating ⓘ Unit Info Pop-up (Stats, Matchups & Sacrifice)
+    if (unitInfoTitleEl && unitInfoBodyEl) {
+      unitInfoTitleEl.textContent = `${uDef.name} · ${visUnit.hp}/${uMaxHp} HP`;
+      const dmgScaleNote =
+        uEff.power > 0 && visUnit.hp < 10
+          ? `<div style="font-size:0.71rem;color:#fcd34d;font-weight:700;">⚠️ Damaged: deals ${Math.round(visUnit.hp * 10)}% combat power (${visUnit.hp}/10 HP)</div>`
+          : '';
+      let sacrificeHtml = '';
+      if (myTurn && visUnit.team === 1) {
+        const cargoCount = Array.isArray(visUnit.cargo) ? visUnit.cargo.length : 0;
+        const cargoSuffix = cargoCount > 0 ? ` (+${cargoCount} Aboard)` : '';
+        if (uiState.confirmingSacrificeUnitId === visUnit.id) {
+          sacrificeHtml = `
+            <div class="unit-info-divider"></div>
+            <div class="sacrifice-inline-row" style="margin-top:0;">
+              <button id="confirmSacrificeUnitBtn" type="button" class="btn btn-danger-solid" style="flex:1;">
+                🔥 Confirm Sacrifice${cargoSuffix}?
+              </button>
+              <button id="cancelSacrificeUnitBtn" type="button" class="btn">
+                Cancel
+              </button>
+            </div>`;
+        } else {
+          sacrificeHtml = `
+            <div class="unit-info-divider"></div>
+            <button id="armSacrificeUnitBtn" type="button" class="btn btn-danger" style="width:100%;">
+              Sacrifice ${escapeHtml(uDef.name)}${cargoSuffix}
+            </button>`;
+        }
+      }
+
+      unitInfoBodyEl.innerHTML = `
+        <div class="stat-pills" style="margin-top:0;">
+          <span class="stat-pill">Power: ${uEff.power}</span>
+          <span class="stat-pill">Armor: ${uEff.armor}</span>
+          <span class="stat-pill">Move: ${uEff.move}</span>
+          <span class="stat-pill">Range: ${uEff.maxRange > 0 ? (uEff.minRange === uEff.maxRange ? uEff.maxRange : `${uEff.minRange}–${uEff.maxRange}`) : '—'}</span>
+          <span class="stat-pill">Sight: ${uEff.vision}</span>
+        </div>
+        ${dmgScaleNote}
+        ${strongAgainstHtml}
+        ${sacrificeHtml}
+      `;
+    }
 
     const formatRepairCost = rCost => {
       const parts = [];
@@ -3659,61 +3868,48 @@ function renderTilePopover(myTurn) {
           </div>`);
       }
 
-      if (isQueuedUnit && uiState.undoableRegimentMarch) {
-        if (!uiState.undoableRegimentMarch.revealedNewEnemy) {
-          actionBlocks.push(
-            `<button id="undoRegimentMarchBtn" type="button" class="btn btn-slate" style="width:100%;border-color:rgba(125,211,252,0.55);color:#bae6fd;">↩️ Undo March</button>`
-          );
+      // DEC-044: Pinned Bottom Action Footer — Undo + Wait always visible below scrollable actions
+      if (popoverFooterEl) {
+        let undoBtnHtml;
+        if (isQueuedUnit && uiState.undoableRegimentMarch) {
+          if (!uiState.undoableRegimentMarch.revealedNewEnemy) {
+            undoBtnHtml = `<button id="undoRegimentMarchBtn" type="button" class="btn btn-slate" style="border-color:rgba(125,211,252,0.55);color:#bae6fd;" title="Undo regiment march">↩️ Undo</button>`;
+          } else {
+            undoBtnHtml = `<button id="undoRegimentMarchBtn" type="button" class="btn btn-slate" disabled title="Undo locked — spotted enemy">↩️ Undo</button>`;
+          }
+        } else if (
+          visUnit.moved &&
+          !visUnit.acted &&
+          uiState.undoableMove &&
+          uiState.undoableMove.unitId === visUnit.id
+        ) {
+          if (!uiState.undoableMove.revealedNewEnemy) {
+            undoBtnHtml = `<button id="undoMoveBtn" type="button" class="btn btn-slate" style="border-color:rgba(125,211,252,0.55);color:#bae6fd;" title="Undo move">↩️ Undo</button>`;
+          } else {
+            undoBtnHtml = `<button id="undoMoveBtn" type="button" class="btn btn-slate" disabled title="Undo locked — spotted enemy">↩️ Undo</button>`;
+          }
         } else {
-          actionBlocks.push(
-            `<button id="undoRegimentMarchBtn" type="button" class="btn btn-slate" disabled style="width:100%;">↩️ Undo Locked (Spotted Enemy)</button>`
-          );
+          undoBtnHtml = `<button id="undoMoveBtn" type="button" class="btn btn-slate" disabled title="Move unit first to undo">↩️ Undo</button>`;
         }
-      } else if (
-        visUnit.moved &&
-        !visUnit.acted &&
-        uiState.undoableMove &&
-        uiState.undoableMove.unitId === visUnit.id
-      ) {
-        if (!uiState.undoableMove.revealedNewEnemy) {
-          actionBlocks.push(
-            `<button id="undoMoveBtn" type="button" class="btn btn-slate" style="width:100%;border-color:rgba(125,211,252,0.55);color:#bae6fd;">↩️ Undo Move</button>`
-          );
-        } else {
-          actionBlocks.push(
-            `<button id="undoMoveBtn" type="button" class="btn btn-slate" disabled style="width:100%;">↩️ Undo Locked (Spotted Enemy)</button>`
-          );
-        }
-      }
 
-      actionBlocks.push(`<button id="waitUnitBtn" type="button" class="btn btn-slate" style="width:100%;">Wait</button>`);
-    }
-
-    // Tap-on-Unit Sacrifice (works on any owned unit on your turn, including exhausted or automated units)
-    if (myTurn && visUnit.team === 1) {
-      const cargoCount = Array.isArray(visUnit.cargo) ? visUnit.cargo.length : 0;
-      const cargoSuffix = cargoCount > 0 ? ` (+${cargoCount} Aboard)` : '';
-      if (uiState.confirmingSacrificeUnitId === visUnit.id) {
-        actionBlocks.push(`
-          <div class="sacrifice-inline-row" style="margin-top:0;">
-            <button id="confirmSacrificeUnitBtn" type="button" class="btn btn-danger-solid" style="flex:1;">
-              🔥 Confirm Sacrifice${cargoSuffix}?
-            </button>
-            <button id="cancelSacrificeUnitBtn" type="button" class="btn">
-              Cancel
-            </button>
-          </div>`);
-      } else {
-        actionBlocks.push(`
-          <button id="armSacrificeUnitBtn" type="button" class="btn btn-danger" style="width:100%;">
-            Sacrifice ${escapeHtml(uDef.name)}${cargoSuffix}
-          </button>`);
+        popoverFooterEl.innerHTML = `
+          ${undoBtnHtml}
+          <button id="waitUnitBtn" type="button" class="btn btn-slate">Wait</button>
+        `;
+        popoverFooterEl.classList.add('open');
       }
     }
 
     popoverScrollBodyEl.innerHTML =
       actionBlocks.length > 0 ? `<div class="action-list">${actionBlocks.join('')}</div>` : '';
   } else if (bldg) {
+    if (unitInfoToggleBtn) {
+      unitInfoToggleBtn.style.display = 'none';
+      tilePopoverEl.classList.remove('has-info-btn');
+    }
+    uiState.unitInfoOpen = false;
+    if (unitInfoPopoverEl) unitInfoPopoverEl.classList.remove('open');
+
     const formatRepairCost = rCost => {
       const parts = [];
       if (rCost.wood > 0) parts.push(`${rCost.wood}🪵`);
@@ -3768,7 +3964,8 @@ function renderTilePopover(myTurn) {
         : '';
     const towerRangePill =
       bldg.type === 'tower' && !bldg.underConstruction
-        ? `<span class="stat-pill" style="color:#bae6fd;border-color:rgba(56,189,248,0.45);">Range ${bEff.minRange}–${bEff.maxRange} · Pwr ${bEff.power}</span>`
+        ? `<span class="stat-pill" style="color:#bae6fd;border-color:rgba(56,189,248,0.45);">Range ${bEff.minRange}–${bEff.maxRange} · Pwr ${bEff.power}</span>
+           <span class="stat-pill" style="color:#fde68a;border-color:rgba(245,158,11,0.45);">Auto-Fires at Turn Start (Siege → Strongest)</span>`
         : '';
 
     popoverHeaderEl.innerHTML = `
@@ -3982,7 +4179,7 @@ function renderTilePopover(myTurn) {
       bBlocks.length > 0 ? `<div class="action-list">${bBlocks.join('')}</div>` : '';
   }
 
-  popoverScrollBodyEl.scrollTop = prevScrollTop;
+  popoverScrollBodyEl.scrollTop = shouldResetScrollTop ? 0 : prevScrollTop;
 
   // Bind Popover Action Listeners
   popoverScrollBodyEl.querySelectorAll('[data-card-attack]').forEach(btn => {
@@ -4099,20 +4296,22 @@ function renderTilePopover(myTurn) {
     selectTile(x, y, { activateEntity: false, openPopover: false });
   });
 
-  document.getElementById('armSacrificeUnitBtn')?.addEventListener('click', () => {
+  document.getElementById('armSacrificeUnitBtn')?.addEventListener('click', e => {
+    e.stopPropagation();
     if (!visUnit) return;
     uiState.confirmingSacrificeUnitId = visUnit.id;
     renderTilePopover(myTurn);
-    popoverScrollBodyEl.scrollTop = popoverScrollBodyEl.scrollHeight;
     syncTilePopoverPosition();
   });
 
-  document.getElementById('confirmSacrificeUnitBtn')?.addEventListener('click', () => {
+  document.getElementById('confirmSacrificeUnitBtn')?.addEventListener('click', e => {
+    e.stopPropagation();
     if (!visUnit) return;
     performPlayerSacrifice(visUnit.id);
   });
 
-  document.getElementById('cancelSacrificeUnitBtn')?.addEventListener('click', () => {
+  document.getElementById('cancelSacrificeUnitBtn')?.addEventListener('click', e => {
+    e.stopPropagation();
     uiState.confirmingSacrificeUnitId = null;
     uiState.mapSacrificeUnitId = null;
     syncSacrificePopupPosition();
@@ -4571,13 +4770,32 @@ document.getElementById('nextMilBtn')?.addEventListener('click', () => {
   focusNextUnitByCategory('military');
 });
 
-document.getElementById('powerBtn').addEventListener('click', () => {
+document.getElementById('powerBtn').addEventListener('click', async () => {
   if (!state || state.activeTeam !== 1 || aiPlaybackRunning) return;
+  const prePowerUnits = new Map(
+    state.units.map(u => [u.id, { ...u, isBuilding: false, cargo: Array.isArray(u.cargo) ? [...u.cargo] : [] }])
+  );
   const res = activateCommanderPower(state, 1);
   if (res.ok) {
     const hq = state.buildings.find(b => b.team === 1 && b.type === 'hq');
     if (hq) vfx.addFloatingText(hq.x, hq.y, `${res.powerName.toUpperCase()}!`, '#fde047', 1.2);
     addLog(`Activated Commander Power: ${res.powerName}!`);
+    if (Array.isArray(res.towerEvents) && res.towerEvents.length > 0) {
+      holdUnitPlaybackDiffs(prePowerUnits);
+      const vis = computeVisibility(state, 1);
+      aiPlaybackRunning = true;
+      refreshHud();
+      try {
+        await playTowerAutoFireEvents(res.towerEvents, vis.visibleTiles);
+      } finally {
+        vfx.clearPlaybackOverrides();
+        aiPlaybackRunning = false;
+      }
+      if (checkAndShowVictory()) {
+        refreshHud();
+        return;
+      }
+    }
     selectTile(uiState.selectedTile.x, uiState.selectedTile.y, {
       activateEntity: true,
       openPopover: uiState.popoverOpen
@@ -4852,6 +5070,61 @@ document.getElementById('closeSaveModalBtn').addEventListener('click', () => {
   document.getElementById('saveModal').classList.remove('open');
 });
 
+function holdUnitPlaybackDiffs(preUnitSnapshots) {
+  const postUnitIds = new Set(state.units.map(u => u.id));
+  for (const u of state.units) {
+    const snap = preUnitSnapshots.get(u.id);
+    if (snap && snap.hp !== u.hp) {
+      vfx.setPlaybackHp(u.id, snap.hp, false);
+    }
+  }
+  for (const [id, snap] of preUnitSnapshots.entries()) {
+    if (!postUnitIds.has(id)) {
+      vfx.addPlaybackGhost(snap, false);
+      vfx.setPlaybackHp(id, snap.hp, false);
+    }
+  }
+}
+
+async function playTowerAutoFireEvents(towerEvents, visibleTiles) {
+  for (const tev of towerEvents) {
+    const cr = tev?.combatResult;
+    if (!cr) continue;
+    const isPlayerTower = tev.team === 1;
+    const involvesPlayer =
+      isPlayerTower ||
+      cr.defenderTeam === 1 ||
+      visibleTiles.has(`${cr.targetX},${cr.targetY}`) ||
+      visibleTiles.has(`${cr.fromX},${cr.fromY}`);
+    if (involvesPlayer) {
+      await renderer.panToBattleFocus(cr.fromX, cr.fromY, cr.targetX, cr.targetY);
+      uiState.selectedTile = { x: cr.targetX, y: cr.targetY };
+      renderTopTerrainBar();
+      await vfx.playCombat(cr);
+    } else {
+      vfx.applyCombatPlaybackResult(cr);
+    }
+    const defName = cr.isBuilding
+      ? BUILDING_TYPES[cr.defenderType]?.name || 'Structure'
+      : UNIT_TYPES[cr.defenderType]?.name || 'Unit';
+    if (cr.lootedCoins > 0) {
+      if (isPlayerTower) {
+        vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.35), `+${cr.lootedCoins} 🪙 Plundered!`, '#fde047', 1.1);
+        addLog(`🏰 Guard Tower destroyed enemy Trade Donkey and plundered +${cr.lootedCoins} Coin!`);
+      } else {
+        vfx.addFloatingText(cr.targetX, Math.max(0, cr.targetY - 0.35), `AI +${cr.lootedCoins} 🪙 Plundered!`, '#f87171', 1.1);
+        addLog(`🏰 AI Guard Tower destroyed your Trade Donkey and plundered +${cr.lootedCoins} Coin!`);
+      }
+    } else {
+      addLog(
+        `🏰 ${isPlayerTower ? 'Guard Tower' : 'AI Guard Tower'} auto-fired at ${defName} for -${cr.damage} HP${
+          cr.defenderDestroyed ? ' (KO!)' : ''
+        }.`
+      );
+    }
+  }
+}
+
 document.getElementById('endTurnBtn').addEventListener('click', async () => {
   if (!state || state.activeTeam !== 1 || aiPlaybackRunning || state.winner) return;
   const endCheck = canEndTurn(state, 1);
@@ -4870,18 +5143,27 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
   commitMovedUnitsToWait();
   clearSelectionModes();
 
+  // Snapshot units before AI turn-start so units damaged/killed by AI Guard Tower auto-fire animate cleanly
+  const preAiStartUnits = new Map(
+    state.units.map(u => [u.id, { ...u, isBuilding: false, cargo: Array.isArray(u.cargo) ? [...u.cargo] : [] }])
+  );
+
   // Advance to AI Turn (Team 2)
   endTurn(state);
   const aiTurnStartEvents = Array.isArray(state.turnEvents) ? [...state.turnEvents] : [];
+  const aiStartTowerEvents = aiTurnStartEvents.filter(ev => ev.type === 'tower_autofire');
   aiPlaybackRunning = true;
 
-  // Synchronously hold AI Donkey at its start tile before any frame paints
+  // Synchronously hold AI Donkey at its start tile & hold any units hit by AI start-of-turn Guard Towers
   for (const tev of aiTurnStartEvents) {
     if (tev.type === 'donkey_move' && Array.isArray(tev.path) && tev.path.length > 1) {
       if (!vfx.getPlaybackPosition(tev.unitId)) {
         vfx.setPlaybackPosition(tev.unitId, tev.path[0][0], tev.path[0][1]);
       }
     }
+  }
+  if (aiStartTowerEvents.length > 0) {
+    holdUnitPlaybackDiffs(preAiStartUnits);
   }
   refreshHud();
 
@@ -4897,7 +5179,14 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
         vfx.setPlaybackPosition(tev.unitId, last[0], last[1]);
       }
     }
+    if (aiStartTowerEvents.length > 0) {
+      await playTowerAutoFireEvents(aiStartTowerEvents, preAiVis.visibleTiles);
+    }
     vfx.clearPlaybackOverrides();
+
+    if (state.winner) {
+      return;
+    }
 
     // Snapshot pre-AI units & buildings so:
     // - newly spawned AI units stay hidden until playback finishes
@@ -5022,17 +5311,27 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
     return;
   }
 
+  // Snapshot units before Player turn-start so enemies hit by Player Guard Tower auto-fire animate cleanly
+  const preP1StartUnits = new Map(
+    state.units.map(u => [u.id, { ...u, isBuilding: false, cargo: Array.isArray(u.cargo) ? [...u.cargo] : [] }])
+  );
+
   // Return to Player Turn (Team 1) — keep camera where it landed (never snap/pan back)
   endTurn(state);
   const p1DonkeyMoves = (state.turnEvents || []).filter(
     ev => ev.type === 'donkey_move' && Array.isArray(ev.path) && ev.path.length > 1
   );
-  if (p1DonkeyMoves.length > 0) {
+  const p1StartTowerEvents = (state.turnEvents || []).filter(ev => ev.type === 'tower_autofire');
+  if (p1DonkeyMoves.length > 0 || p1StartTowerEvents.length > 0) {
     for (const dm of p1DonkeyMoves) {
       if (!vfx.getPlaybackPosition(dm.unitId)) {
         vfx.setPlaybackPosition(dm.unitId, dm.path[0][0], dm.path[0][1]);
       }
     }
+    if (p1StartTowerEvents.length > 0) {
+      holdUnitPlaybackDiffs(preP1StartUnits);
+    }
+    aiPlaybackRunning = true;
     refreshHud();
     try {
       for (const dm of p1DonkeyMoves) {
@@ -5042,8 +5341,13 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
         }
         vfx.setPlaybackPosition(dm.unitId, last[0], last[1]);
       }
+      if (p1StartTowerEvents.length > 0) {
+        const p1Vis = computeVisibility(state, 1);
+        await playTowerAutoFireEvents(p1StartTowerEvents, p1Vis.visibleTiles);
+      }
     } finally {
       vfx.clearPlaybackOverrides();
+      aiPlaybackRunning = false;
     }
   }
   showTurnStartPopups(1);

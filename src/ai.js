@@ -23,6 +23,7 @@ import {
   getWagonDropTiles,
   unloadWagon,
   getAttackTargets,
+  pickAutoTowerTarget,
   previewCombat,
   executeCombat,
   getVillagerHarvestOption,
@@ -60,7 +61,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261230b';
+} from './engine.js?v=20261230c';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'skirmish'] || AI_DIFFICULTIES.skirmish;
@@ -2350,15 +2351,12 @@ export function runAiTurn(state) {
     );
     for (const tower of myTowers) {
       if (state.winner) break;
-      const targets = getAttackTargets(state, tower.id, true);
-      if (targets.length > 0) {
-        const best = pickBestAttackTarget(state, tower.id, targets, true, diff, style);
-        if (best) {
-          const res = executeCombat(state, tower.id, best.x, best.y, true);
-          if (res.ok) {
-            events.push({ kind: 'combat', combatResult: res.combatResult });
-            towerAttacks++;
-          }
+      const best = pickAutoTowerTarget(state, tower);
+      if (best) {
+        const res = executeCombat(state, tower.id, best.x, best.y, true);
+        if (res.ok) {
+          events.push({ kind: 'combat', combatResult: res.combatResult });
+          towerAttacks++;
         }
       }
     }
@@ -2445,6 +2443,13 @@ export function runAiTurn(state) {
       const res = activateCommanderPower(state, team);
       if (res.ok) {
         events.push({ kind: 'power', ...res });
+        if (Array.isArray(res.towerEvents)) {
+          for (const tev of res.towerEvents) {
+            if (tev && tev.combatResult) {
+              events.push({ kind: 'combat', combatResult: tev.combatResult });
+            }
+          }
+        }
         actPass();
       }
     }

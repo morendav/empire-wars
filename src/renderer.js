@@ -17,7 +17,7 @@ import {
   getTeamMilitaryArmorTier,
   getEffectiveBuildingStats,
   getGrandAcademyStatus
-} from './engine.js?v=20261230b';
+} from './engine.js?v=20261230c';
 
 const FALLBACK_TERRAIN_COLORS = {
   prairie: '#84cc16',

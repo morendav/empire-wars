@@ -566,6 +566,36 @@ html, body {
   border-color: #7dd3fc;
 }
 
+.popover-info-btn {
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
+  border: 1px solid rgba(125, 211, 252, 0.42);
+  background: rgba(14, 34, 54, 0.85);
+  color: #7dd3fc;
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 800;
+  line-height: 1;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  transition: background 0.14s ease, border-color 0.14s ease, color 0.14s ease;
+}
+
+.popover-info-btn:hover {
+  background: rgba(20, 52, 82, 0.95);
+  border-color: #7dd3fc;
+  color: #e0f2fe;
+}
+
+.popover-info-btn.active {
+  background: rgba(229, 169, 59, 0.24);
+  border-color: var(--accent-gold-bright);
+  color: var(--accent-gold-bright);
+}
+
 .popover-close-btn {
   width: 26px;
   height: 26px;
@@ -596,6 +626,14 @@ html, body {
   flex-shrink: 0;
 }
 
+.tile-popover.has-info-btn .popover-tabs {
+  padding-right: 60px;
+}
+
+.tile-popover.has-map-btn.has-info-btn .popover-tabs {
+  padding-right: 120px;
+}
+
 .popover-tabs.has-tabs {
   display: flex;
 }
@@ -624,19 +662,27 @@ html, body {
 
 .popover-header {
   flex-shrink: 0;
-  padding-right: 26px;
+  padding-right: 28px;
+}
+
+.tile-popover.has-info-btn .popover-header {
+  padding-right: 60px;
 }
 
 .tile-popover.has-map-btn .popover-header {
   padding-right: 92px;
 }
 
+.tile-popover.has-map-btn.has-info-btn .popover-header {
+  padding-right: 120px;
+}
+
 /* Scrollable options capped at 6 slots (5 Villager build cards + 1 extra slot = ~332px) with explicit scrollbar */
 .popover-scroll-body {
   flex: 1 1 auto;
   min-height: 0;
-  max-height: min(332px, calc(100vh - 285px));
-  max-height: min(332px, calc(100dvh - 285px));
+  max-height: min(332px, calc(100vh - 305px));
+  max-height: min(332px, calc(100dvh - 305px));
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
   margin-top: 8px;
@@ -648,6 +694,80 @@ html, body {
 .popover-scroll-body:empty {
   display: none;
   margin-top: 0;
+}
+
+/* Pinned Bottom Banner on Unit Actions Popover (Undo + Wait always visible — DEC-044) */
+.popover-footer {
+  display: none;
+  align-items: center;
+  gap: 7px;
+  padding-top: 8px;
+  margin-top: 8px;
+  border-top: 1px solid rgba(226, 212, 183, 0.16);
+  flex-shrink: 0;
+}
+
+.popover-footer.open {
+  display: flex;
+}
+
+.popover-footer .btn {
+  flex: 1 1 0;
+  padding: 8px 10px;
+  font-size: 0.78rem;
+  white-space: nowrap;
+}
+
+/* Floating Unit Info Pop-up triggered by ⓘ icon (Stats, Matchups & Sacrifice — DEC-044) */
+.unit-info-popover {
+  position: absolute;
+  top: 16px;
+  left: 16px;
+  width: min(296px, calc(100% - 20px));
+  max-height: calc(100% - 20px);
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  background: linear-gradient(180deg, rgba(16, 24, 37, 0.99) 0%, rgba(10, 16, 25, 0.99) 100%);
+  border: 1.5px solid rgba(125, 211, 252, 0.72);
+  border-radius: 12px;
+  padding: 10px 11px;
+  box-shadow: 0 20px 44px rgba(0, 0, 0, 0.85), 0 0 0 1px rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(10px);
+  z-index: 30;
+}
+
+.unit-info-popover.open {
+  display: flex;
+}
+
+.unit-info-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid rgba(226, 212, 183, 0.14);
+}
+
+.unit-info-title {
+  font-size: 0.82rem;
+  font-weight: 800;
+  color: #bae6fd;
+  letter-spacing: 0.02em;
+}
+
+.unit-info-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  overflow-y: auto;
+}
+
+.unit-info-divider {
+  height: 1px;
+  background: rgba(226, 212, 183, 0.14);
+  margin: 2px 0;
 }
 
 .popover-scroll-body::-webkit-scrollbar {
