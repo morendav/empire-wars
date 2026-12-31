@@ -3839,12 +3839,26 @@ test('Transport Vehicles: Civilians (Villagers) and Soldiers can board and unloa
   assert.equal(canUnitBoardTransport(villager2, wagon), false, 'Full Wagon (2/2) must reject additional units');
   assert.equal(getReachableTiles(s, villager2.id).stoppable.has('6,6'), false);
 
-  // Unloading restores Villager onto adjacent tile
+  // Loading never exhausts the transport
+  assert.equal(wagon.acted, false, 'Loading units into Wagon must NOT exhaust Wagon');
+
+  // Unloading passenger #1 and passenger #2 never exhausts the transport (can still move afterwards!)
   const unloadRes = unloadWagon(s, wagon.id, 0, 5, 6);
   assert.equal(unloadRes.ok, true);
   assert.equal(unloadRes.unit.type, 'villager');
   assert.equal(getUnitAt(s, 5, 6)?.id, villager.id);
   assert.equal(wagon.cargo.length, 1);
+  assert.equal(wagon.acted, false, 'Unloading 1st passenger must NOT exhaust Wagon');
+
+  const unloadRes2 = unloadWagon(s, wagon.id, 0, 7, 6);
+  assert.equal(unloadRes2.ok, true);
+  assert.equal(unloadRes2.unit.type, 'spearman');
+  assert.equal(wagon.cargo.length, 0);
+  assert.equal(wagon.acted, false, 'Unloading final passenger must NOT exhaust Wagon');
+
+  // Because Wagon has not moved yet, it can still move after unloading both passengers!
+  const postUnloadMove = moveUnit(s, wagon.id, 8, 6);
+  assert.equal(postUnloadMove.ok, true, 'Unmoved Wagon must still be able to move after unloading');
 });
 
 

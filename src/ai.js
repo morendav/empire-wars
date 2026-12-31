@@ -61,7 +61,7 @@ import {
   getPopulationStatus,
   isMandatorySacrificeActive,
   sacrificeUnit
-} from './engine.js?v=20261230e';
+} from './engine.js?v=20261230f';
 
 function getAiProfile(state) {
   const diff = AI_DIFFICULTIES[state.aiDifficulty || 'skirmish'] || AI_DIFFICULTIES.skirmish;

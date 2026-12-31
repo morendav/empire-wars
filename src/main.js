@@ -108,13 +108,13 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261230e';
-import { runAiTurn } from './ai.js?v=20261230e';
+} from './engine.js?v=20261230f';
+import { runAiTurn } from './ai.js?v=20261230f';
 import { VfxManager } from './vfx.js?v=20261229e';
-import { BattlefieldRenderer } from './renderer.js?v=20261230e';
+import { BattlefieldRenderer } from './renderer.js?v=20261230f';
 import { unitAudio } from './audio.js?v=20261230e';
 
-const BUILD_ASSET_VERSION = '20261230e';
+const BUILD_ASSET_VERSION = '20261230f';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -2214,7 +2214,7 @@ async function handleBoardTap(clientX, clientY) {
     return;
   }
 
-  // 2. Wagon Unload Drop Mode
+  // 2. Transport Unload Drop Mode (loading/unloading never exhausts transport vehicles)
   if (uiState.pendingUnloadIdx !== null && uiState.selectedUnitId) {
     if (uiState.wagonDropTiles.some(t => t.x === x && t.y === y)) {
       const wagonUnit = getUnitById(state, uiState.selectedUnitId);
@@ -2223,9 +2223,31 @@ async function handleBoardTap(clientX, clientY) {
         if (wagonUnit) unitAudio.playUnitVocal(state, wagonUnit, 'move');
         vfx.spawnBurst(x, y, 'dust');
         addLog(`Unloaded ${UNIT_TYPES[res.unit.type].name} at [${x}, ${y}].`);
+        uiState.undoableMove = null;
+        uiState.undoableRegimentMarch = null;
       }
-      if (uiState.regimentQueue.length > 0) {
-        advanceRegimentQueue();
+      if (wagonUnit) {
+        const hasMoreCargo = Array.isArray(wagonUnit.cargo) && wagonUnit.cargo.length > 0;
+        const preserveQueue =
+          uiState.regimentQueue.length > 0 && uiState.regimentQueue[0] === wagonUnit.id;
+        if (hasMoreCargo) {
+          // Stay focused on the transport with Action Card open to immediately unload remaining passengers
+          selectTile(wagonUnit.x, wagonUnit.y, {
+            activateEntity: true,
+            openPopover: true,
+            preserveRegimentQueue: preserveQueue
+          });
+          return;
+        }
+        if (preserveQueue) {
+          advanceRegimentQueue();
+          return;
+        }
+        // Keep un-exhausted transport selected (blue move range if unmoved; Action Card if moved)
+        selectTile(wagonUnit.x, wagonUnit.y, {
+          activateEntity: !wagonUnit.acted,
+          openPopover: Boolean(wagonUnit.moved && !wagonUnit.acted)
+        });
         return;
       }
       selectTile(x, y, { activateEntity: false, openPopover: false });
@@ -3816,25 +3838,6 @@ function renderTilePopover(myTurn) {
           </button>`);
       }
 
-      // Wagon passenger unload options
-      if (visUnit.type === 'wagon' && visUnit.cargo.length > 0) {
-        const drops = getWagonDropTiles(state, visUnit.id);
-        actionBlocks.push(
-          visUnit.cargo
-            .map(
-              (p, idx) => `
-              <button type="button" class="action-item-btn" data-unload="${idx}" ${drops.length === 0 ? 'disabled' : ''}>
-                <span class="action-item-left">
-                  <img src="${getResolvedUnitSpriteSrc(fObj.id, p.type, 1)}" alt="${p.type}" />
-                  <span><strong>Unload ${escapeHtml(UNIT_TYPES[p.type].name)}</strong> (${p.hp}/10 HP)</span>
-                </span>
-                <span class="cost-tag">Select Tile</span>
-              </button>`
-            )
-            .join('')
-        );
-      }
-
       const isQueuedUnit = Boolean(
         visUnit.moved &&
           !visUnit.acted &&
@@ -3886,6 +3889,32 @@ function renderTilePopover(myTurn) {
         `;
         popoverFooterEl.classList.add('open');
       }
+    }
+
+    // Transport passenger unload options (available anytime on your turn for any transport carrying cargo — DEC-045)
+    if (
+      myTurn &&
+      !mustSac &&
+      visUnit.team === 1 &&
+      (uDef.capacity || 0) > 0 &&
+      Array.isArray(visUnit.cargo) &&
+      visUnit.cargo.length > 0
+    ) {
+      const drops = getWagonDropTiles(state, visUnit.id);
+      actionBlocks.push(
+        visUnit.cargo
+          .map(
+            (p, idx) => `
+            <button type="button" class="action-item-btn" data-unload="${idx}" ${drops.length === 0 ? 'disabled' : ''}>
+              <span class="action-item-left">
+                <img src="${getResolvedUnitSpriteSrc(fObj.id, p.type, 1)}" alt="${p.type}" />
+                <span><strong>Unload ${escapeHtml(UNIT_TYPES[p.type].name)}</strong> (${p.hp}/10 HP)</span>
+              </span>
+              <span class="cost-tag">Select Tile</span>
+            </button>`
+          )
+          .join('')
+      );
     }
 
     popoverScrollBodyEl.innerHTML =
@@ -4247,6 +4276,7 @@ function renderTilePopover(myTurn) {
   popoverScrollBodyEl.querySelectorAll('[data-unload]').forEach(btn => {
     btn.addEventListener('click', () => {
       if (!visUnit) return;
+      uiState.selectedUnitId = visUnit.id;
       uiState.pendingUnloadIdx = Number(btn.dataset.unload);
       uiState.wagonDropTiles = getWagonDropTiles(state, visUnit.id);
       uiState.popoverOpen = false;

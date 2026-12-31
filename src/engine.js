@@ -2199,7 +2199,9 @@ export function undoRegimentMarch(state, undoRecords) {
 
 export function getWagonDropTiles(state, wagonId) {
   const wagon = getUnitById(state, wagonId);
-  if (!wagon || wagon.type !== 'wagon' || wagon.cargo.length === 0) return [];
+  if (!wagon || !(UNIT_TYPES[wagon.type]?.capacity > 0) || !Array.isArray(wagon.cargo) || wagon.cargo.length === 0) {
+    return [];
+  }
   if (isMandatorySacrificeActive(state, wagon.team)) return [];
   const tiles = [];
   for (const [dx, dy] of [[0, -1], [1, 0], [0, 1], [-1, 0]]) {
@@ -2216,13 +2218,13 @@ export function getWagonDropTiles(state, wagonId) {
 
 export function unloadWagon(state, wagonId, cargoIndex, dropX, dropY) {
   const wagon = getUnitById(state, wagonId);
-  if (!wagon || wagon.team !== state.activeTeam || wagon.type !== 'wagon') {
-    return { ok: false, reason: 'Invalid wagon.' };
+  if (!wagon || wagon.team !== state.activeTeam || !(UNIT_TYPES[wagon.type]?.capacity > 0)) {
+    return { ok: false, reason: 'Invalid transport.' };
   }
   if (isMandatorySacrificeActive(state, wagon.team)) {
     return { ok: false, reason: 'Over Population Capacity — Sacrifice surplus units first.' };
   }
-  if (cargoIndex < 0 || cargoIndex >= wagon.cargo.length) {
+  if (!Array.isArray(wagon.cargo) || cargoIndex < 0 || cargoIndex >= wagon.cargo.length) {
     return { ok: false, reason: 'No passenger in slot.' };
   }
   const validDrops = getWagonDropTiles(state, wagonId);
@@ -2236,7 +2238,7 @@ export function unloadWagon(state, wagonId, cargoIndex, dropX, dropY) {
   passenger.moved = true;
   passenger.acted = true;
   state.units.push(passenger);
-  if (wagon.cargo.length === 0) wagon.acted = true;
+  // DEC-045: Loading and unloading never exhausts a transport vehicle!
   return { ok: true, unit: passenger };
 }
 
