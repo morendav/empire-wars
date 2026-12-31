@@ -851,7 +851,7 @@ export const UNIT_TYPES = {
     ranged: false,
     vision: 3,
     capacity: 2,
-    desc: 'Fast transport; carries up to 2 Soldier-class units.'
+    desc: 'Fast transport; carries up to 2 Soldiers or Civilians.'
   },
   ram: {
     id: 'ram',

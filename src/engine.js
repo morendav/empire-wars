@@ -1184,6 +1184,28 @@ function getTerrainStepCost(state, team, uDef, terrainId) {
   return tDef.moveCost[uDef.unitClass];
 }
 
+/**
+ * Returns true if `unit` can board `transport` (any friendly transport vehicle with `capacity > 0`,
+ * such as a Wagon or future transport ships).
+ * Soldiers (`unitClass === 'soldier'`) and non-automated Civilians (`unitClass === 'civilian'`, e.g. Villagers)
+ * can board transport vehicles.
+ */
+export function canUnitBoardTransport(unit, transport) {
+  if (!unit || !transport || unit.id === transport.id || unit.team !== transport.team) {
+    return false;
+  }
+  const uDef = UNIT_TYPES[unit.type];
+  const tDef = UNIT_TYPES[transport.type];
+  if (!uDef || !tDef || !(tDef.capacity > 0) || uDef.automated) {
+    return false;
+  }
+  if (uDef.unitClass !== 'soldier' && uDef.unitClass !== 'civilian') {
+    return false;
+  }
+  const cargoCount = Array.isArray(transport.cargo) ? transport.cargo.length : 0;
+  return cargoCount < tDef.capacity;
+}
+
 export function getReachableTiles(state, unitId) {
   const unit = getUnitById(state, unitId);
   const dist = new Map();
@@ -1232,15 +1254,10 @@ export function getReachableTiles(state, unitId) {
         parent.set(nKey, [cx, cy]);
         queue.push([nx, ny, newCost]);
 
-        // Can stop if tile is empty, has a friendly Wagon with space for a Soldier, OR has a same-type friendly unit eligible to Combine
+        // Can stop if tile is empty, has a friendly transport with space, OR has a same-type friendly unit eligible to Combine
         if (!occ) {
           stoppable.add(nKey);
-        } else if (
-          occ.team === unit.team &&
-          occ.type === 'wagon' &&
-          uDef.unitClass === 'soldier' &&
-          occ.cargo.length < UNIT_TYPES.wagon.capacity
-        ) {
+        } else if (canUnitBoardTransport(unit, occ)) {
           stoppable.add(nKey);
         } else if (canCombineUnits(unit, occ, state)) {
           stoppable.add(nKey);
@@ -1519,18 +1536,12 @@ export function moveUnit(state, unitId, toX, toY) {
   unit.facing = unit.team === 1 ? 1 : -1;
 
   const occ = getUnitAt(state, toX, toY);
-  if (
-    occ &&
-    occ.id !== unit.id &&
-    occ.team === unit.team &&
-    occ.type === 'wagon' &&
-    UNIT_TYPES[unit.type].unitClass === 'soldier' &&
-    occ.cargo.length < UNIT_TYPES.wagon.capacity
-  ) {
-    // Load Soldier into Wagon!
+  if (occ && canUnitBoardTransport(unit, occ)) {
+    // Load eligible unit (Soldier or Civilian) into transport vehicle!
     const ghostUnit = { ...unit, isBuilding: false, cargo: [] };
     unit.moved = true;
     unit.acted = true;
+    if (!Array.isArray(occ.cargo)) occ.cargo = [];
     occ.cargo.push({ ...unit, cargo: [] });
     state.units = state.units.filter(u => u.id !== unit.id);
     return { ok: true, loadedIntoWagon: occ.id, ghostUnit, path };
@@ -5264,11 +5275,12 @@ export function describeUnitActivity(state, unit) {
   }
 
   if (unit.type === 'wagon') {
+    const cap = UNIT_TYPES.wagon.capacity || 2;
     if (unit.cargo && unit.cargo.length > 0) {
       const names = unit.cargo.map(c => UNIT_TYPES[c.type].name).join(', ');
       return {
         icon: '🛞',
-        title: `Transporting Soldiers (${unit.cargo.length}/2)`,
+        title: `Transporting Units (${unit.cargo.length}/${cap})`,
         detail: `Aboard: ${names}`,
         tone: 'sky',
         mapBadge: null
@@ -5277,7 +5289,7 @@ export function describeUnitActivity(state, unit) {
     return {
       icon: '🛞',
       title: 'Empty Transport Wagon',
-      detail: 'Move a Spearman, Archer, or Knight onto this Wagon to load',
+      detail: 'Move a Villager or Soldier onto this Wagon to load',
       tone: 'neutral',
       mapBadge: null
     };

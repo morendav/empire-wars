@@ -5,6 +5,7 @@ import {
   getUnitAt,
   getBuildingAt,
   computeVisibility,
+  canUnitBoardTransport,
   getReachableTiles,
   moveUnit,
   undoUnitMove,
@@ -3788,6 +3789,64 @@ test('DEC-044: Guard Towers Auto-Fire at Turn Start (Siege First -> Strongest HP
   assert.equal(sacS.turnEvents.filter(ev => ev.type === 'tower_autofire').length, 0, 'Tower must not auto-fire during mustSacrifice');
   assert.equal(sacS.units.find(u => u.id === 29).hp, 10);
 });
+
+test('Transport Vehicles: Civilians (Villagers) and Soldiers can board and unload from Wagons; automated/mounted/siege excluded', () => {
+  const s = createGameState({
+    playerFaction: 'egyptians',
+    aiFaction: 'greeks',
+    mapSize: 'small',
+    fogOfWar: false,
+    seed: 4501
+  });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) {
+      s.grid[y][x] = 'prairie';
+    }
+  }
+  s.grid[6][5] = 'forest';
+  s.buildings = [
+    { id: 1, x: 1, y: 1, team: 1, faction: 'egyptians', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false },
+    { id: 2, x: 14, y: 14, team: 2, faction: 'greeks', type: 'hq', hp: 25, maxHp: 25, underConstruction: false, acted: false }
+  ];
+  const wagon = { id: 100, x: 6, y: 6, team: 1, faction: 'egyptians', type: 'wagon', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const villager = { id: 101, x: 5, y: 6, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, harvesting: true, cargo: [] };
+  const spearman = { id: 102, x: 7, y: 6, team: 1, faction: 'egyptians', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const villager2 = { id: 103, x: 6, y: 5, team: 1, faction: 'egyptians', type: 'villager', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const cavalry = { id: 104, x: 6, y: 7, team: 1, faction: 'egyptians', type: 'cavalry', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] };
+  const donkey = { id: 105, x: 5, y: 7, team: 1, faction: 'egyptians', type: 'donkey', hp: 5, maxHp: 5, moved: false, acted: false, cargo: [] };
+  s.units = [wagon, villager, spearman, villager2, cavalry, donkey];
+
+  // Eligibility checks
+  assert.equal(canUnitBoardTransport(villager, wagon), true, 'Villager (civilian) must be able to board Wagon');
+  assert.equal(canUnitBoardTransport(spearman, wagon), true, 'Spearman (soldier) must be able to board Wagon');
+  assert.equal(canUnitBoardTransport(cavalry, wagon), false, 'Mounted Cavalry must not board Wagon');
+  assert.equal(canUnitBoardTransport(donkey, wagon), false, 'Automated Trade Donkey must not board Wagon');
+
+  // Villager reachable tiles include the Wagon square; boarding clears harvesting state
+  const vReach = getReachableTiles(s, villager.id);
+  assert.equal(vReach.stoppable.has('6,6'), true, 'Villager should see friendly Wagon tile as stoppable');
+  const boardRes1 = moveUnit(s, villager.id, 6, 6);
+  assert.equal(boardRes1.ok, true);
+  assert.equal(boardRes1.loadedIntoWagon, wagon.id);
+  assert.equal(wagon.cargo.length, 1);
+  assert.equal(wagon.cargo[0].type, 'villager');
+  assert.equal(wagon.cargo[0].harvesting, false, 'Boarding Wagon must clear active harvesting state');
+
+  // Spearman boards 2nd slot -> Wagon is now full (2/2) -> 3rd unit (villager2) cannot board
+  const boardRes2 = moveUnit(s, spearman.id, 6, 6);
+  assert.equal(boardRes2.ok, true);
+  assert.equal(wagon.cargo.length, 2);
+  assert.equal(canUnitBoardTransport(villager2, wagon), false, 'Full Wagon (2/2) must reject additional units');
+  assert.equal(getReachableTiles(s, villager2.id).stoppable.has('6,6'), false);
+
+  // Unloading restores Villager onto adjacent tile
+  const unloadRes = unloadWagon(s, wagon.id, 0, 5, 6);
+  assert.equal(unloadRes.ok, true);
+  assert.equal(unloadRes.unit.type, 'villager');
+  assert.equal(getUnitAt(s, 5, 6)?.id, villager.id);
+  assert.equal(wagon.cargo.length, 1);
+});
+
 
 
 

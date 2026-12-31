@@ -50,6 +50,7 @@ import {
   computeVisibility,
   canCombineUnits,
   previewUnitCombine,
+  canUnitBoardTransport,
   getReachableTiles,
   getStandingAttackRange,
   getEnemyThreatRange,
@@ -107,10 +108,10 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261230c';
-import { runAiTurn } from './ai.js?v=20261230c';
+} from './engine.js?v=20261230e';
+import { runAiTurn } from './ai.js?v=20261230e';
 import { VfxManager } from './vfx.js?v=20261229e';
-import { BattlefieldRenderer } from './renderer.js?v=20261230c';
+import { BattlefieldRenderer } from './renderer.js?v=20261230e';
 import { unitAudio } from './audio.js?v=20261230e';
 
 const BUILD_ASSET_VERSION = '20261230e';
@@ -2412,13 +2413,9 @@ async function handleBoardTap(clientX, clientY) {
           if (combinePreview.refundCoin > 0) refTags.push(`+${combinePreview.refundCoin}🪙`);
           const refSuffix = refTags.length > 0 ? ` (${refTags.join(' ')})` : '';
           confirmMoveBtn.textContent = `🔗 Combine (${combinePreview.sourceHp}+${combinePreview.targetHp} → ${combinePreview.newHp} HP)${refSuffix}`;
-        } else if (
-          occ &&
-          occ.team === selUnit.team &&
-          occ.type === 'wagon' &&
-          UNIT_TYPES[selUnit.type].unitClass === 'soldier'
-        ) {
-          confirmMoveBtn.textContent = '✓ Board Wagon';
+        } else if (occ && canUnitBoardTransport(selUnit, occ)) {
+          const tName = UNIT_TYPES[occ.type]?.name || 'Transport';
+          confirmMoveBtn.textContent = `✓ Board ${tName}`;
         } else {
           confirmMoveBtn.textContent = '✓ Move';
         }
@@ -4254,7 +4251,7 @@ function renderTilePopover(myTurn) {
       uiState.wagonDropTiles = getWagonDropTiles(state, visUnit.id);
       uiState.popoverOpen = false;
       syncTilePopoverPosition();
-      addLog('Tap a highlighted yellow adjacent square to unload soldier.');
+      addLog('Tap a highlighted yellow adjacent square to unload unit.');
     });
   });
 
