@@ -113,9 +113,9 @@ import { runAiTurn } from './ai.js?v=20261231a';
 import { VfxManager } from './vfx.js?v=20261229e';
 import { BattlefieldRenderer } from './renderer.js?v=20261231a';
 import { unitAudio } from './audio.js?v=20261231a';
-import { battleTheater } from './battleTheater.js?v=20261231a';
+import { battleTheater } from './battleTheater.js?v=20261231b';
 
-const BUILD_ASSET_VERSION = '20261231a';
+const BUILD_ASSET_VERSION = '20261231b';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)

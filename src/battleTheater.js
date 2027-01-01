@@ -114,6 +114,84 @@ export function resolveTapSkipAction(simState) {
   return 'finish';
 }
 
+/**
+ * Computes Advance Wars–style 5-act pacing timestamps (seconds) for any battle matchup:
+ * 1. Scene establish + Attacker entrance march/trot/roll from off-screen left (Defender already set)
+ * 2. Brief ready/settle beat so player can read squads, terrain, armor tiers & matchup badge
+ * 3. Attacker wind-up/charge -> projectile flight or ram roll -> impact + damage absorption
+ * 4. Counterattack beat -> Defender counter-charge -> counter-impact + return (if melee counter exists)
+ * 5. Readable outro hold (longer when a unit or building is destroyed)
+ */
+export function computeBattleTimeline({
+  isRanged = false,
+  isBuildingAttacker = false,
+  unitType = 'swordsman',
+  projType = 'arrow',
+  hasCounter = false,
+  defenderDestroyed = false,
+  attackerDestroyed = false
+} = {}) {
+  const uDef = !isBuildingAttacker ? UNIT_TYPES[unitType] : null;
+  const isRam = !isBuildingAttacker && unitType === 'ram';
+  const isMounted = !isBuildingAttacker && (unitType === 'cavalry' || unitType === 'cavalry_archer' || unitType === 'scout');
+  const isWheeled = !isBuildingAttacker && (uDef?.unitClass === 'siege' || unitType === 'wagon');
+
+  const enterStart = 0.14;
+  let enterDur = 0.64; // Infantry crisp march into formation
+  if (isBuildingAttacker) enterDur = 0; // Guard Tower stands already established
+  else if (isWheeled) enterDur = 0.72; // Siege engines / Wagons roll smoothly onto screen
+  else if (isMounted) enterDur = 0.56; // Cavalry / Scouts trot swiftly into position
+
+  const enterEnd = enterStart + enterDur;
+  const settleDur = isBuildingAttacker ? 0.48 : 0.28;
+  const actionStart = enterEnd + settleDur;
+
+  let launchT = actionStart;
+  let projDur = 0;
+  let hit1T = actionStart + 0.66;
+
+  if (isRanged) {
+    const windupDur = isBuildingAttacker ? 0.08 : (projType === 'boulder' ? 0.34 : 0.30);
+    launchT = actionStart + windupDur;
+    projDur = projType === 'boulder' ? 0.56 : (projType === 'bolt' ? 0.34 : 0.44);
+    hit1T = launchT + projDur;
+  } else if (isRam) {
+    launchT = actionStart;
+    hit1T = actionStart + 0.68;
+  } else if (isMounted) {
+    launchT = actionStart;
+    hit1T = actionStart + 0.64;
+  } else {
+    launchT = actionStart;
+    hit1T = actionStart + 0.66;
+  }
+
+  const strike1End = hit1T + 0.56;
+  const counterPause = 0.28;
+  const counterStart = strike1End + counterPause;
+  const hit2T = counterStart + 0.62;
+  const strike2End = hit2T + 0.50;
+  const anyKo = Boolean(defenderDestroyed || attackerDestroyed);
+  const outroDur = anyKo ? 0.85 : 0.62;
+  const totalT = hasCounter ? strike2End + outroDur : strike1End + outroDur;
+
+  return {
+    enterStart,
+    enterEnd,
+    enterDur,
+    actionStart,
+    launchT,
+    projDur,
+    hit1T,
+    strike1End,
+    counterStart,
+    hit2T,
+    strike2End,
+    outroDur,
+    totalT
+  };
+}
+
 function roundRect(c, x, y, w, h, r) {
   c.beginPath();
   c.moveTo(x + r, y);
@@ -297,11 +375,13 @@ export class BattleTheater {
     const bodies = activeSlots.map((slot, i) => {
       const px = isLeft ? slot.x * PANE_W : PANE_W + DIV_W + (1 - slot.x) * PANE_W;
       const py = slot.y * CANVAS_H;
+      const enterOffsetX = isLeft && !side.isBuilding ? -(px + 135) : 0;
       return {
         idx: i,
         homeX: px,
         homeY: py,
-        x: px,
+        enterOffsetX,
+        x: px + enterOffsetX,
         y: py,
         scale: slot.s,
         scaleX: 1,
@@ -426,29 +506,16 @@ export class BattleTheater {
     const isRanged = Boolean(cfg.projectileType || (cfg.att.isBuilding ? true : UNIT_TYPES[cfg.att.unit]?.ranged));
     const hasCounter = cfg.counterDamage > 0;
     const projType = cfg.projectileType || 'arrow';
-    const isAttRam = !cfg.att.isBuilding && cfg.att.unit === 'ram';
-    const isAttMounted = !cfg.att.isBuilding && (cfg.att.unit === 'cavalry' || cfg.att.unit === 'scout');
 
-    // Per-unit timing so projectile arrival, charge/roll onset, and audio transients align to the exact frame
-    let launchT = 0.18;
-    let projDur = 0;
-    let hit1T = 0.74;
-    if (isRanged) {
-      launchT = cfg.att.isBuilding ? 0.22 : 0.30;
-      projDur = projType === 'boulder' ? 0.44 : (projType === 'bolt' ? 0.28 : 0.36);
-      hit1T = launchT + projDur;
-    } else if (isAttRam) {
-      launchT = 0.18;
-      hit1T = 0.76;
-    } else if (isAttMounted) {
-      launchT = 0.16;
-      hit1T = 0.74;
-    }
-
-    const strike1End = hit1T + 0.42;
-    const counterStart = strike1End + 0.12;
-    const hit2T = counterStart + 0.5;
-    const totalT = hasCounter ? hit2T + 0.56 : strike1End + 0.36;
+    const tl = computeBattleTimeline({
+      isRanged,
+      isBuildingAttacker: cfg.att.isBuilding,
+      unitType: cfg.att.unit,
+      projType,
+      hasCounter,
+      defenderDestroyed: cfg.def.endHp <= 0,
+      attackerDestroyed: cfg.att.endHp <= 0
+    });
 
     this._clearTimers();
     this._sim = {
@@ -459,13 +526,18 @@ export class BattleTheater {
       done: false,
       isRanged,
       hasCounter,
-      launchT,
-      projDur,
-      hit1T,
-      strike1End,
-      counterStart,
-      hit2T,
-      totalT,
+      enterStart: tl.enterStart,
+      enterEnd: tl.enterEnd,
+      enterDur: tl.enterDur,
+      actionStart: tl.actionStart,
+      launchT: tl.launchT,
+      projDur: tl.projDur,
+      hit1T: tl.hit1T,
+      strike1End: tl.strike1End,
+      counterStart: tl.counterStart,
+      hit2T: tl.hit2T,
+      strike2End: tl.strike2End,
+      totalT: tl.totalT,
       hitstop: 0,
       shakeL: 0,
       shakeR: 0,
@@ -515,7 +587,7 @@ export class BattleTheater {
 
   /**
    * Two-stage tap-to-skip:
-   * - 1st tap during Attacker strike jumps straight to Defender counterattack (if any)
+   * - 1st tap during Attacker entrance/strike jumps straight to Defender counterattack (if any)
    * - 2nd tap (or 1st tap when no counterattack) finishes and closes immediately
    */
   handleTapSkip() {
@@ -534,6 +606,7 @@ export class BattleTheater {
     if (!sim) return;
     this._clearTimers();
     sim.hitstop = 0;
+    sim.flags.enterStarted = true;
     sim.flags.chargeStarted = true;
     sim.flags.launchSfx = true;
     sim.flags.volleySpawned = true;
@@ -716,14 +789,27 @@ export class BattleTheater {
     const t = sim.t;
     const SFX_PREROLL = 0.05;
 
-    // --- Phase 1: Attacker Launch / Movement SFX (pre-rolled 50ms so peak locks to motion onset / arm snap) ---
-    if (!sim.flags.launchSfx && t >= Math.max(0.06, sim.launchT - SFX_PREROLL)) {
+    const isRam = !cfg.att.isBuilding && cfg.att.unit === 'ram';
+    const isChargeUnit = !cfg.att.isBuilding && (cfg.att.unit === 'cavalry' || cfg.att.unit === 'scout');
+    const isMountedAtt = !cfg.att.isBuilding && (cfg.att.unit === 'cavalry' || cfg.att.unit === 'cavalry_archer' || cfg.att.unit === 'scout');
+    const attRigid = cfg.att.isBuilding || attU?.unitClass === 'siege' || cfg.att.unit === 'wagon';
+
+    // --- Act 1: Attacker Entrance cue (subtle gallop hooves as mounted units trot onto screen) ---
+    if (!sim.flags.enterStarted && sim.enterDur > 0 && t >= sim.enterStart) {
+      sim.flags.enterStarted = true;
+      if (isMountedAtt) {
+        unitAudio.playCombatSfx('cavalry', { volume: 0.36 });
+      }
+    }
+
+    // --- Act 2: Attacker Launch / Movement SFX (pre-rolled 50ms so peak locks to motion onset / arm snap) ---
+    if (!sim.flags.launchSfx && t >= Math.max(sim.enterEnd, sim.launchT - SFX_PREROLL)) {
       sim.flags.launchSfx = true;
       unitAudio.playCombatLaunchSfx(cfg.att.unit, cfg.att.isBuilding);
     }
 
-    // Visual charge dust / ranged volley spawn locked to exact launchT
-    if (!sim.flags.chargeStarted && t >= 0.18) {
+    // Visual charge dust / ranged volley spawn locked to actionStart & launchT
+    if (!sim.flags.chargeStarted && t >= sim.actionStart) {
       sim.flags.chargeStarted = true;
       if (!sim.isRanged) {
         for (const b of sim.attSquad.bodies) {
@@ -739,20 +825,43 @@ export class BattleTheater {
       }
     }
 
-    const isRam = !cfg.att.isBuilding && cfg.att.unit === 'ram';
-    const isChargeUnit = !cfg.att.isBuilding && (cfg.att.unit === 'cavalry' || cfg.att.unit === 'scout');
-    const attRigid = cfg.att.isBuilding || attU?.unitClass === 'siege' || cfg.att.unit === 'wagon';
-
     for (const b of sim.attSquad.bodies) {
       if (!b.alive) continue;
       let dx = 0, dy = 0, rot = 0, sx = 1, sy = 1;
       if (!attRigid) sy = 1 + Math.sin(t * 4.5 + b.phase) * 0.018;
 
-      if (t >= 0.16 && t < sim.strike1End) {
+      if (sim.enterDur > 0 && t < sim.enterStart) {
+        // Hold off-screen left until curtain opens
+        dx = b.enterOffsetX;
+      } else if (sim.enterDur > 0 && t < sim.enterEnd) {
+        // Advance Wars entrance: march / gallop / roll into formation from off-screen left
+        const p = Math.min(1, (t - sim.enterStart) / sim.enterDur);
+        const ease = 1 - Math.pow(1 - p, 2.2);
+        dx = b.enterOffsetX * (1 - ease);
+        if (attRigid) {
+          dy = 0;
+          rot = 0;
+          if (Math.random() < 0.24) {
+            this._spawnParticles(b.homeX + dx - 30, b.homeY - 4, cfg.att.bgKey === 'water' ? 'water' : 'dust', 1, -1);
+          }
+        } else if (isMountedAtt) {
+          dy = -Math.abs(Math.sin(p * Math.PI * 4 + b.phase)) * 15 * (1 - p * 0.3);
+          rot = 0.06 * (1 - p * 0.5);
+          if (Math.random() < 0.22) {
+            this._spawnParticles(b.homeX + dx - 18, b.homeY - 3, cfg.att.bgKey === 'water' ? 'water' : 'dust', 1, -1);
+          }
+        } else {
+          dy = -Math.abs(Math.sin(p * Math.PI * 5 + b.phase)) * 10 * (1 - p * 0.25);
+          rot = 0.05 * (1 - p * 0.5);
+          if (Math.random() < 0.14) {
+            this._spawnParticles(b.homeX + dx - 10, b.homeY - 3, cfg.att.bgKey === 'water' ? 'water' : 'dust', 1, -1);
+          }
+        }
+      } else if (t >= sim.actionStart && t < sim.strike1End) {
         if (isRam) {
           const reach = Math.max(80, (PANE_W - 62) - b.homeX);
           if (t < sim.hit1T) {
-            const p = Math.min(1, Math.max(0, (t - 0.18) / (sim.hit1T - 0.18)));
+            const p = Math.min(1, Math.max(0, (t - sim.actionStart) / (sim.hit1T - sim.actionStart)));
             const accel = p * p * (1.35 - 0.35 * p);
             dx = reach * Math.min(1, accel);
             if (p > 0 && Math.random() < 0.35) {
@@ -770,12 +879,12 @@ export class BattleTheater {
           }
         } else if (sim.isRanged && !cfg.att.isBuilding) {
           if (t < sim.launchT) {
-            const p = Math.max(0, (t - 0.16) / (sim.launchT - 0.16));
-            dx = -10 * p + Math.sin(t * 70) * 1.6;
-            rot = -0.07 * p;
+            const p = Math.max(0, (t - sim.actionStart) / Math.max(0.05, sim.launchT - sim.actionStart));
+            dx = -11 * p + Math.sin(t * 70) * 1.6;
+            rot = -0.08 * p;
             sx = 1 - 0.05 * p; sy = 1 + 0.05 * p;
-          } else if (t < sim.launchT + 0.22) {
-            const p = (t - sim.launchT) / 0.22;
+          } else if (t < sim.launchT + 0.24) {
+            const p = (t - sim.launchT) / 0.24;
             const rec = Math.sin(p * Math.PI);
             dx = -18 * rec;
             rot = -0.14 * rec;
@@ -784,13 +893,14 @@ export class BattleTheater {
         } else if (!sim.isRanged) {
           const maxReach = Math.max(40, (PANE_W - 46) - b.homeX);
           const reach = Math.min(maxReach + 18, isChargeUnit ? 175 : 135);
-          if (t < sim.hit1T - 0.12) {
-            const p = Math.min(1, Math.max(0, (t - 0.16) / (sim.hit1T - 0.28)));
+          const lungeDur = 0.14;
+          if (t < sim.hit1T - lungeDur) {
+            const p = Math.min(1, Math.max(0, (t - sim.actionStart) / Math.max(0.1, sim.hit1T - lungeDur - sim.actionStart)));
             dx = reach * 0.72 * p;
             dy = -Math.abs(Math.sin(p * Math.PI * (isChargeUnit ? 3 : 4) + b.phase)) * (isChargeUnit ? 18 : 13);
             rot = (isChargeUnit ? 0.08 : 0.05) + Math.sin(p * Math.PI * 6) * 0.05;
           } else if (t < sim.hit1T) {
-            const p = (t - (sim.hit1T - 0.12)) / 0.12;
+            const p = (t - (sim.hit1T - lungeDur)) / lungeDur;
             dx = reach * (0.64 + 0.42 * p);
             dy = -Math.sin(p * Math.PI) * 14;
             rot = 0.2 * p;
@@ -825,7 +935,7 @@ export class BattleTheater {
     if (!sim.flags.hit1 && t >= sim.hit1T) {
       sim.flags.hit1 = true;
       const heavy = attU?.unitClass === 'siege' || cfg.att.unit === 'knight' || cfg.att.unit === 'axeman' || cfg.att.unit === 'cavalry';
-      sim.hitstop = heavy ? 0.05 : 0.03;
+      sim.hitstop = heavy ? 0.06 : 0.035;
       sim.shakeR = heavy ? 14 : 9;
       if (cfg.def.endHp <= 0) {
         this._schedule(() => unitAudio.playCombatSfx('defeat', { volume: 0.72 }), 90);
@@ -835,7 +945,7 @@ export class BattleTheater {
         if (!b.alive) continue;
         b.flash = 1;
         const iy = b.y - (cfg.def.isBuilding ? 88 : 38);
-        sim.impacts.push({ x: b.x, y: iy, r: (cfg.def.isBuilding ? 64 : 36) * Math.min(1.5, b.scale), fiery: cfg.incendiary, age: 0, life: 0.26 });
+        sim.impacts.push({ x: b.x, y: iy, r: (cfg.def.isBuilding ? 64 : 36) * Math.min(1.5, b.scale), fiery: cfg.incendiary, age: 0, life: 0.30 });
         if (cfg.def.isBuilding) {
           this._spawnParticles(b.x, iy, 'rubble', 18, 1);
           this._spawnParticles(b.x, iy, 'hitpuff', 10, 1);
@@ -849,21 +959,21 @@ export class BattleTheater {
       if (!sim.isRanged && !isRam) {
         const style = cfg.att.unit === 'spearman' ? 'thrust' : 'slash';
         for (const target of sim.defSquad.bodies.filter(b => b.alive).slice(0, 3)) {
-          sim.slashes.push({ x: target.x - 10, y: target.y - 42, dir: 1, style, age: 0, life: 0.24 });
+          sim.slashes.push({ x: target.x - 10, y: target.y - 42, dir: 1, style, age: 0, life: 0.28 });
         }
       }
 
       const kills = sim.defSquad.startBodies - sim.defSquad.endBodies;
       this._applyCasualties(sim.defSquad, kills, false, false);
-      sim.floaters.push({ x: PANE_W + DIV_W + PANE_W * 0.48, y: CANVAS_H * 0.46, text: `-${cfg.damage}`, color: '#ef4444', age: 0, life: 1.0, scale: 1.25 });
+      sim.floaters.push({ x: PANE_W + DIV_W + PANE_W * 0.48, y: CANVAS_H * 0.46, text: `-${cfg.damage}`, color: '#ef4444', age: 0, life: 1.25, scale: 1.25 });
     }
 
     if (sim.flags.hit1) {
-      const p = Math.min(1, (t - sim.hit1T) / 0.34);
+      const p = Math.min(1, (t - sim.hit1T) / 0.42);
       sim.defDispHp = cfg.def.startHp + (cfg.def.endHp - cfg.def.startHp) * p;
     }
 
-    // --- Phase 2: Defender Counterattack ---
+    // --- Act 4: Defender Counterattack ---
     if (sim.hasCounter && t >= sim.counterStart - SFX_PREROLL && !sim.flags.counterLaunchSfx) {
       sim.flags.counterLaunchSfx = true;
       if (cfg.def.unit === 'cavalry' || cfg.def.unit === 'scout') {
@@ -883,32 +993,36 @@ export class BattleTheater {
       }
       const isDefRam = cfg.def.unit === 'ram';
       const isDefCharge = cfg.def.unit === 'cavalry' || cfg.def.unit === 'scout';
+      const defReturnDur = Math.max(0.34, sim.strike2End - sim.hit2T);
       for (const b of sim.defSquad.bodies) {
         if (!b.alive) continue;
         let dx = 0, dy = 0, rot = 0, sx = 1, sy = 1;
         const distToDiv = Math.max(40, b.homeX - (PANE_W + DIV_W + 46));
         const reach = Math.min(distToDiv + 18, isDefCharge ? 170 : 130);
-        if (isDefRam) {
+        if (t >= sim.strike2End) {
+          // Hold cleanly in formation during outro
+          sy = isDefRam ? 1 : 1 + Math.sin(t * 4.2 + b.phase) * 0.018;
+        } else if (isDefRam) {
           if (t < sim.hit2T) {
             const p = Math.min(1, (t - sim.counterStart) / (sim.hit2T - sim.counterStart));
             dx = -reach * (p * p);
           } else {
-            const p = Math.min(1, (t - sim.hit2T) / 0.34);
+            const p = Math.min(1, (t - sim.hit2T) / defReturnDur);
             dx = -reach * (1 - p);
           }
-        } else if (t < sim.hit2T - 0.11) {
-          const p = Math.min(1, (t - sim.counterStart) / (sim.hit2T - sim.counterStart - 0.11));
+        } else if (t < sim.hit2T - 0.13) {
+          const p = Math.min(1, (t - sim.counterStart) / (sim.hit2T - sim.counterStart - 0.13));
           dx = -reach * 0.72 * p;
           dy = -Math.abs(Math.sin(p * Math.PI * 3 + b.phase)) * 14;
           rot = -0.07;
         } else if (t < sim.hit2T) {
-          const p = (t - (sim.hit2T - 0.11)) / 0.11;
+          const p = (t - (sim.hit2T - 0.13)) / 0.13;
           dx = -reach * (0.64 + 0.42 * p);
           dy = -Math.sin(p * Math.PI) * 14;
           rot = -0.2 * p;
           sx = 1 + 0.15 * p; sy = 1 - 0.1 * p;
         } else {
-          const p = Math.min(1, (t - sim.hit2T) / 0.34);
+          const p = Math.min(1, (t - sim.hit2T) / defReturnDur);
           const ease = 1 - Math.pow(1 - p, 2);
           dx = -reach * 1.06 * (1 - ease);
           dy = -Math.abs(Math.sin(p * Math.PI * 2)) * 7;
@@ -932,7 +1046,7 @@ export class BattleTheater {
 
       if (!sim.flags.hit2 && t >= sim.hit2T) {
         sim.flags.hit2 = true;
-        sim.hitstop = 0.04;
+        sim.hitstop = 0.05;
         sim.shakeL = 11;
         if (cfg.att.endHp <= 0) {
           this._schedule(() => unitAudio.playCombatSfx('defeat', { volume: 0.72 }), 90);
@@ -941,22 +1055,22 @@ export class BattleTheater {
         for (const b of sim.attSquad.bodies) {
           if (!b.alive) continue;
           b.flash = 1;
-          sim.impacts.push({ x: b.x, y: b.y - 38, r: 34 * b.scale, fiery: false, age: 0, life: 0.25 });
+          sim.impacts.push({ x: b.x, y: b.y - 38, r: 34 * b.scale, fiery: false, age: 0, life: 0.28 });
           this._spawnParticles(b.x, b.y - 36, 'sparks', 8, -1);
           this._spawnParticles(b.x, b.y - 36, 'hitpuff', 5, -1);
         }
         if (!isDefRam) {
           for (const target of sim.attSquad.bodies.filter(b => b.alive).slice(0, 3)) {
-            sim.slashes.push({ x: target.x + 10, y: target.y - 42, dir: -1, style, age: 0, life: 0.24 });
+            sim.slashes.push({ x: target.x + 10, y: target.y - 42, dir: -1, style, age: 0, life: 0.28 });
           }
         }
         const attKills = sim.attSquad.startBodies - sim.attSquad.endBodies;
         this._applyCasualties(sim.attSquad, attKills, true, false);
-        sim.floaters.push({ x: PANE_W * 0.52, y: CANVAS_H * 0.46, text: `-${cfg.counterDamage}`, color: '#fb923c', age: 0, life: 1.0, scale: 1.2 });
+        sim.floaters.push({ x: PANE_W * 0.52, y: CANVAS_H * 0.46, text: `-${cfg.counterDamage}`, color: '#fb923c', age: 0, life: 1.25, scale: 1.2 });
       }
 
       if (sim.flags.hit2) {
-        const p = Math.min(1, (t - sim.hit2T) / 0.34);
+        const p = Math.min(1, (t - sim.hit2T) / 0.42);
         sim.attDispHp = cfg.att.startHp + (cfg.att.endHp - cfg.att.startHp) * p;
       }
     }
@@ -1522,7 +1636,7 @@ export class BattleTheater {
     if (!ctx || !sim) return;
 
     ctx.clearRect(0, 0, CANVAS_W, CANVAS_H);
-    const introP = Math.min(1, sim.t / 0.16);
+    const introP = Math.min(1, sim.t / 0.22);
     const easeIntro = 1 - Math.pow(1 - introP, 3);
 
     ctx.save();

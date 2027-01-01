@@ -108,6 +108,7 @@ import {
   mapTerrainToBackdrop,
   getBattleBodyCount,
   resolveTapSkipAction,
+  computeBattleTimeline,
   BattleTheater
 } from '../src/battleTheater.js';
 
@@ -3953,6 +3954,51 @@ test('Battle Theater: previewCombat metadata, terrain backdrops, body scaling, c
   assert.equal(COMBAT_SFX_CATEGORIES.length, 10);
   assert.equal(getCombatSfxFilename('siege_impact', 2), 'sfx_combat_siege_impact_2.mp3');
   assert.equal(getCombatSfxFilename('blade', 1), 'sfx_combat_blade_1.mp3');
+
+  // 6. 5-Act Advance Wars pacing timeline: entrance march/roll, ready beat, synced impacts & KO outro hold
+  const meleeTl = computeBattleTimeline({
+    isRanged: false,
+    isBuildingAttacker: false,
+    unitType: 'swordsman',
+    hasCounter: true,
+    defenderDestroyed: false,
+    attackerDestroyed: false
+  });
+  assert.ok(meleeTl.enterDur >= 0.6, 'Infantry attacker should march onto screen');
+  assert.ok(meleeTl.actionStart > meleeTl.enterEnd + 0.2, 'Should hold a brief ready beat after arriving');
+  assert.ok(meleeTl.counterStart > meleeTl.strike1End + 0.2, 'Should pause briefly before Defender counterattacks');
+  assert.ok(meleeTl.totalT >= 3.8, 'Full melee exchange with counterattack should breathe cleanly (~4s)');
+
+  const ramTl = computeBattleTimeline({
+    isRanged: false,
+    isBuildingAttacker: false,
+    unitType: 'ram',
+    hasCounter: false,
+    defenderDestroyed: true
+  });
+  assert.ok(ramTl.enterDur >= 0.7, 'Battering ram should roll deliberately onto screen');
+  assert.ok(ramTl.outroDur >= 0.8, 'Destroyed target should get extended dramatic outro hold');
+  assert.ok(ramTl.totalT >= 3.0);
+
+  const catTl = computeBattleTimeline({
+    isRanged: true,
+    isBuildingAttacker: false,
+    unitType: 'catapult',
+    projType: 'boulder',
+    hasCounter: false
+  });
+  assert.ok(catTl.launchT > catTl.actionStart + 0.28, 'Catapult should visibly wind up before launching');
+  assert.equal(Number((catTl.hit1T - catTl.launchT).toFixed(2)), Number(catTl.projDur.toFixed(2)));
+
+  const towerTl = computeBattleTimeline({
+    isRanged: true,
+    isBuildingAttacker: true,
+    unitType: 'tower',
+    projType: 'arrow',
+    hasCounter: false
+  });
+  assert.equal(towerTl.enterDur, 0, 'Guard Tower stands already in place rather than marching in');
+  assert.ok(towerTl.actionStart >= 0.6, 'Guard Tower should still hold an establishing beat before firing');
 });
 
 
