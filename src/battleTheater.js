@@ -550,7 +550,9 @@ export class BattleTheater {
       slashes: [],
       impacts: [],
       floaters: [],
-      stuckArrows: []
+      stuckArrows: [],
+      ambientL: this._createAmbientMotes(cfg.att.bgKey, 0, PANE_W),
+      ambientR: this._createAmbientMotes(cfg.def.bgKey, PANE_W + DIV_W, PANE_W)
     };
 
     this._updateHintText();
@@ -704,6 +706,29 @@ export class BattleTheater {
     }
   }
 
+  _createAmbientMotes(bgKey, x0, w) {
+    const motes = [];
+    const count = bgKey === 'water' ? 12 : 14;
+    for (let i = 0; i < count; i++) {
+      motes.push({
+        x: x0 + Math.random() * w,
+        y: 78 + Math.random() * (CANVAS_H - 110),
+        vx: bgKey === 'forest' ? (10 + Math.random() * 14) :
+            bgKey === 'mountain_gold' || bgKey === 'mountain_plain' ? (32 + Math.random() * 28) :
+            bgKey === 'settlement' ? (-6 + Math.random() * 12) :
+            (12 + Math.random() * 16),
+        vy: bgKey === 'forest' ? (14 + Math.random() * 14) :
+            bgKey === 'settlement' ? -(16 + Math.random() * 18) :
+            bgKey === 'water' ? 0 :
+            (-4 + Math.random() * 8),
+        size: 2.5 + Math.random() * 4.5,
+        phase: Math.random() * Math.PI * 2,
+        tint: i % 3
+      });
+    }
+    return motes;
+  }
+
   _spawnParticles(x, y, kind, count = 10, dir = 1) {
     const sim = this._sim;
     if (!sim) return;
@@ -722,6 +747,8 @@ export class BattleTheater {
         color = 'rgba(186, 240, 255, 0.9)'; r = 4 + Math.random() * 5; life = 0.35 + Math.random() * 0.2; vyBias = -110; grav = 380;
       } else if (kind === 'sparks') {
         color = i % 2 === 0 ? '#fef08a' : '#fb923c'; r = 3 + Math.random() * 3.5; life = 0.28 + Math.random() * 0.18; vyBias = -60; grav = 220;
+      } else if (kind === 'armor') {
+        color = i % 2 === 0 ? '#f8fafc' : '#93c5fd'; r = 2.6 + Math.random() * 2.8; life = 0.24 + Math.random() * 0.16; vyBias = -95; grav = 280;
       } else if (kind === 'rubble') {
         color = i % 3 === 0 ? '#94a3b8' : (i % 3 === 1 ? '#cbd5e1' : '#78716c'); r = 5 + Math.random() * 6; life = 0.55 + Math.random() * 0.25; vyBias = -160; grav = 480;
       } else if (kind === 'fire') {
@@ -733,7 +760,7 @@ export class BattleTheater {
       }
       sim.particles.push({
         x, y,
-        vx: Math.cos(a) * spd + dir * (kind === 'sparks' ? 60 : 15),
+        vx: Math.cos(a) * spd + dir * (kind === 'sparks' || kind === 'armor' ? 75 : 15),
         vy: Math.sin(a) * spd * 0.65 + vyBias,
         r, color, age: 0, life, grav
       });
@@ -879,17 +906,35 @@ export class BattleTheater {
             }
           }
         } else if (sim.isRanged && !cfg.att.isBuilding) {
+          const isHeavySiegeRanged = cfg.att.unit === 'catapult' || cfg.att.unit === 'trebuchet';
           if (t < sim.launchT) {
             const p = Math.max(0, (t - sim.actionStart) / Math.max(0.05, sim.launchT - sim.actionStart));
-            dx = -11 * p + Math.sin(t * 70) * 1.6;
-            rot = -0.08 * p;
-            sx = 1 - 0.05 * p; sy = 1 + 0.05 * p;
-          } else if (t < sim.launchT + 0.24) {
-            const p = (t - sim.launchT) / 0.24;
+            if (isHeavySiegeRanged) {
+              // Deep timber compression & tension rattle before arm snap
+              dx = -5 * p + Math.sin(t * 78) * 1.8 * p;
+              rot = -0.04 * p;
+              sx = 1 + 0.04 * p;
+              sy = 1 - 0.05 * p;
+            } else {
+              dx = -11 * p + Math.sin(t * 70) * 1.6;
+              rot = -0.08 * p;
+              sx = 1 - 0.05 * p; sy = 1 + 0.05 * p;
+            }
+          } else if (t < sim.launchT + 0.26) {
+            const p = (t - sim.launchT) / 0.26;
             const rec = Math.sin(p * Math.PI);
-            dx = -18 * rec;
-            rot = -0.14 * rec;
-            sx = 1 + 0.1 * rec; sy = 1 - 0.07 * rec;
+            if (isHeavySiegeRanged) {
+              // Heavy wheeled recoil kickback & counterweight rock
+              dx = -24 * rec;
+              dy = -6 * Math.sin(p * Math.PI) * (1 - p);
+              rot = -0.10 * rec;
+              sx = 1 - 0.06 * rec;
+              sy = 1 + 0.07 * rec;
+            } else {
+              dx = -18 * rec;
+              rot = -0.14 * rec;
+              sx = 1 + 0.1 * rec; sy = 1 - 0.07 * rec;
+            }
           }
         } else if (!sim.isRanged) {
           const maxReach = Math.max(40, (PANE_W - 46) - b.homeX);
@@ -942,6 +987,7 @@ export class BattleTheater {
         this._schedule(() => unitAudio.playCombatSfx('defeat', { volume: 0.72 }), 90);
       }
 
+      const defArmored = !cfg.def.isBuilding && cfg.def.endHp > 0 && (cfg.def.armorTier !== 'base' || cfg.def.terrainStars >= 3);
       for (const b of sim.defSquad.bodies) {
         if (!b.alive) continue;
         b.flash = 1;
@@ -954,11 +1000,16 @@ export class BattleTheater {
         } else {
           this._spawnParticles(b.x, iy, cfg.incendiary ? 'fire' : 'sparks', heavy ? 10 : 6, 1);
           this._spawnParticles(b.x, iy, 'hitpuff', 5, 1);
+          if (defArmored) this._spawnParticles(b.x - 12, iy, 'armor', 5, -1);
           if (cfg.def.bgKey === 'water') this._spawnParticles(b.x, b.y - 6, 'water', 8, 1);
         }
       }
       if (!sim.isRanged && !isRam) {
-        const style = cfg.att.unit === 'spearman' ? 'thrust' : 'slash';
+        const style = (cfg.att.unit === 'spearman' || cfg.att.unit === 'cavalry')
+          ? 'thrust'
+          : (cfg.att.unit === 'axeman' || cfg.att.unit === 'knight')
+          ? 'cleave'
+          : 'slash';
         for (const target of sim.defSquad.bodies.filter(b => b.alive).slice(0, 3)) {
           sim.slashes.push({ x: target.x - 10, y: target.y - 42, dir: 1, style, age: 0, life: 0.28 });
         }
@@ -1052,13 +1103,19 @@ export class BattleTheater {
         if (cfg.att.endHp <= 0) {
           this._schedule(() => unitAudio.playCombatSfx('defeat', { volume: 0.72 }), 90);
         }
-        const style = cfg.def.unit === 'spearman' ? 'thrust' : 'slash';
+        const style = (cfg.def.unit === 'spearman' || cfg.def.unit === 'cavalry')
+          ? 'thrust'
+          : (cfg.def.unit === 'axeman' || cfg.def.unit === 'knight')
+          ? 'cleave'
+          : 'slash';
+        const attArmored = cfg.att.endHp > 0 && (cfg.att.armorTier !== 'base' || cfg.att.terrainStars >= 3);
         for (const b of sim.attSquad.bodies) {
           if (!b.alive) continue;
           b.flash = 1;
           sim.impacts.push({ x: b.x, y: b.y - 38, r: 34 * b.scale, fiery: false, age: 0, life: 0.28 });
           this._spawnParticles(b.x, b.y - 36, 'sparks', 8, -1);
           this._spawnParticles(b.x, b.y - 36, 'hitpuff', 5, -1);
+          if (attArmored) this._spawnParticles(b.x + 12, b.y - 36, 'armor', 5, 1);
         }
         if (!isDefRam) {
           for (const target of sim.attSquad.bodies.filter(b => b.alive).slice(0, 3)) {
@@ -1073,6 +1130,19 @@ export class BattleTheater {
       if (sim.flags.hit2) {
         const p = Math.min(1, (t - sim.hit2T) / 0.42);
         sim.attDispHp = cfg.att.startHp + (cfg.att.endHp - cfg.att.startHp) * p;
+      }
+    }
+
+    // Drift per-pane terrain ambient motes smoothly
+    for (const [motes, x0] of [[sim.ambientL, 0], [sim.ambientR, PANE_W + DIV_W]]) {
+      if (!motes) continue;
+      for (const m of motes) {
+        m.x += m.vx * dt;
+        m.y += m.vy * dt;
+        if (m.x > x0 + PANE_W + 12) m.x = x0 - 10;
+        if (m.x < x0 - 12) m.x = x0 + PANE_W + 10;
+        if (m.y > CANVAS_H - 18) m.y = 76;
+        if (m.y < 72) m.y = CANVAS_H - 22;
       }
     }
 
@@ -1179,6 +1249,220 @@ export class BattleTheater {
     }
   }
 
+  _drawAmbientLayer(x0, w, bgKey, motes, t) {
+    if (!motes || motes.length === 0) return;
+    const ctx = this._ctx;
+    ctx.save();
+    for (const m of motes) {
+      if (bgKey === 'forest') {
+        // Gently tumbling forest leaves
+        const swayX = Math.sin(t * 2.4 + m.phase) * 7;
+        ctx.save();
+        ctx.translate(m.x + swayX, m.y);
+        ctx.rotate(t * 1.6 + m.phase);
+        ctx.fillStyle = m.tint === 0 ? 'rgba(134, 239, 172, 0.55)' : (m.tint === 1 ? 'rgba(253, 224, 71, 0.45)' : 'rgba(74, 222, 128, 0.48)');
+        ctx.beginPath();
+        ctx.ellipse(0, 0, m.size * 1.25, m.size * 0.55, 0, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      } else if (bgKey === 'water') {
+        // Shimmering horizontal sunlight glints across the river surface
+        const wy = CANVAS_H * 0.62 + ((m.y - 78) / (CANVAS_H - 110)) * (CANVAS_H * 0.34);
+        const pulse = 0.25 + 0.55 * (0.5 + 0.5 * Math.sin(t * 3.6 + m.phase));
+        ctx.fillStyle = `rgba(224, 247, 255, ${pulse * 0.48})`;
+        ctx.fillRect(m.x - m.size * 3, wy, m.size * 6, 2);
+      } else if (bgKey === 'settlement') {
+        // Warm rising brazier embers & soft hearth motes
+        const flicker = 0.4 + 0.6 * (0.5 + 0.5 * Math.sin(t * 6.5 + m.phase));
+        ctx.fillStyle = m.tint === 0 ? `rgba(251, 146, 60, ${flicker * 0.68})` : `rgba(254, 240, 138, ${flicker * 0.52})`;
+        ctx.beginPath();
+        ctx.arc(m.x + Math.sin(t * 2 + m.phase) * 5, m.y, m.size * 0.48, 0, Math.PI * 2);
+        ctx.fill();
+      } else if (bgKey === 'mountain_gold' || bgKey === 'mountain_plain') {
+        // Brisk highland wind streaks & occasional gold ore twinkle
+        ctx.strokeStyle = bgKey === 'mountain_gold' && m.tint === 0
+          ? 'rgba(253, 224, 71, 0.32)'
+          : 'rgba(226, 232, 240, 0.22)';
+        ctx.lineWidth = 1.4;
+        ctx.beginPath();
+        ctx.moveTo(m.x - m.size * 4, m.y);
+        ctx.lineTo(m.x + m.size * 4, m.y - 2);
+        ctx.stroke();
+      } else {
+        // Prairie & Meadow Orchard: drifting sunlit golden pollen motes
+        const pulse = 0.35 + 0.45 * (0.5 + 0.5 * Math.sin(t * 2.8 + m.phase));
+        ctx.fillStyle = `rgba(254, 249, 195, ${pulse * 0.55})`;
+        ctx.beginPath();
+        ctx.arc(m.x, m.y + Math.sin(t * 1.9 + m.phase) * 4, m.size * 0.45, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+  }
+
+  _drawGlint(x, y, r, alpha, color = '#fef9c3') {
+    if (alpha <= 0.02) return;
+    const ctx = this._ctx;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.globalAlpha = Math.min(1, alpha);
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.moveTo(0, -r);
+    ctx.quadraticCurveTo(r * 0.16, -r * 0.16, r, 0);
+    ctx.quadraticCurveTo(r * 0.16, r * 0.16, 0, r);
+    ctx.quadraticCurveTo(-r * 0.16, r * 0.16, -r, 0);
+    ctx.quadraticCurveTo(-r * 0.16, -r * 0.16, 0, -r);
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  _drawUnitMicroFx(b, side, isLeft, sim, drawX, drawY, baseSize) {
+    if (!b.alive) return;
+    const ctx = this._ctx;
+    const t = sim.t;
+    const dir = isLeft ? 1 : -1;
+    const u = side.unit;
+
+    // Attacker ranged weapon wind-up & release micro-FX
+    if (isLeft && sim.isRanged) {
+      if (u === 'archer' || u === 'cavalry_archer') {
+        if (t >= sim.actionStart && t < sim.launchT) {
+          const p = (t - sim.actionStart) / Math.max(0.05, sim.launchT - sim.actionStart);
+          this._drawGlint(drawX + baseSize * 0.34, drawY - baseSize * 0.50, 7 + p * 8, 0.35 + p * 0.65, '#fef08a');
+        } else if (t >= sim.launchT && t < sim.launchT + 0.18) {
+          const p = (t - sim.launchT) / 0.18;
+          ctx.save();
+          ctx.strokeStyle = `rgba(254, 243, 199, ${(1 - p) * 0.85})`;
+          ctx.lineWidth = (1 - p) * 3.5;
+          ctx.beginPath();
+          ctx.arc(drawX + baseSize * 0.24, drawY - baseSize * 0.48, 12 + p * 22, -Math.PI * 0.36, Math.PI * 0.36);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (u === 'slinger') {
+        if (t >= sim.actionStart && t < sim.launchT) {
+          const p = (t - sim.actionStart) / Math.max(0.05, sim.launchT - sim.actionStart);
+          const cx = drawX + baseSize * 0.04;
+          const cy = drawY - baseSize * 0.86;
+          const rx = baseSize * 0.20;
+          const ry = baseSize * 0.08;
+          const ang = t * 28 + b.phase;
+          ctx.save();
+          ctx.strokeStyle = `rgba(253, 230, 138, ${0.45 + p * 0.4})`;
+          ctx.lineWidth = 2.2;
+          ctx.beginPath();
+          ctx.ellipse(cx, cy, rx, ry, -0.15, 0, Math.PI * 2);
+          ctx.stroke();
+          ctx.fillStyle = '#e7e5e4';
+          ctx.beginPath();
+          ctx.arc(cx + Math.cos(ang) * rx, cy + Math.sin(ang) * ry, 4.2, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      } else if (u === 'catapult' || u === 'trebuchet') {
+        if (t >= sim.actionStart && t < sim.launchT && sim.cfg.incendiary) {
+          const p = (t - sim.actionStart) / Math.max(0.05, sim.launchT - sim.actionStart);
+          const fx = drawX - baseSize * 0.22;
+          const fy = drawY - baseSize * 0.66;
+          const rg = ctx.createRadialGradient(fx, fy, 2, fx, fy, 18 + p * 12);
+          rg.addColorStop(0, `rgba(254, 240, 138, ${0.55 + p * 0.35})`);
+          rg.addColorStop(0.55, `rgba(249, 115, 22, ${0.38 + p * 0.3})`);
+          rg.addColorStop(1, 'rgba(249, 115, 22, 0)');
+          ctx.save();
+          ctx.fillStyle = rg;
+          ctx.beginPath();
+          ctx.arc(fx, fy, 18 + p * 12, 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        } else if (t >= sim.launchT && t < sim.launchT + 0.22) {
+          // Sweeping throwing-arm motion-blur whip arc
+          const p = (t - sim.launchT) / 0.22;
+          ctx.save();
+          ctx.strokeStyle = `rgba(254, 243, 199, ${(1 - p) * 0.78})`;
+          ctx.lineWidth = (1 - p) * 9;
+          ctx.lineCap = 'round';
+          ctx.beginPath();
+          ctx.arc(drawX + baseSize * 0.02, drawY - baseSize * 0.42, baseSize * 0.44, -Math.PI * 0.88, -Math.PI * 0.28 + p * 0.2);
+          ctx.stroke();
+          ctx.strokeStyle = `rgba(217, 119, 6, ${(1 - p) * 0.55})`;
+          ctx.lineWidth = (1 - p) * 4;
+          ctx.beginPath();
+          ctx.arc(drawX + baseSize * 0.02, drawY - baseSize * 0.42, baseSize * 0.38, -Math.PI * 0.85, -Math.PI * 0.3);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (u === 'ballista') {
+        if (t >= sim.actionStart && t < sim.launchT) {
+          const p = (t - sim.actionStart) / Math.max(0.05, sim.launchT - sim.actionStart);
+          this._drawGlint(drawX + baseSize * 0.36, drawY - baseSize * 0.44, 7 + p * 8, 0.35 + p * 0.6, '#e2e8f0');
+        } else if (t >= sim.launchT && t < sim.launchT + 0.16) {
+          const p = (t - sim.launchT) / 0.16;
+          ctx.save();
+          ctx.strokeStyle = `rgba(254, 240, 138, ${(1 - p) * 0.85})`;
+          ctx.lineWidth = (1 - p) * 4;
+          ctx.beginPath();
+          ctx.moveTo(drawX + baseSize * 0.20, drawY - baseSize * 0.64);
+          ctx.lineTo(drawX + baseSize * 0.42 + p * 14, drawY - baseSize * 0.45);
+          ctx.lineTo(drawX + baseSize * 0.20, drawY - baseSize * 0.26);
+          ctx.stroke();
+          ctx.restore();
+        }
+      } else if (u === 'tower' && side.isBuilding) {
+        if (t >= sim.launchT && t < sim.launchT + 0.26) {
+          const p = (t - sim.launchT) / 0.26;
+          const a = Math.sin(p * Math.PI);
+          this._drawGlint(drawX + baseSize * 0.12, drawY - baseSize * 0.68, 12 * a + 4, a * 0.9, '#fef08a');
+          this._drawGlint(drawX + baseSize * 0.18, drawY - baseSize * 0.56, 10 * a + 3, a * 0.8, '#fde047');
+        }
+      }
+      return;
+    }
+
+    // Melee & Mounted kinetic micro-FX (both Attacker Phase 1 and Defender Phase 2)
+    const isAttackingNow = isLeft
+      ? (t >= sim.actionStart && t < sim.hit1T)
+      : (sim.hasCounter && t >= sim.counterStart && t < sim.hit2T);
+    const isInLunge = isLeft
+      ? (t >= sim.hit1T - 0.15 && t <= sim.hit1T + 0.04)
+      : (sim.hasCounter && t >= sim.hit2T - 0.14 && t <= sim.hit2T + 0.04);
+
+    if ((u === 'cavalry' || u === 'scout') && isAttackingNow) {
+      // Sleek horizontal speed-lines trailing behind charging mounts
+      ctx.save();
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.34)';
+      ctx.lineWidth = 2;
+      ctx.lineCap = 'round';
+      for (let k = 0; k < 3; k++) {
+        const ly = drawY - baseSize * (0.28 + k * 0.18);
+        const lx = drawX - dir * (baseSize * 0.32 + ((t * 180 + k * 23) % 28));
+        ctx.beginPath();
+        ctx.moveTo(lx, ly);
+        ctx.lineTo(lx - dir * (22 + k * 8), ly);
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    if (u === 'ram') {
+      const impT = isLeft ? sim.hit1T : sim.hit2T;
+      if (t >= impT && t < impT + 0.22) {
+        const p = (t - impT) / 0.22;
+        ctx.save();
+        ctx.strokeStyle = `rgba(254, 243, 199, ${(1 - p) * 0.85})`;
+        ctx.lineWidth = (1 - p) * 5;
+        ctx.beginPath();
+        ctx.arc(drawX + dir * baseSize * 0.44, drawY - baseSize * 0.36, 14 + p * 34, -Math.PI * 0.45, Math.PI * 0.45, !isLeft);
+        ctx.stroke();
+        ctx.restore();
+      }
+    } else if (isInLunge && !side.isBuilding) {
+      // Steel weapon-tip glint right at strike apex
+      this._drawGlint(drawX + dir * baseSize * 0.38, drawY - baseSize * 0.46, 12, 0.85, '#fef9c3');
+    }
+  }
+
   _drawPane(x0, w, side, squad, isLeft, shake) {
     const ctx = this._ctx;
     const sim = this._sim;
@@ -1203,6 +1487,9 @@ export class BattleTheater {
       ctx.fillStyle = '#38bdf8';
       ctx.fillRect(x0, 0, w, CANVAS_H);
     }
+
+    // 1.5. Living Terrain Atmosphere (leaves, golden pollen, wind streaks, water glints, settlement embers)
+    this._drawAmbientLayer(x0, w, side.bgKey, isLeft ? sim.ambientL : sim.ambientR, sim.t);
 
     // Background structure when a unit is standing on a friendly building
     if (side.bgBuildingType && !side.isBuilding && side.bgBuildingType !== 'wall' && side.bgBuildingType !== 'gate') {
@@ -1304,6 +1591,9 @@ export class BattleTheater {
           drawSpriteWithFlash(sprEntry.img, -baseSize * 0.5, -baseSize * anchorY, baseSize, baseSize);
         }
         ctx.restore();
+
+        // Weapon-specific procedural micro-FX layered crisply over each unit
+        this._drawUnitMicroFx(b, side, isLeft, sim, drawX, drawY, baseSize);
       }
     }
 
@@ -1590,6 +1880,19 @@ export class BattleTheater {
           ctx.lineTo((24 + p * 36) * s.dir, k * 10);
           ctx.stroke();
         }
+      } else if (s.style === 'cleave') {
+        ctx.scale(s.dir, 1);
+        ctx.strokeStyle = '#fb923c';
+        ctx.lineWidth = (1 - p * 0.4) * 14;
+        ctx.lineCap = 'round';
+        ctx.beginPath();
+        ctx.arc(-4, 0, 38 + p * 26, -Math.PI * 0.56, Math.PI * 0.56);
+        ctx.stroke();
+        ctx.strokeStyle = '#fef9c3';
+        ctx.lineWidth = (1 - p * 0.4) * 6;
+        ctx.beginPath();
+        ctx.arc(-4, 0, 38 + p * 26, -Math.PI * 0.52, Math.PI * 0.52);
+        ctx.stroke();
       } else {
         ctx.scale(s.dir, 1);
         ctx.strokeStyle = '#fef08a';
