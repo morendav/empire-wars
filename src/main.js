@@ -108,13 +108,14 @@ import {
   canEndTurn,
   sacrificeUnit,
   endTurn
-} from './engine.js?v=20261230f';
-import { runAiTurn } from './ai.js?v=20261230f';
+} from './engine.js?v=20261231a';
+import { runAiTurn } from './ai.js?v=20261231a';
 import { VfxManager } from './vfx.js?v=20261229e';
-import { BattlefieldRenderer } from './renderer.js?v=20261230f';
-import { unitAudio } from './audio.js?v=20261230e';
+import { BattlefieldRenderer } from './renderer.js?v=20261231a';
+import { unitAudio } from './audio.js?v=20261231a';
+import { battleTheater } from './battleTheater.js?v=20261231a';
 
-const BUILD_ASSET_VERSION = '20261230f';
+const BUILD_ASSET_VERSION = '20261231a';
 
 /**
  * Self-heals stale mobile browser / CDN cached `index.html` or `styles.css` (GitHub Pages max-age=600)
@@ -205,6 +206,16 @@ const BUILD_ASSET_VERSION = '20261230f';
             </div>
             <div class="settings-row">
               <div class="settings-row-info">
+                <span class="settings-row-title">Battle Animations</span>
+                <span class="settings-row-sub">Split-screen combat scenes (tap to skip to counterattack, tap twice to skip all).</span>
+              </div>
+              <button id="toggleBattleAnimBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+                <span class="pill-switch-text">ON</span>
+                <span class="pill-switch-knob"></span>
+              </button>
+            </div>
+            <div class="settings-row">
+              <div class="settings-row-info">
                 <span class="settings-row-title">Fit Entire Map</span>
                 <span class="settings-row-sub">Reset camera zoom to frame the full theater of war.</span>
               </div>
@@ -240,6 +251,29 @@ const BUILD_ASSET_VERSION = '20261230f';
       [saveBtn, restartBtn, confirmRow, newBtn, settingsBtn, ledgerBtn, manualBtn]
         .filter(Boolean)
         .forEach(el => btnStack.appendChild(el));
+    }
+  } else if (!document.getElementById('toggleBattleAnimBtn')) {
+    // Self-heal Battle Animations toggle into cached #settingsModal
+    const settingsList = document.querySelector('#settingsModal .settings-list');
+    if (settingsList) {
+      const row = document.createElement('div');
+      row.className = 'settings-row';
+      row.innerHTML = `
+        <div class="settings-row-info">
+          <span class="settings-row-title">Battle Animations</span>
+          <span class="settings-row-sub">Split-screen combat scenes (tap to skip to counterattack, tap twice to skip all).</span>
+        </div>
+        <button id="toggleBattleAnimBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+          <span class="pill-switch-text">ON</span>
+          <span class="pill-switch-knob"></span>
+        </button>
+      `;
+      const voicesRow = document.getElementById('toggleVoicesBtn')?.closest('.settings-row');
+      if (voicesRow && voicesRow.parentElement === settingsList) {
+        voicesRow.insertAdjacentElement('afterend', row);
+      } else {
+        settingsList.appendChild(row);
+      }
     }
   }
 
@@ -1428,7 +1462,9 @@ function startNewMatch({
   syncSwitchUI(document.getElementById('toggleFogBtn'), state.fogOfWar);
   syncSwitchUI(document.getElementById('toggleGridBtn'), renderer.showGrid);
   syncSwitchUI(document.getElementById('toggleVoicesBtn'), unitAudio.enabled);
+  syncSwitchUI(document.getElementById('toggleBattleAnimBtn'), battleTheater.enabled);
   unitAudio.preloadFaction(playerFaction);
+  battleTheater.preloadCoreAssets();
   syncMinimapVisibility();
 
   const p1FirstVillager = focusCameraOnStartingBase();
@@ -1777,6 +1813,20 @@ async function executeConfirmedMoveAndAttack(attackerId, moveToX, moveToY, targe
   await executeConfirmedAttack(attackerId, targetX, targetY, false);
 }
 
+async function playCombatSequence(cr) {
+  if (!cr) return;
+  if (battleTheater.enabled) {
+    await battleTheater.playCombat(cr);
+    vfx.applyCombatPlaybackResult(cr);
+    vfx.addFloatingText(cr.targetX, cr.targetY, `-${cr.damage}`, '#ef4444', 1.1);
+    if (cr.counterDamage > 0) {
+      vfx.addFloatingText(cr.fromX, cr.fromY, `-${cr.counterDamage}`, '#fb923c', 1.0);
+    }
+    return;
+  }
+  await vfx.playCombat(cr);
+}
+
 async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
   if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1) return;
   const hadQueue = uiState.regimentQueue.length > 0;
@@ -1795,7 +1845,7 @@ async function executeConfirmedAttack(attackerId, targetX, targetY, isTower) {
   clearSelectionModes({ preserveRegimentQueue: hadQueue });
   uiState.selectedTile = { x: targetX, y: targetY };
   refreshHud();
-  await vfx.playCombat(cr);
+  await playCombatSequence(cr);
   if (cr.lootedCoins > 0) {
     vfx.addFloatingText(targetX, Math.max(0, targetY - 0.35), `+${cr.lootedCoins} 🪙 Looted!`, '#fde047', 1.15);
     addLog(`Plundered +${cr.lootedCoins} Coin from enemy Trade Donkey!`);
@@ -2158,6 +2208,10 @@ async function handleBoardTap(clientX, clientY) {
     syncScrollsHintPosition();
   }
 
+  if (battleTheater.isActive) {
+    battleTheater.handleTapSkip();
+    return;
+  }
   if (aiPlaybackRunning && renderer.cameraTween) {
     renderer.skipCameraTween();
     return;
@@ -2546,7 +2600,7 @@ function cancelLongPressTimer() {
 }
 
 function handleBoardLongPress(clientX, clientY) {
-  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1 || vfx.isBusy) return;
+  if (!state || aiPlaybackRunning || state.winner || state.activeTeam !== 1 || vfx.isBusy || battleTheater.isActive) return;
   if (uiState.wallBuildMode || menuDrawerEl?.classList.contains('open')) return;
   const { x, y } = renderer.clientToGrid(clientX, clientY, state.size);
   const unit = getUnitAt(state, x, y);
@@ -5118,7 +5172,7 @@ async function playTowerAutoFireEvents(towerEvents, visibleTiles) {
       await renderer.panToBattleFocus(cr.fromX, cr.fromY, cr.targetX, cr.targetY);
       uiState.selectedTile = { x: cr.targetX, y: cr.targetY };
       renderTopTerrainBar();
-      await vfx.playCombat(cr);
+      await playCombatSequence(cr);
     } else {
       vfx.applyCombatPlaybackResult(cr);
     }
@@ -5151,6 +5205,7 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
     refreshHud();
     return;
   }
+  if (battleTheater.isActive) battleTheater.skipAll();
   if (vfx.isBusy) vfx.skipActive();
 
   closeMenuDrawer();
@@ -5298,7 +5353,7 @@ document.getElementById('endTurnBtn').addEventListener('click', async () => {
           await renderer.panToBattleFocus(cr.fromX, cr.fromY, cr.targetX, cr.targetY);
           uiState.selectedTile = { x: cr.targetX, y: cr.targetY };
           renderTopTerrainBar();
-          await vfx.playCombat(cr);
+          await playCombatSequence(cr);
         } else {
           vfx.applyCombatPlaybackResult(cr);
         }
@@ -5443,6 +5498,7 @@ function openSettingsModal() {
   if (state) syncSwitchUI(document.getElementById('toggleFogBtn'), state.fogOfWar);
   syncSwitchUI(document.getElementById('toggleGridBtn'), renderer.showGrid);
   syncSwitchUI(document.getElementById('toggleVoicesBtn'), unitAudio.enabled);
+  syncSwitchUI(document.getElementById('toggleBattleAnimBtn'), battleTheater.enabled);
   settingsModalEl?.classList.add('open');
 }
 function closeSettingsModal() {
@@ -5576,6 +5632,15 @@ if (toggleVoicesBtnEl) {
   syncSwitchUI(toggleVoicesBtnEl, unitAudio.enabled);
   toggleVoicesBtnEl.addEventListener('click', e => {
     const enabled = unitAudio.toggleEnabled();
+    syncSwitchUI(e.currentTarget, enabled);
+  });
+}
+
+const toggleBattleAnimBtnEl = document.getElementById('toggleBattleAnimBtn');
+if (toggleBattleAnimBtnEl) {
+  syncSwitchUI(toggleBattleAnimBtnEl, battleTheater.enabled);
+  toggleBattleAnimBtnEl.addEventListener('click', e => {
+    const enabled = battleTheater.toggleEnabled();
     syncSwitchUI(e.currentTarget, enabled);
   });
 }

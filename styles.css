@@ -3166,4 +3166,87 @@ html, body {
   white-space: nowrap;
 }
 
+/* ==================== 11. SPLIT-SCREEN BATTLE ANIMATION THEATER ==================== */
+.battle-theater-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 95;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 12px;
+  background: rgba(6, 10, 18, 0.74);
+  backdrop-filter: blur(4px);
+  -webkit-backdrop-filter: blur(4px);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 0.14s ease;
+  touch-action: manipulation;
+  user-select: none;
+  -webkit-user-select: none;
+  cursor: pointer;
+}
 
+.battle-theater-backdrop.open {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.battle-theater-frame {
+  width: min(94vw, 840px);
+  max-height: 92vh;
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  overflow: hidden;
+  background: #0b111d;
+  border: 2px solid rgba(229, 179, 75, 0.72);
+  box-shadow:
+    0 24px 64px rgba(0, 0, 0, 0.85),
+    0 0 0 1px rgba(15, 23, 42, 0.9),
+    inset 0 1px 0 rgba(254, 240, 138, 0.2);
+  transform: scale(0.96);
+  transition: transform 0.16s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.battle-theater-backdrop.open .battle-theater-frame {
+  transform: scale(1);
+}
+
+.battle-theater-canvas {
+  display: block;
+  width: 100%;
+  height: auto;
+  aspect-ratio: 920 / 480;
+  max-height: calc(92vh - 34px);
+  object-fit: contain;
+  background: #090e18;
+}
+
+.battle-theater-hint {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 12px;
+  background: rgba(11, 17, 29, 0.96);
+  border-top: 1px solid rgba(229, 179, 75, 0.28);
+  color: var(--text-sand, #cbd5e1);
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-align: center;
+}
+
+@media (max-width: 560px) {
+  .battle-theater-backdrop {
+    padding: 8px;
+  }
+  .battle-theater-frame {
+    width: 98vw;
+    border-radius: 10px;
+  }
+  .battle-theater-hint {
+    font-size: 0.67rem;
+    padding: 5px 8px;
+  }
+}

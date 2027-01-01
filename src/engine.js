@@ -2463,6 +2463,85 @@ export function previewCombat(state, attackerId, targetX, targetY, isTower = fal
 
   const attackerEndHp = isTower ? attacker.hp : Math.max(0, attacker.hp - counterDamage);
 
+  const attackerTerrain = state.grid[attacker.y][attacker.x];
+  const defenderTerrain = state.grid[targetY][targetX];
+  const attBldgUnder = !isTower ? getBuildingAt(state, attacker.x, attacker.y) : null;
+  const attackerBuildingType = attBldgUnder && !attBldgUnder.underConstruction ? attBldgUnder.type : null;
+  const defBldgUnder = !isBuilding ? getBuildingAt(state, targetX, targetY) : null;
+  const defenderBuildingType = defBldgUnder && !defBldgUnder.underConstruction ? defBldgUnder.type : null;
+
+  const attEffStats = isTower
+    ? getEffectiveBuildingStats(state, attacker.team, 'tower')
+    : getEffectiveUnitStats(state, attacker.team, attacker.type);
+  const defEffStats = isBuilding
+    ? getEffectiveBuildingStats(state, defender.team, defender.type)
+    : getEffectiveUnitStats(state, defender.team, defender.type);
+
+  const attackerMaxHp = attEffStats ? attEffStats.hp : (isTower ? BUILDING_TYPES.tower.hp : UNIT_TYPES[attacker.type].hp);
+  const defenderMaxHp = defEffStats ? defEffStats.hp : (isBuilding ? BUILDING_TYPES[defender.type].hp : UNIT_TYPES[defender.type].hp);
+
+  const attackerArmorTier = isTower ? 'base' : getTeamMilitaryArmorTier(state, attacker.team);
+  const defenderArmorTier = isBuilding ? 'base' : getTeamMilitaryArmorTier(state, defender.team);
+
+  const attackerTerrainStars = isTower
+    ? (attEffStats ? attEffStats.stars : BUILDING_TYPES.tower.stars)
+    : attackerBuildingType
+    ? (getEffectiveBuildingStats(state, attBldgUnder.team, attackerBuildingType)?.stars ?? BUILDING_TYPES[attackerBuildingType].stars)
+    : (TERRAIN_TYPES[attackerTerrain]?.stars ?? 1);
+
+  const defenderTerrainStars = isBuilding
+    ? (defEffStats ? defEffStats.stars : BUILDING_TYPES[defender.type].stars)
+    : defenderBuildingType
+    ? (getEffectiveBuildingStats(state, defBldgUnder.team, defenderBuildingType)?.stars ?? BUILDING_TYPES[defenderBuildingType].stars)
+    : (TERRAIN_TYPES[defenderTerrain]?.stars ?? 1);
+
+  const attackerIncendiary = Boolean(
+    (isTower || UNIT_TYPES[attacker.type]?.unitClass === 'siege') && hasTech(state, attacker.team, 'sci_6')
+  );
+
+  const modTags = [];
+  if (!isTower) {
+    const aDef = UNIT_TYPES[attacker.type];
+    if (aDef && !aDef.ranged && attackerPlayer?.meleeBoostActive) {
+      modTags.push('⚡ 1.5× Berserker Fury');
+    }
+    if (isBuilding) {
+      if (aDef?.unitClass === 'siege') {
+        const isWallOrTower = defender.type === 'wall' || defender.type === 'gate' || defender.type === 'tower';
+        const defHasCitadel = hasTech(state, defender.team, 'sci_5');
+        let siegeMult = isWallOrTower ? (aDef.wallTowerMult || 3.0) : (aDef.buildingMult || 2.0);
+        if (defHasCitadel) {
+          siegeMult = isWallOrTower
+            ? (siegeMult >= 3.0 ? 2.0 : Math.max(1.25, siegeMult - 0.25))
+            : (siegeMult >= 2.0 ? 1.5 : Math.max(1.25, siegeMult - 0.25));
+        }
+        modTags.push(`🏰 ${siegeMult}× Siege`);
+      }
+    } else {
+      const mod = getUnitMatchupModifier(attacker.type, defender.type);
+      let matchupMult = mod.mult;
+      if (
+        matchupMult > 1 &&
+        aDef &&
+        (aDef.unitClass === 'soldier' || aDef.unitClass === 'stable') &&
+        hasTech(state, attacker.team, 'mil_7')
+      ) {
+        matchupMult += 0.25;
+      }
+      if (matchupMult > 1.01) {
+        modTags.push(`⚔️ ${Number(matchupMult.toFixed(2))}× Advantage`);
+      } else if (mod.ignoreArmorRatio > 0) {
+        modTags.push(`🛡️ Pierces ${Math.round(mod.ignoreArmorRatio * 100)}% Armor`);
+      } else if (matchupMult < 0.99) {
+        modTags.push(`⚠️ ${Number(matchupMult.toFixed(2))}× Resisted`);
+      }
+    }
+  }
+  if (attackerIncendiary) {
+    modTags.push('🔥 Incendiary');
+  }
+  const strikeModifierTag = modTags.length > 0 ? modTags.slice(0, 2).join(' · ') : null;
+
   return {
     attackerId: attacker.id,
     isTower,
@@ -2480,7 +2559,16 @@ export function previewCombat(state, attackerId, targetX, targetY, isTower = fal
     defenderUnitClass: isBuilding ? 'building' : UNIT_TYPES[defender.type].unitClass,
     defenderFaction: defender.faction,
     defenderTeam: defender.team,
-    terrain: state.grid[targetY][targetX],
+    terrain: defenderTerrain,
+    attackerTerrain,
+    attackerBuildingType,
+    defenderBuildingType,
+    attackerTerrainStars,
+    defenderTerrainStars,
+    attackerArmorTier,
+    defenderArmorTier,
+    attackerMaxHp,
+    defenderMaxHp,
     attackerStartHp: attacker.hp,
     attackerEndHp,
     defenderStartHp: defender.hp,
@@ -2489,6 +2577,8 @@ export function previewCombat(state, attackerId, targetX, targetY, isTower = fal
     counterDamage,
     defenderDestroyed: defenderEndHp <= 0,
     attackerDestroyed: !isTower && attackerEndHp <= 0,
+    attackerIncendiary,
+    strikeModifierTag,
     projectileType:
       isTower || attacker.type === 'archer' || attacker.type === 'cavalry_archer'
         ? 'arrow'

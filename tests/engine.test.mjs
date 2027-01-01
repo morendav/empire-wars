@@ -103,6 +103,13 @@ import {
   getUnitSpriteFilename
 } from '../src/constants.js';
 import { runAiTurn } from '../src/ai.js';
+import { COMBAT_SFX_CATEGORIES, getCombatSfxFilename } from '../src/audio.js';
+import {
+  mapTerrainToBackdrop,
+  getBattleBodyCount,
+  resolveTapSkipAction,
+  BattleTheater
+} from '../src/battleTheater.js';
 
 test('CRIT-003 & CRIT-008: Starting state, 16x16 grid, orthogonal movement & Siege restrictions', () => {
   const s = createGameState({ playerFaction: 'egyptians', aiFaction: 'greeks', seed: 42 });
@@ -3859,6 +3866,93 @@ test('Transport Vehicles: Civilians (Villagers) and Soldiers can board and unloa
   // Because Wagon has not moved yet, it can still move after unloading both passengers!
   const postUnloadMove = moveUnit(s, wagon.id, 8, 6);
   assert.equal(postUnloadMove.ok, true, 'Unmoved Wagon must still be able to move after unloading');
+});
+
+test('Battle Theater: previewCombat metadata, terrain backdrops, body scaling, combat SFX & two-stage tap-to-skip', () => {
+  // 1. previewCombat enriches combat results with terrain, armor tier, max HP, incendiary & modifier badges
+  const s = createGameState({
+    playerFaction: 'vikings',
+    aiFaction: 'egyptians',
+    mapSize: 'small',
+    fogOfWar: false,
+    seed: 5501
+  });
+  for (let y = 0; y < s.size; y++) {
+    for (let x = 0; x < s.size; x++) s.grid[y][x] = 'prairie';
+  }
+  s.grid[6][6] = 'forest';
+  s.grid[6][7] = 'mountain';
+  s.players[1].research.unlocked = ['mil_1', 'sci_6']; // Bronze tier (mil_1) + Incendiary (sci_6)
+  s.players[2].research.unlocked = ['mil_1', 'mil_6']; // Iron tier (mil_6)
+
+  s.units.push(
+    { id: 801, x: 6, y: 6, team: 1, faction: 'vikings', type: 'spearman', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 802, x: 7, y: 6, team: 2, faction: 'egyptians', type: 'cavalry', hp: 8, maxHp: 10, moved: false, acted: false, cargo: [] },
+    { id: 803, x: 4, y: 6, team: 1, faction: 'vikings', type: 'catapult', hp: 10, maxHp: 10, moved: false, acted: false, cargo: [] }
+  );
+  s.buildings.push({
+    id: 810, x: 7, y: 7, team: 2, faction: 'egyptians', type: 'wall', hp: 10, maxHp: 10, underConstruction: false, acted: false
+  });
+
+  const meleeCr = previewCombat(s, 801, 7, 6, false);
+  assert.ok(meleeCr);
+  assert.equal(meleeCr.attackerTerrain, 'forest');
+  assert.equal(meleeCr.terrain, 'mountain');
+  assert.equal(meleeCr.attackerArmorTier, 'bronze');
+  assert.equal(meleeCr.defenderArmorTier, 'iron');
+  assert.equal(meleeCr.attackerTerrainStars, TERRAIN_TYPES.forest.stars);
+  assert.equal(meleeCr.defenderTerrainStars, TERRAIN_TYPES.mountain.stars);
+  assert.equal(meleeCr.attackerMaxHp, 10);
+  assert.equal(meleeCr.defenderMaxHp, 10);
+  assert.equal(meleeCr.attackerIncendiary, false);
+  assert.ok(meleeCr.strikeModifierTag && meleeCr.strikeModifierTag.includes('Advantage'));
+
+  const siegeCr = previewCombat(s, 803, 7, 7, false);
+  assert.ok(siegeCr);
+  assert.equal(siegeCr.isBuilding, true);
+  assert.equal(siegeCr.attackerIncendiary, true);
+  assert.ok(siegeCr.strikeModifierTag && siegeCr.strikeModifierTag.includes('Siege') && siegeCr.strikeModifierTag.includes('Incendiary'));
+
+  // 2. Terrain-to-backdrop mapping covers all 7 battle arenas
+  assert.equal(mapTerrainToBackdrop('prairie', false), 'prairie');
+  assert.equal(mapTerrainToBackdrop('food', false), 'meadow_orchard');
+  assert.equal(mapTerrainToBackdrop('food_deer', false), 'meadow_orchard');
+  assert.equal(mapTerrainToBackdrop('food_bunnies', false), 'meadow_orchard');
+  assert.equal(mapTerrainToBackdrop('forest', false), 'forest');
+  assert.equal(mapTerrainToBackdrop('mountain', false), 'mountain_gold');
+  assert.equal(mapTerrainToBackdrop('mountain_plain', false), 'mountain_plain');
+  assert.equal(mapTerrainToBackdrop('water', false), 'water');
+  assert.equal(mapTerrainToBackdrop('town_site', false), 'settlement');
+  assert.equal(mapTerrainToBackdrop('prairie', true), 'settlement');
+
+  // 3. Squad body-count scaling (10 HP -> 5 infantry / 3 cavalry / 2 ballista / 1 heavy siege or building)
+  assert.equal(getBattleBodyCount('archer', 10, false), 5);
+  assert.equal(getBattleBodyCount('archer', 8, false), 4);
+  assert.equal(getBattleBodyCount('archer', 7, false), 4);
+  assert.equal(getBattleBodyCount('archer', 1, false), 1);
+  assert.equal(getBattleBodyCount('archer', 0, false), 0);
+  assert.equal(getBattleBodyCount('cavalry', 10, false), 3);
+  assert.equal(getBattleBodyCount('cavalry', 6, false), 2);
+  assert.equal(getBattleBodyCount('ballista', 10, false), 2);
+  assert.equal(getBattleBodyCount('ballista', 4, false), 1);
+  assert.equal(getBattleBodyCount('ram', 10, false), 1);
+  assert.equal(getBattleBodyCount('catapult', 10, false), 1);
+  assert.equal(getBattleBodyCount('wall', 10, true), 1);
+
+  // 4. Two-stage tap-to-skip: 1st tap jumps to counterattack, 2nd tap finishes; single-phase exits on 1st tap
+  assert.equal(resolveTapSkipAction({ hasCounter: true, t: 0.35, counterStart: 1.28 }), 'jump_to_counter');
+  assert.equal(resolveTapSkipAction({ hasCounter: true, t: 1.28, counterStart: 1.28 }), 'finish');
+  assert.equal(resolveTapSkipAction({ hasCounter: true, t: 1.55, counterStart: 1.28 }), 'finish');
+  assert.equal(resolveTapSkipAction({ hasCounter: false, t: 0.35, counterStart: 1.28 }), 'finish');
+
+  // 5. BattleTheater toggle & Combat SFX catalogue integrity
+  const bt = new BattleTheater();
+  assert.equal(bt.enabled, true);
+  assert.equal(bt.toggleEnabled(), false);
+  assert.equal(bt.toggleEnabled(), true);
+  assert.equal(COMBAT_SFX_CATEGORIES.length, 10);
+  assert.equal(getCombatSfxFilename('siege_impact', 2), 'sfx_combat_siege_impact_2.mp3');
+  assert.equal(getCombatSfxFilename('blade', 1), 'sfx_combat_blade_1.mp3');
 });
 
 

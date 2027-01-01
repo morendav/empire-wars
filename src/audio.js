@@ -315,6 +315,145 @@ export class UnitAudioManager {
       // Ignore playback errors
     }
   }
+
+  preloadCombatSfx() {
+    if (!this.enabled || typeof fetch === 'undefined') return;
+    for (const cat of COMBAT_SFX_CATEGORIES) {
+      for (const v of [1, 2]) {
+        this._loadBuffer(`${this.basePath}sfx_combat_${cat}_${v}.mp3`);
+      }
+    }
+  }
+
+  /**
+   * Plays a polyphonic combat Foley SFX (does not interrupt unit vocals or overlapping impacts),
+   * alternating Variant 1 & 2 with subtle ±4% pitch jitter.
+   */
+  playCombatSfx(category, { volume = 0.85, jitter = true, rateScale = 1 } = {}) {
+    if (!this.enabled || typeof window === 'undefined') return null;
+    if (!COMBAT_SFX_CATEGORIES.includes(category)) return null;
+
+    const key = `combat:${category}`;
+    const prev = this._lastVariant.get(key) || 0;
+    const variant = prev === 1 ? 2 : prev === 2 ? 1 : Math.random() < 0.5 ? 1 : 2;
+    this._lastVariant.set(key, variant);
+
+    const filename = getCombatSfxFilename(category, variant);
+    const src = `${this.basePath}${filename}`;
+    const playbackRate = (jitter ? computePitchJitter(this.pitchJitter) : 1) * rateScale;
+    const gainVal = Math.max(0, Math.min(1, volume * this.volume));
+    const ctx = this._ensureContext();
+
+    if (ctx) {
+      if (ctx.state === 'suspended') {
+        ctx.resume().catch(() => {});
+      }
+      const playBuf = buf => {
+        if (!this.enabled || !buf) return;
+        try {
+          const source = ctx.createBufferSource();
+          source.buffer = buf;
+          source.playbackRate.value = playbackRate;
+          const g = ctx.createGain();
+          g.gain.value = gainVal;
+          source.connect(g).connect(ctx.destination);
+          source.start(0);
+        } catch {
+          // Ignore playback errors
+        }
+      };
+      const cached = this._bufferCache.get(src);
+      if (cached) {
+        playBuf(cached);
+      } else {
+        this._loadBuffer(src).then(buf => {
+          if (buf) playBuf(buf);
+          else this._playCombatHtmlFallback(src, gainVal, playbackRate);
+        });
+      }
+    } else {
+      this._playCombatHtmlFallback(src, gainVal, playbackRate);
+    }
+    return filename;
+  }
+
+  _playCombatHtmlFallback(src, volume, playbackRate) {
+    if (typeof Audio === 'undefined') return;
+    try {
+      const clip = new Audio(src);
+      clip.volume = Math.max(0, Math.min(1, volume));
+      clip.playbackRate = playbackRate;
+      const p = clip.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+    } catch {
+      // Ignore audio errors
+    }
+  }
+
+  playCombatLaunchSfx(unitType, isTower = false) {
+    if (unitType === 'cavalry_archer') {
+      this.playCombatSfx('cavalry', { volume: 0.45 });
+      return this.playCombatSfx('arrow', { volume: 0.88 });
+    }
+    if (isTower || unitType === 'archer') {
+      return this.playCombatSfx('arrow', { volume: 0.88 });
+    }
+    if (unitType === 'slinger') return this.playCombatSfx('sling', { volume: 0.88 });
+    if (unitType === 'ballista') return this.playCombatSfx('ballista', { volume: 0.92 });
+    if (unitType === 'catapult' || unitType === 'trebuchet') {
+      return this.playCombatSfx('siege_launch', { volume: 0.92 });
+    }
+    if (unitType === 'ram') {
+      // Deep timber rolling/creak as the battering ram accelerates across the battlefield
+      return this.playCombatSfx('siege_launch', { volume: 0.56, rateScale: 0.82 });
+    }
+    if (unitType === 'cavalry' || unitType === 'scout') {
+      return this.playCombatSfx('cavalry', { volume: 0.82 });
+    }
+    return null;
+  }
+
+  playCombatImpactSfx(attUnitType, defUnitType, { isTower = false, isBuilding = false, isIncendiary = false } = {}) {
+    const attDef = !isTower ? UNIT_TYPES[attUnitType] : null;
+    if (isIncendiary && (isTower || attDef?.unitClass === 'siege')) {
+      this.playCombatSfx('fire', { volume: 0.92 });
+      if (attUnitType === 'catapult' || attUnitType === 'trebuchet' || isBuilding) {
+        setTimeout(() => this.playCombatSfx('siege_impact', { volume: 0.65 }), 55);
+      }
+      return 'fire';
+    }
+    if (attUnitType === 'catapult' || attUnitType === 'trebuchet' || attUnitType === 'ram') {
+      return this.playCombatSfx('siege_impact', { volume: 0.96 });
+    }
+    if (attUnitType === 'spearman' || attUnitType === 'cavalry' || attUnitType === 'scout') {
+      return this.playCombatSfx('spear', { volume: 0.9 });
+    }
+    if (!isTower && attDef && !attDef.ranged) {
+      return this.playCombatSfx('blade', { volume: 0.9 });
+    }
+    if (isBuilding && attUnitType === 'ballista') {
+      return this.playCombatSfx('siege_impact', { volume: 0.58 });
+    }
+    return null;
+  }
+}
+
+export const COMBAT_SFX_CATEGORIES = [
+  'blade',
+  'spear',
+  'cavalry',
+  'arrow',
+  'sling',
+  'ballista',
+  'siege_launch',
+  'siege_impact',
+  'fire',
+  'defeat'
+];
+
+export function getCombatSfxFilename(category, variant = 1) {
+  const v = variant === 2 ? 2 : 1;
+  return `sfx_combat_${category}_${v}.mp3`;
 }
 
 export const unitAudio = new UnitAudioManager();

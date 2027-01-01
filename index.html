@@ -8,7 +8,7 @@
   <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate" />
   <meta http-equiv="Pragma" content="no-cache" />
   <meta http-equiv="Expires" content="0" />
-  <link rel="stylesheet" href="./styles.css?v=20261230c" />
+  <link rel="stylesheet" href="./styles.css?v=20261231a" />
 </head>
 <body>
   <div class="app-shell">
@@ -490,6 +490,16 @@
           </div>
           <div class="settings-row">
             <div class="settings-row-info">
+              <span class="settings-row-title">Battle Animations</span>
+              <span class="settings-row-sub">Split-screen combat scenes (tap to skip to counterattack, tap twice to skip all).</span>
+            </div>
+            <button id="toggleBattleAnimBtn" type="button" class="pill-switch on" role="switch" aria-checked="true">
+              <span class="pill-switch-text">ON</span>
+              <span class="pill-switch-knob"></span>
+            </button>
+          </div>
+          <div class="settings-row">
+            <div class="settings-row-info">
               <span class="settings-row-title">Fit Entire Map</span>
               <span class="settings-row-sub">Reset camera zoom to frame the full theater of war.</span>
             </div>
@@ -616,6 +626,14 @@
     </div>
   </div>
 
-  <script type="module" src="./src/main.js?v=20261230f"></script>
+  <!-- Advance Wars–Style Split-Screen Battle Animation Theater -->
+  <div id="battleTheaterOverlay" class="battle-theater-backdrop" role="dialog" aria-label="Battle Animation">
+    <div class="battle-theater-frame">
+      <canvas id="battleTheaterCanvas" width="920" height="480" class="battle-theater-canvas"></canvas>
+      <div id="battleTheaterHint" class="battle-theater-hint">Tap to skip</div>
+    </div>
+  </div>
+
+  <script type="module" src="./src/main.js?v=20261231a"></script>
 </body>
 </html>
