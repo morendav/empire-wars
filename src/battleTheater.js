@@ -318,15 +318,16 @@ export class BattleTheater {
       overlay.innerHTML = `
         <div class="battle-theater-frame">
           <canvas id="battleTheaterCanvas" width="${CANVAS_W}" height="${CANVAS_H}" class="battle-theater-canvas"></canvas>
-          <div id="battleTheaterHint" class="battle-theater-hint">Tap to skip</div>
         </div>
       `;
       document.body.appendChild(overlay);
+    } else {
+      overlay.querySelector('#battleTheaterHint')?.remove();
     }
 
     this._overlayEl = overlay;
     this._canvasEl = overlay.querySelector('#battleTheaterCanvas');
-    this._hintEl = overlay.querySelector('#battleTheaterHint');
+    this._hintEl = null;
     this._ctx = this._canvasEl ? this._canvasEl.getContext('2d') : null;
 
     if (!this._tintCanvas) {
