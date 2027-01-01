@@ -103,7 +103,12 @@ import {
   getUnitSpriteFilename
 } from '../src/constants.js';
 import { runAiTurn } from '../src/ai.js';
-import { COMBAT_SFX_CATEGORIES, getCombatSfxFilename } from '../src/audio.js';
+import {
+  COMBAT_SFX_CATEGORIES,
+  TERRAIN_MARCH_SFX_CATEGORIES,
+  getTerrainMarchSfxCategory,
+  getCombatSfxFilename
+} from '../src/audio.js';
 import {
   mapTerrainToBackdrop,
   getBattleBodyCount,
@@ -3951,9 +3956,17 @@ test('Battle Theater: previewCombat metadata, terrain backdrops, body scaling, c
   assert.equal(bt.enabled, true);
   assert.equal(bt.toggleEnabled(), false);
   assert.equal(bt.toggleEnabled(), true);
-  assert.equal(COMBAT_SFX_CATEGORIES.length, 10);
+  assert.equal(COMBAT_SFX_CATEGORIES.length, 9);
+  assert.equal(COMBAT_SFX_CATEGORIES.includes('sling'), false);
+  assert.equal(TERRAIN_MARCH_SFX_CATEGORIES.length, 5);
   assert.equal(getCombatSfxFilename('siege_impact', 2), 'sfx_combat_siege_impact_2.mp3');
   assert.equal(getCombatSfxFilename('blade', 1), 'sfx_combat_blade_1.mp3');
+  assert.equal(getCombatSfxFilename('march_water', 3), 'sfx_combat_march_water_3.mp3');
+  assert.equal(getTerrainMarchSfxCategory('forest'), 'march_forest');
+  assert.equal(getTerrainMarchSfxCategory('water'), 'march_water');
+  assert.equal(getTerrainMarchSfxCategory('settlement'), 'march_cobble');
+  assert.equal(getTerrainMarchSfxCategory('mountain_gold'), 'march_stone');
+  assert.equal(getTerrainMarchSfxCategory('prairie'), 'march_grass');
 
   // 6. 5-Act Advance Wars pacing timeline: entrance march/roll, ready beat, synced impacts & KO outro hold
   const meleeTl = computeBattleTimeline({

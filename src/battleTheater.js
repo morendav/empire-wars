@@ -11,7 +11,7 @@ import {
   getUnitSpriteFilename,
   getBuildingSpriteFilename
 } from './constants.js?v=20261229e';
-import { unitAudio } from './audio.js?v=20261231a';
+import { unitAudio } from './audio.js?v=20261231e';
 
 export const BATTLE_ANIM_STORAGE_KEY = 'empire_wars_battle_animations';
 
@@ -822,11 +822,15 @@ export class BattleTheater {
     const isMountedAtt = !cfg.att.isBuilding && (cfg.att.unit === 'cavalry' || cfg.att.unit === 'cavalry_archer' || cfg.att.unit === 'scout');
     const attRigid = cfg.att.isBuilding || attU?.unitClass === 'siege' || cfg.att.unit === 'wagon';
 
-    // --- Act 1: Attacker Entrance cue (subtle gallop hooves as mounted units trot onto screen) ---
+    // --- Act 1: Attacker Entrance cue (mounted hooves, siege roll, or terrain-matched footstep march) ---
     if (!sim.flags.enterStarted && sim.enterDur > 0 && t >= sim.enterStart) {
       sim.flags.enterStarted = true;
       if (isMountedAtt) {
         unitAudio.playCombatSfx('cavalry', { volume: 0.36 });
+      } else if (attRigid) {
+        unitAudio.playCombatSfx('siege_launch', { volume: 0.32, rateScale: 0.78 });
+      } else {
+        unitAudio.playTerrainMarchSfx(cfg.att.bgKey, { volume: 0.70 });
       }
     }
 

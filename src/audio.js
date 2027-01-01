@@ -318,24 +318,28 @@ export class UnitAudioManager {
 
   preloadCombatSfx() {
     if (!this.enabled || typeof fetch === 'undefined') return;
-    for (const cat of COMBAT_SFX_CATEGORIES) {
-      for (const v of [1, 2]) {
+    for (const cat of [...COMBAT_SFX_CATEGORIES, ...TERRAIN_MARCH_SFX_CATEGORIES]) {
+      for (const v of getCombatSfxVariants(cat)) {
         this._loadBuffer(`${this.basePath}sfx_combat_${cat}_${v}.mp3`);
       }
     }
   }
 
   /**
-   * Plays a polyphonic combat Foley SFX (does not interrupt unit vocals or overlapping impacts),
-   * alternating Variant 1 & 2 with subtle ±4% pitch jitter.
+   * Plays a polyphonic combat/march Foley SFX (does not interrupt unit vocals or overlapping impacts),
+   * rotating across available variants without back-to-back repeats and with subtle ±4% pitch jitter.
    */
   playCombatSfx(category, { volume = 0.85, jitter = true, rateScale = 1 } = {}) {
     if (!this.enabled || typeof window === 'undefined') return null;
-    if (!COMBAT_SFX_CATEGORIES.includes(category)) return null;
+    if (!COMBAT_SFX_CATEGORIES.includes(category) && !TERRAIN_MARCH_SFX_CATEGORIES.includes(category)) {
+      return null;
+    }
 
+    const variants = getCombatSfxVariants(category);
     const key = `combat:${category}`;
     const prev = this._lastVariant.get(key) || 0;
-    const variant = prev === 1 ? 2 : prev === 2 ? 1 : Math.random() < 0.5 ? 1 : 2;
+    const pool = variants.length > 1 ? variants.filter(v => v !== prev) : variants;
+    const variant = pool[Math.floor(Math.random() * pool.length)];
     this._lastVariant.set(key, variant);
 
     const filename = getCombatSfxFilename(category, variant);
@@ -377,6 +381,11 @@ export class UnitAudioManager {
     return filename;
   }
 
+  playTerrainMarchSfx(bgKey, { volume = 0.68, jitter = true, rateScale = 1 } = {}) {
+    const category = getTerrainMarchSfxCategory(bgKey);
+    return this.playCombatSfx(category, { volume, jitter, rateScale });
+  }
+
   _playCombatHtmlFallback(src, volume, playbackRate) {
     if (typeof Audio === 'undefined') return;
     try {
@@ -398,7 +407,10 @@ export class UnitAudioManager {
     if (isTower || unitType === 'archer') {
       return this.playCombatSfx('arrow', { volume: 0.88 });
     }
-    if (unitType === 'slinger') return this.playCombatSfx('sling', { volume: 0.88 });
+    if (unitType === 'slinger') {
+      // Crisp high-pitched air-whoosh without dedicated sling audio
+      return this.playCombatSfx('arrow', { volume: 0.38, rateScale: 1.28 });
+    }
     if (unitType === 'ballista') return this.playCombatSfx('ballista', { volume: 0.92 });
     if (unitType === 'catapult' || unitType === 'trebuchet') {
       return this.playCombatSfx('siege_launch', { volume: 0.92 });
@@ -425,6 +437,9 @@ export class UnitAudioManager {
     if (attUnitType === 'catapult' || attUnitType === 'trebuchet' || attUnitType === 'ram') {
       return this.playCombatSfx('siege_impact', { volume: 0.96 });
     }
+    if (attUnitType === 'slinger') {
+      return this.playCombatSfx('siege_impact', { volume: 0.30, rateScale: 1.52 });
+    }
     if (attUnitType === 'spearman' || attUnitType === 'cavalry' || attUnitType === 'scout') {
       return this.playCombatSfx('spear', { volume: 0.9 });
     }
@@ -443,7 +458,6 @@ export const COMBAT_SFX_CATEGORIES = [
   'spear',
   'cavalry',
   'arrow',
-  'sling',
   'ballista',
   'siege_launch',
   'siege_impact',
@@ -451,8 +465,29 @@ export const COMBAT_SFX_CATEGORIES = [
   'defeat'
 ];
 
+export const TERRAIN_MARCH_SFX_CATEGORIES = [
+  'march_grass',
+  'march_forest',
+  'march_stone',
+  'march_water',
+  'march_cobble'
+];
+
+export function getTerrainMarchSfxCategory(bgKey) {
+  if (bgKey === 'forest') return 'march_forest';
+  if (bgKey === 'mountain_gold' || bgKey === 'mountain_plain') return 'march_stone';
+  if (bgKey === 'water') return 'march_water';
+  if (bgKey === 'settlement') return 'march_cobble';
+  return 'march_grass';
+}
+
+export function getCombatSfxVariants(category) {
+  return TERRAIN_MARCH_SFX_CATEGORIES.includes(category) ? [1, 2, 3] : [1, 2];
+}
+
 export function getCombatSfxFilename(category, variant = 1) {
-  const v = variant === 2 ? 2 : 1;
+  const variants = getCombatSfxVariants(category);
+  const v = variants.includes(variant) ? variant : 1;
   return `sfx_combat_${category}_${v}.mp3`;
 }
 
